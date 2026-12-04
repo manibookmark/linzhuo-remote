@@ -3,7 +3,7 @@ const enterButton = document.querySelector("#fullscreen");
 const exitButton = document.querySelector("#exit-fullscreen");
 const hud = document.querySelector("#remote-hud");
 const hudCollapse = document.querySelector("#hud-collapse");
-const hudRestore = document.querySelector("#hud-restore");
+const hudHotzone = document.querySelector("#hud-hotzone");
 const targetFileFeedback = document.querySelector("#target-file-feedback");
 
 export function makeFullscreen({ canCapture, capture, release, onError }) {
@@ -11,6 +11,54 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
   let transitioning = false;
   let documentFullscreen = false;
   let nativeFullscreen = false;
+  let autoHide = false;
+  let hideTimer = 0;
+
+  function setAutoHide(enabled) {
+    autoHide = enabled;
+    clearTimeout(hideTimer);
+    if (enabled) {
+      hud.dataset.autohide = "true";
+      delete hud.dataset.peek;
+      if (hudHotzone) {
+        hudHotzone.hidden = false;
+      }
+      if (hudCollapse) {
+        hudCollapse.textContent = "▼";
+        hudCollapse.title = "固定显示工具栏";
+      }
+    } else {
+      delete hud.dataset.autohide;
+      delete hud.dataset.peek;
+      if (hudHotzone) {
+        hudHotzone.hidden = true;
+      }
+      if (hudCollapse) {
+        hudCollapse.textContent = "▲";
+        hudCollapse.title = "收起（鼠标移至顶部自动显示）";
+      }
+    }
+  }
+
+  function peekHud() {
+    if (!autoHide) {
+      return;
+    }
+    clearTimeout(hideTimer);
+    hud.dataset.peek = "true";
+  }
+
+  function scheduleHideHud() {
+    if (!autoHide) {
+      return;
+    }
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      if (autoHide) {
+        delete hud.dataset.peek;
+      }
+    }, 450);
+  }
 
   function show(mode) {
     if (mode) {
@@ -115,12 +163,21 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
   }
 
   hudCollapse?.addEventListener("click", () => {
-    hud.hidden = true;
-    hudRestore.hidden = false;
+    setAutoHide(!autoHide);
   });
-  hudRestore?.addEventListener("click", () => {
-    hud.hidden = false;
-    hudRestore.hidden = true;
+  hudHotzone?.addEventListener("pointerenter", peekHud);
+  hud?.addEventListener("pointerenter", peekHud);
+  hud?.addEventListener("pointerleave", scheduleHideHud);
+  screen.addEventListener("pointermove", (event) => {
+    if (!autoHide) {
+      return;
+    }
+    const rect = screen.getBoundingClientRect();
+    if (event.clientY - rect.top <= 8) {
+      peekHud();
+    } else if (hud.dataset.peek === "true" && !event.target.closest("#remote-hud")) {
+      scheduleHideHud();
+    }
   });
 
   document.addEventListener("fullscreenchange", () => {

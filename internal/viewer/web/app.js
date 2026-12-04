@@ -60,10 +60,17 @@ function updateInputHint() {
     : "点击画面后即可操作键鼠";
 }
 
+function setNativeKeyboardHook(enabled) {
+  if (typeof window.lanremoteKeyboardHook === "function") {
+    void Promise.resolve(window.lanremoteKeyboardHook(Boolean(enabled))).catch(() => {});
+  }
+}
+
 function captureInput() {
   if (canCapture()) {
     screen.focus({ preventScroll: true });
     captured = true;
+    setNativeKeyboardHook(true);
     updateInputHint();
   }
 }
@@ -184,6 +191,9 @@ function enableInputWhenReady(session) {
   updateAudio(session, { ready: true });
   if (!session.statsTimer) {
     session.statsTimer = setInterval(() => void updateStats(session), 1500);
+  }
+  if (!captured && document.hasFocus()) {
+    captureInput();
   }
 }
 
@@ -379,6 +389,7 @@ function releaseInput() {
     send(active?.control, { type: "release" });
   }
   captured = false;
+  setNativeKeyboardHook(false);
   pressedKeys.clear();
   pressedButtons.clear();
   physicalControls.clear();
@@ -611,26 +622,42 @@ screen.addEventListener("wheel", (event) => {
   }
 }, { passive: false });
 
+window.__linzhuoNativeKey = (code, down) => {
+  if (!captured || !code || clipboardReading()) {
+    return;
+  }
+  if (down) {
+    if (!pressedKeys.has(code)) {
+      changeKey(code, true);
+    }
+  } else if (pressedKeys.has(code)) {
+    changeKey(code, false);
+  }
+};
+
+function isEditableTarget(target) {
+  return target instanceof Element && Boolean(target.closest("input, textarea, select, [contenteditable]"));
+}
+
 window.addEventListener("keydown", (event) => {
-  if (event.code === "F11" && (canCapture() || fullscreen.active)) {
+  const { code } = event;
+  if (code === "F11" && (canCapture() || fullscreen.active)) {
     event.preventDefault();
     if (!event.repeat) {
       void (fullscreen.active ? fullscreen.leave() : fullscreen.enter());
     }
-  } else if (event.code === "Escape" && fullscreen.active || event.code === "F8" && (captured || fullscreen.active)) {
+    return;
+  }
+  if (code === "F8" && (captured || fullscreen.active)) {
     event.preventDefault();
     if (fullscreen.active) {
       void fullscreen.leave();
     } else {
       releaseInput();
     }
+    return;
   }
-});
-
-screen.addEventListener("keydown", (event) => {
-  const { code } = event;
-  if (!captured || event.target !== screen || !code || code === "F8" || code === "F11"
-      || (code === "Escape" && fullscreen.active)) {
+  if (!captured || !code || isEditableTarget(event.target)) {
     return;
   }
   event.preventDefault();

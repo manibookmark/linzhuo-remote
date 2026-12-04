@@ -91,6 +91,11 @@ func run() error {
 	if err := bindAutoStart(window, launchURL); err != nil {
 		return err
 	}
+	stopKeyboardHook, err := bindKeyboardHook(window)
+	if err != nil {
+		return err
+	}
+	defer stopKeyboardHook()
 	stopUpdate, err := bindUpdate(ctx, window, launchURL)
 	if err != nil {
 		return err

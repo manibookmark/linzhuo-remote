@@ -168,9 +168,9 @@
             <button id="exit-fullscreen" class="hud-btn" type="button" title="退出全屏（Esc 或 F11）" hidden>退出全屏</button>
             <button id="disconnect" class="hud-btn hud-danger" type="button" hidden>断开</button>
           </div>
-          <button id="hud-collapse" class="hud-collapse" type="button" title="收起工具栏" aria-label="收起或展开工具栏">▲</button>
+          <button id="hud-collapse" class="hud-collapse" type="button" title="收起（鼠标移至顶部自动显示）" aria-label="收起或固定工具栏">▲</button>
         </div>
-        <button id="hud-restore" class="hud-restore" type="button" data-viewer-ui hidden title="展开控制栏">控制栏 ▼</button>
+        <div id="hud-hotzone" class="hud-hotzone" data-viewer-ui aria-hidden="true" hidden></div>
 
         <div id="clipboard-feedback" class="toast-feedback" role="status" hidden></div>
         <div id="audio-feedback" class="toast-feedback toast-top-left" role="status" hidden></div>

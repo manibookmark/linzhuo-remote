@@ -64,7 +64,7 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 
 	args := []string{"-hide_banner", "-loglevel", "warning", "-nostdin"}
 	if platform == "windows" {
-		graph := "ddagrab=output_idx=" + config.Display + ":framerate=" + fps
+		graph := "ddagrab=output_idx=" + config.Display + ":framerate=" + fps + ":draw_mouse=1"
 		if encoder.gpuFrames {
 			if !config.nativeSize {
 				graph += fmt.Sprintf(",scale_d3d11=width='%s':height='%s':format=nv12", width, height)

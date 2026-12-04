@@ -673,7 +673,7 @@ body[data-fullscreen="native"] .screen { position: fixed; z-index: 20; inset: 0;
 body[data-fullscreen="native"] .incoming { z-index: 30; }
 
 .picture { grid-area: 1 / 1; min-width: 0; min-height: 0; }
-.picture[data-captured="true"] { cursor: none; }
+.picture[data-captured="true"] { cursor: default; }
 .picture video { display: block; width: 100%; height: 100%; object-fit: fill; user-select: none; pointer-events: none; }
 
 .loading {
@@ -700,12 +700,32 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
   padding: 5px 8px 5px 12px;
   border: 1px solid rgba(154, 178, 218, 0.22);
   border-radius: 999px;
-  background: rgba(16, 22, 33, 0.82);
+  background: rgba(16, 22, 33, 0.84);
   backdrop-filter: blur(14px);
   color: #edf3fc;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  transition: transform 0.2s ease, opacity 0.2s ease, background-color 0.16s ease;
 }
-.remote-hud:hover { background: rgba(16, 22, 33, 0.94); }
+.remote-hud:hover { background: rgba(16, 22, 33, 0.95); }
+.remote-hud[data-autohide="true"] {
+  transform: translate(-50%, -160%);
+  opacity: 0;
+  pointer-events: none;
+}
+.remote-hud[data-autohide="true"][data-peek="true"] {
+  transform: translateX(-50%);
+  opacity: 1;
+  pointer-events: auto;
+}
+.hud-hotzone {
+  position: absolute;
+  z-index: 11;
+  top: 0;
+  left: 10%;
+  right: 10%;
+  height: 8px;
+  background: transparent;
+}
 .hud-group { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .hud-status { gap: 8px; font-size: 12px; }
 .status { color: #a6b7d0; font-weight: 600; white-space: nowrap; }
