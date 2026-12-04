@@ -2,6 +2,8 @@
 
 邻桌是开源局域网远控软件。两台电脑打开同一个程序，选择附近设备，对方同意后即可操作远程桌面。会话通过局域网直连。
 
+[邻桌官网](https://lz.zj-ai.cn/)
+
 ## Windows 桌面版
 
 1. 从 [邻桌下载页](https://yl.zj-ai.cn/linzhuo/) 或 [GitHub Releases](https://github.com/manibookmark/linzhuo-remote/releases) 下载 Windows x64 便携包。两台电脑都要完整解压，再双击 `Linzhuo.exe`。
@@ -76,3 +78,5 @@ go run ./cmd/linzhuo-release sign -key $key -version 0.1.0 -artifact dist/Linzhu
 发布下个版本时沿用同一密钥，用 `public-key -key $key` 取回公钥。先上传新版本程序，再发布签名清单。
 
 桌面版会先找 `Linzhuo.exe` 旁边的 `runtime/ffmpeg.exe`，再查找系统中已安装的 FFmpeg。项目代码使用 [MIT 许可证](LICENSE)。应用界面内嵌永乐简体常用版，字体按 [SIL OFL 1.1](assets/brand/OFL-Yongle.txt) 分发。 [永乐字体官网](https://yl.zj-ai.cn/)
+
+官网源码在 `website/`。安装构建脚本所需的 Python 依赖后，运行 `./website/build.ps1` 生成 `dist/linzhuo-website/`，可部署到静态网页服务器。
