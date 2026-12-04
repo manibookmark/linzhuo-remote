@@ -135,7 +135,7 @@ func TestRuntimeCancellationDoesNotInstall(t *testing.T) {
 }
 
 func TestRuntimeRedirectsStayOnOfficialTLSHosts(t *testing.T) {
-	original, err := http.NewRequest(http.MethodGet, windowsFFmpeg.fallbackURL, nil)
+	original, err := http.NewRequest(http.MethodGet, windowsFFmpeg.fallback.url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -164,7 +164,7 @@ func (d *Desktop) runHost(run *desktopRun) string {
 			if progress.Phase == "extracting" {
 				d.status.Detail = "下载完成，正在校验并解压 FFmpeg 视频组件…"
 			} else {
-				d.status.Detail = "首次运行正在下载 FFmpeg 视频组件（约 114 MiB），完成后自动开启远控。"
+				d.status.Detail = "首次运行正在下载 FFmpeg 精简视频组件（约 39 MiB），完成后自动开启远控。"
 			}
 		}
 	})
