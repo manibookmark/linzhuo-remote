@@ -1,0 +1,311 @@
+package host
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/netip"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pion/webrtc/v4"
+
+	"lanremote/internal/capture"
+	"lanremote/internal/input"
+	"lanremote/internal/pairing"
+	"lanremote/internal/signaling"
+	"lanremote/internal/transfer"
+)
+
+type Options struct {
+	Listen  netip.AddrPort
+	FFmpeg  string
+	Encoder string
+
+	approvals bool
+	downloads string
+	audio     audioCaptureFunc
+	onSession func(connected bool, problem string)
+}
+
+type inputDevice interface {
+	Apply(input.Event) error
+	ReleaseAll()
+}
+
+type captureFunc func(context.Context, capture.Config, func([]byte) error) error
+
+type host struct {
+	ctx     context.Context
+	api     *webrtc.API
+	invite  pairing.Invite
+	options Options
+	input   inputDevice
+	capture captureFunc
+	audio   audioCaptureFunc
+	logger  *log.Logger
+	mu      sync.Mutex
+	active  *session
+	pending *pendingApproval
+	grant   *approvalGrant
+}
+
+func Serve(ctx context.Context, options Options, output io.Writer, logger *log.Logger) error {
+	ffmpeg, err := exec.LookPath(options.FFmpeg)
+	if err != nil {
+		return fmt.Errorf("找不到 FFmpeg。请安装后重试，或用 --ffmpeg 指定可执行文件：%w", err)
+	}
+	options.FFmpeg = ffmpeg
+	device, err := input.New()
+	if err != nil {
+		return err
+	}
+	return serve(ctx, options, device, capture.Start, logger, func(invite pairing.Invite, _ *host) {
+		fmt.Fprintf(output, "被控端已启动 %s（TCP 和 UDP）\n把下面的配对链接发给自己的主控设备。关闭被控端会使链接失效。\n\n%s\n\n按 Ctrl+C 停止远控。\n", invite.Address, invite)
+	})
+}
+
+func serve(ctx context.Context, options Options, device inputDevice, runCapture captureFunc, logger *log.Logger, ready func(pairing.Invite, *host)) error {
+	if !pairing.IsLocal(options.Listen.Addr()) {
+		return errors.New("只能监听具体的局域网 IPv4 地址")
+	}
+	listener, udp, err := listenPair(options.Listen)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	address := listener.Addr().(*net.TCPAddr).AddrPort()
+	mux := webrtc.NewICEUDPMux(nil, udp)
+	defer mux.Close()
+	invite, cert, err := pairing.New(address)
+	if err != nil {
+		return err
+	}
+
+	settings := webrtc.SettingEngine{}
+	settings.SetICEUDPMux(mux)
+	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	settings.SetIncludeLoopbackCandidate(address.Addr().IsLoopback())
+	settings.SetIPFilter(func(ip net.IP) bool { return ip.Equal(net.IP(address.Addr().AsSlice())) })
+	settings.SetRemoteIPFilter(func(ip net.IP) bool {
+		addr, ok := netip.AddrFromSlice(ip)
+		addr = addr.Unmap()
+		return ok && pairing.IsLocal(addr) && addr.IsLoopback() == address.Addr().IsLoopback()
+	})
+	settings.SetICETimeouts(8*time.Second, 8*time.Second, 2*time.Second)
+	settings.SetSCTPMaxMessageSize(64 << 10)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	h := &host{ctx: ctx, api: webrtc.NewAPI(webrtc.WithSettingEngine(settings)), invite: invite,
+		options: options, input: device, capture: runCapture, logger: logger}
+	h.audio = options.audio
+	if h.audio == nil && capture.AudioAvailable() {
+		h.audio = capture.StreamAudio
+	}
+	routes := http.NewServeMux()
+	routes.HandleFunc("POST /connect", h.connect)
+	routes.HandleFunc("POST /disconnect", h.disconnect)
+	if options.approvals {
+		routes.HandleFunc("POST /request", h.requestApproval)
+		routes.HandleFunc("POST "+transfer.UploadPath, h.upload)
+		routes.HandleFunc("GET "+FileInboxPath, h.fileInbox)
+		routes.HandleFunc("GET "+FileDownloadPath, h.fileDownload)
+	}
+	server := signaling.Server(routes)
+	if options.approvals {
+		server.WriteTimeout = 30 * time.Second
+	}
+	server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
+		<-ctx.Done()
+		shutdownCtx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+		defer stop()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			_ = server.Close()
+		}
+	}()
+	ready(invite, h)
+	err = server.ServeTLS(listener, "", "")
+	cancel()
+	<-shutdownDone
+	h.mu.Lock()
+	active := h.active
+	h.mu.Unlock()
+	if active != nil {
+		<-active.done
+	}
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func listenPair(requested netip.AddrPort) (*net.TCPListener, *net.UDPConn, error) {
+	var lastErr error
+	for range 5 {
+		listener, err := net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(requested))
+		if err != nil {
+			return nil, nil, fmt.Errorf("无法监听 TCP：%w", err)
+		}
+		address := listener.Addr().(*net.TCPAddr).AddrPort()
+		udp, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(address))
+		if err == nil {
+			return listener, udp, nil
+		}
+		_ = listener.Close()
+		lastErr = fmt.Errorf("无法在同一端口监听 UDP：%w", err)
+		if requested.Port() != 0 {
+			break
+		}
+	}
+	return nil, nil, lastErr
+}
+
+func localRequester(w http.ResponseWriter, r *http.Request) (netip.Addr, bool) {
+	remote, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil || !pairing.IsLocal(remote.Addr().Unmap()) {
+		signaling.Error(w, http.StatusForbidden, "被控端仅接受局域网连接")
+		return netip.Addr{}, false
+	}
+	return remote.Addr().Unmap(), true
+}
+
+func bearer(r *http.Request) string {
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return token
+}
+
+func tokenEqual(token, expected string) bool {
+	return expected != "" && subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1
+}
+
+func pairingExpired(w http.ResponseWriter) {
+	signaling.Error(w, http.StatusUnauthorized, "配对授权已失效，请重新请求连接或复制配对链接")
+}
+
+func (h *host) connect(w http.ResponseWriter, r *http.Request) {
+	source, ok := localRequester(w, r)
+	if !ok {
+		return
+	}
+	token := bearer(r)
+	manual := tokenEqual(token, h.invite.Token)
+	if !manual {
+		h.mu.Lock()
+		granted := h.validGrant(source, token)
+		h.mu.Unlock()
+		if !granted {
+			pairingExpired(w)
+			return
+		}
+	}
+	var request signaling.Offer
+	if err := signaling.ReadJSON(w, r, &request); err != nil {
+		signaling.Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	config, err := h.profile(request.Preset)
+	if err != nil || request.Offer.Type != webrtc.SDPTypeOffer || request.Offer.SDP == "" {
+		signaling.Error(w, http.StatusBadRequest, "画质选项或连接描述无效")
+		return
+	}
+	ctx, cancel := context.WithCancel(h.ctx)
+	s := &session{host: h, id: rand.Text(), ctx: ctx, cancel: cancel, done: make(chan struct{}),
+		connected: make(chan struct{}), control: make(chan *webrtc.DataChannel, 1), source: source, token: token}
+	h.mu.Lock()
+	if h.ctx.Err() != nil {
+		h.mu.Unlock()
+		cancel()
+		signaling.Error(w, http.StatusServiceUnavailable, "被控端正在停止，请重新开启后连接")
+		return
+	}
+	if h.active != nil {
+		h.mu.Unlock()
+		cancel()
+		signaling.Error(w, http.StatusConflict, "被控端已有连接，请先断开该连接")
+		return
+	}
+	if !manual {
+		if !h.validGrant(source, token) {
+			h.mu.Unlock()
+			cancel()
+			pairingExpired(w)
+			return
+		}
+		h.grant = nil
+	}
+	if h.pending != nil {
+		h.pending.result <- approvalResult{occupied: true}
+		h.pending = nil
+	}
+	h.active = s
+	h.mu.Unlock()
+
+	answer, err := s.negotiate(r.Context(), request.Offer, config)
+	if err != nil {
+		h.logger.Printf("连接协商失败: %v", err)
+		s.close()
+		signaling.Error(w, http.StatusBadRequest, "连接协商失败，请检查浏览器的 H.264 和局域网连接支持")
+		return
+	}
+	go s.run(config)
+	signaling.JSON(w, http.StatusOK, signaling.Answer{Session: s.id, Answer: answer})
+}
+
+func (h *host) disconnect(w http.ResponseWriter, r *http.Request) {
+	source, ok := localRequester(w, r)
+	if !ok {
+		return
+	}
+	token := bearer(r)
+	h.mu.Lock()
+	s := h.active
+	allowed := tokenEqual(token, h.invite.Token) || (s != nil && s.source == source && tokenEqual(token, s.token))
+	h.mu.Unlock()
+	if !allowed {
+		pairingExpired(w)
+		return
+	}
+	var request signaling.Disconnect
+	if err := signaling.ReadJSON(w, r, &request); err != nil || request.Session == "" {
+		signaling.Error(w, http.StatusBadRequest, "会话编号无效")
+		return
+	}
+	if s != nil && s.id == request.Session {
+		s.cancel()
+		select {
+		case <-s.done:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *host) profile(preset string) (capture.Config, error) {
+	config := capture.Config{FFmpeg: h.options.FFmpeg, Encoder: h.options.Encoder}
+	switch preset {
+	case "quality":
+		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 3840, 2160, 60, 32000, 52
+	case "balanced":
+		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 1920, 1080, 30, 6000, 40
+	case "wired":
+		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 1920, 1080, 60, 10000, 42
+	case "wifi":
+		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 1280, 720, 30, 3000, 31
+	default:
+		return config, errors.New("无效的画质选项")
+	}
+	return config, nil
+}

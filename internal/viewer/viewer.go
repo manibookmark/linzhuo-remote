@@ -1,0 +1,160 @@
+package viewer
+
+import (
+	"bytes"
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"time"
+
+	brand "lanremote/assets"
+	"lanremote/internal/pairing"
+	"lanremote/internal/signaling"
+)
+
+//go:embed web/*
+var assets embed.FS
+
+func Serve(ctx context.Context, port uint16, output io.Writer) error {
+	server, listener, origin, err := localServer(port, nil)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(output, "请在本机 Chrome 或 Edge 打开 %s\n然后粘贴被控端生成的配对链接。\n", origin)
+	return serveLocal(ctx, server, listener)
+}
+
+func localServer(port uint16, desktop *desktopEndpoints) (*http.Server, *net.TCPListener, string, error) {
+	listener, err := net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)))
+	if err != nil {
+		return nil, nil, "", err
+	}
+	address := listener.Addr().String()
+	origin := "http://" + address
+	web, err := fs.Sub(assets, "web")
+	if err != nil {
+		_ = listener.Close()
+		return nil, nil, "", err
+	}
+	routes := http.NewServeMux()
+	routes.HandleFunc("POST /api/connect", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Invite string `json:"invite"`
+			signaling.Offer
+		}
+		if err := signaling.ReadJSON(w, r, &request); err != nil {
+			signaling.Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		forward(w, r, request.Invite, "/connect", request.Offer)
+	})
+	routes.HandleFunc("POST /api/disconnect", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Invite string `json:"invite"`
+			signaling.Disconnect
+		}
+		if err := signaling.ReadJSON(w, r, &request); err != nil {
+			signaling.Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		forward(w, r, request.Invite, "/disconnect", request.Disconnect)
+	})
+	routes.HandleFunc("POST /api/files/upload", uploadFile)
+	routes.HandleFunc("POST /api/files/inbox", fileInbox)
+	routes.HandleFunc("POST /api/files/download", downloadFile)
+	if desktop != nil {
+		desktop.register(routes, origin)
+	}
+	routes.Handle("GET /brand/", http.FileServerFS(brand.Brand))
+	routes.Handle("GET /", http.FileServerFS(web))
+	server := signaling.Server(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if desktop == nil && strings.HasPrefix(r.URL.Path, "/api/host/") {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Host != address || (r.Method == http.MethodPost && r.Header.Get("Origin") != origin) {
+			signaling.Error(w, http.StatusForbidden, "请从主控端终端显示的本机地址打开界面")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; media-src 'self' blob:; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+		routes.ServeHTTP(w, r)
+	}))
+	return server, listener, origin, nil
+}
+
+func serveLocal(ctx context.Context, server *http.Server, listener net.Listener) error {
+	defer listener.Close()
+	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
+	defer stop()
+	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func forward(w http.ResponseWriter, r *http.Request, rawInvite string, path string, value any) {
+	invite, err := pairing.Parse(rawInvite)
+	if err != nil {
+		signaling.Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	body, err := json.Marshal(value)
+	if err != nil {
+		signaling.Error(w, http.StatusBadRequest, "连接请求无效")
+		return
+	}
+	request, err := http.NewRequestWithContext(r.Context(), http.MethodPost,
+		"https://"+invite.Address.String()+path, bytes.NewReader(body))
+	if err != nil {
+		signaling.Error(w, http.StatusBadRequest, "被控端地址无效")
+		return
+	}
+	request.Header.Set("Authorization", "Bearer "+invite.Token)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := peerClient(invite, 14*time.Second).Do(request)
+	if err != nil {
+		if errors.Is(err, pairing.ErrFingerprint) {
+			signaling.Error(w, http.StatusBadGateway, pairing.ErrFingerprint.Error())
+			return
+		}
+		signaling.Error(w, http.StatusBadGateway, "无法连接被控端，请检查配对链接、局域网互通及防火墙")
+		return
+	}
+	writePeerResponse(w, response)
+}
+
+func peerClient(invite pairing.Invite, timeout time.Duration) *http.Client {
+	transport := &http.Transport{
+		DialContext:     (&net.Dialer{Timeout: 4 * time.Second}).DialContext,
+		TLSClientConfig: invite.TLSConfig(), TLSHandshakeTimeout: 4 * time.Second,
+		DisableKeepAlives: true,
+	}
+	return &http.Client{Transport: transport, Timeout: timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+func writePeerResponse(w http.ResponseWriter, response *http.Response) {
+	defer response.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(response.Body, signaling.MaxBody+1))
+	if err != nil || len(data) > signaling.MaxBody || (response.StatusCode != http.StatusNoContent && !json.Valid(data)) ||
+		(response.StatusCode != http.StatusOK && response.StatusCode != http.StatusNoContent && response.StatusCode/100 < 4) {
+		signaling.Error(w, http.StatusBadGateway, "被控端返回了无效的连接响应")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(response.StatusCode)
+	if response.StatusCode != http.StatusNoContent {
+		_, _ = w.Write(data)
+	}
+}

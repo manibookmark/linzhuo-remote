@@ -1,0 +1,119 @@
+package viewer
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"log"
+	"net/http"
+	"time"
+
+	"lanremote/internal/host"
+	"lanremote/internal/signaling"
+)
+
+// StartDesktop starts the loopback server for the desktop shell and its host controls.
+// The shell navigates to the complete launch URL. stop waits for an active host to exit.
+func StartDesktop(ctx context.Context) (launchURL string, stop func(), err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	desktop := &desktopEndpoints{key: rand.Text(), host: host.NewDesktop(ctx)}
+	server, listener, origin, err := localServer(0, desktop)
+	if err != nil {
+		cancel()
+		desktop.host.Close()
+		return "", nil, err
+	}
+	server.WriteTimeout = 30 * time.Second
+	desktop.host.Start()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer cancel()
+		defer desktop.host.Close()
+		if err := serveLocal(ctx, server, listener); err != nil {
+			log.Printf("本机界面服务退出: %v", err)
+		}
+	}()
+	return origin + "/#desktop=" + desktop.key, func() {
+		cancel()
+		<-done
+	}, nil
+}
+
+type desktopEndpoints struct {
+	key  string
+	host *host.Desktop
+}
+
+func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
+	routes.HandleFunc("GET /api/host/status", d.authorized(origin, func(w http.ResponseWriter, r *http.Request) {
+		writeDesktopStatus(w, d.host.Status())
+	}))
+	routes.HandleFunc("POST /api/host/start", d.authorized(origin, desktopAction(d.host.Start)))
+	routes.HandleFunc("POST /api/host/stop", d.authorized(origin, desktopAction(d.host.Stop)))
+	routes.HandleFunc("POST /api/host/request", d.authorized(origin, d.request))
+	routes.HandleFunc("POST /api/host/approve", d.authorized(origin, d.approve))
+	routes.HandleFunc("POST /api/host/wake", d.authorized(origin, d.wake))
+	routes.HandleFunc("POST /api/host/files/share", d.authorized(origin, d.host.ShareFile))
+}
+
+func (d *desktopEndpoints) request(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		ID string `json:"id"`
+	}
+	if err := signaling.ReadJSON(w, r, &request); err != nil || request.ID == "" || len(request.ID) > 128 {
+		signaling.Error(w, http.StatusBadRequest, "请选择有效的局域网设备")
+		return
+	}
+	invite, err := d.host.RequestConnection(r.Context(), request.ID)
+	if r.Context().Err() != nil {
+		return
+	}
+	if err != nil {
+		signaling.Error(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	signaling.JSON(w, http.StatusOK, struct {
+		Invite string `json:"invite"`
+	}{Invite: invite})
+}
+
+func (d *desktopEndpoints) approve(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		ID    string `json:"id"`
+		Allow *bool  `json:"allow"`
+	}
+	if err := signaling.ReadJSON(w, r, &request); err != nil || request.ID == "" || request.Allow == nil {
+		signaling.Error(w, http.StatusBadRequest, "连接审批内容无效")
+		return
+	}
+	if err := d.host.Approve(request.ID, *request.Allow); err != nil {
+		signaling.Error(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeDesktopStatus(w, d.host.Status())
+}
+
+func (d *desktopEndpoints) authorized(origin string, handle http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		requestOrigin := r.Header.Get("Origin")
+		fetchSite := r.Header.Get("Sec-Fetch-Site")
+		if (requestOrigin != "" && requestOrigin != origin) || (fetchSite != "" && fetchSite != "same-origin") ||
+			subtle.ConstantTimeCompare([]byte(r.Header.Get("X-LanRemote-Desktop")), []byte(d.key)) != 1 {
+			signaling.Error(w, http.StatusForbidden, "请在邻桌 Linzhuo 桌面应用中操作被控端")
+			return
+		}
+		handle(w, r)
+	}
+}
+
+func desktopAction(action func() host.DesktopStatus) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var payload *struct{}
+		if err := signaling.ReadJSON(w, r, &payload); err != nil || payload == nil {
+			signaling.Error(w, http.StatusBadRequest, "请求内容无效")
+			return
+		}
+		writeDesktopStatus(w, action())
+	}
+}

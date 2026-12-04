@@ -1,0 +1,103 @@
+package host
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"time"
+
+	"lanremote/internal/pairing"
+)
+
+func (d *Desktop) RequestConnection(ctx context.Context, id string) (string, error) {
+	d.mu.Lock()
+	run := d.run
+	if run == nil || run.ctx.Err() != nil || run.search == nil {
+		d.mu.Unlock()
+		return "", errors.New("自动发现当前不可用，请使用配对链接")
+	}
+	search := run.search
+	d.mu.Unlock()
+
+	for _, device := range search.Devices() {
+		if device.ID != id {
+			continue
+		}
+		address, err := netip.ParseAddrPort(device.Address)
+		fingerprint, fingerprintErr := hex.DecodeString(device.Fingerprint)
+		var peer pairing.Invite
+		if err != nil || !pairing.IsLocal(address.Addr()) || address.Port() == 0 || fingerprintErr != nil || len(fingerprint) != len(peer.Fingerprint) {
+			break
+		}
+		peer.Address = address
+		copy(peer.Fingerprint[:], fingerprint)
+		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		stop := context.AfterFunc(run.ctx, cancel)
+		defer stop()
+		return requestConnection(ctx, peer, d.name)
+	}
+	return "", errors.New("找不到该设备，请确认对方仍在同一局域网内开启应用")
+}
+
+func requestConnection(ctx context.Context, peer pairing.Invite, name string) (string, error) {
+	body, err := json.Marshal(struct {
+		Name string `json:"name"`
+	}{Name: name})
+	if err != nil {
+		return "", err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+peer.Address.String()+"/request", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{Timeout: 4 * time.Second}).DialContext, TLSClientConfig: peer.TLSConfig(),
+		TLSHandshakeTimeout: 4 * time.Second, DisableKeepAlives: true,
+	}
+	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Do(request)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", errors.New("对方未在规定时间内确认连接，请重试")
+		}
+		if errors.Is(err, context.Canceled) {
+			return "", errors.New("连接请求已取消")
+		}
+		if errors.Is(err, pairing.ErrFingerprint) {
+			return "", errors.New("设备身份已改变，请刷新设备列表后重试")
+		}
+		return "", errors.New("无法请求连接。请确认两台设备在同一局域网，并允许应用通过专用网络防火墙。")
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusOK:
+		var reply struct {
+			Invite string `json:"invite"`
+		}
+		data, err := io.ReadAll(io.LimitReader(response.Body, 4097))
+		if err != nil || len(data) > 4096 || json.Unmarshal(data, &reply) != nil {
+			break
+		}
+		invite, err := pairing.Parse(reply.Invite)
+		if err == nil && invite.Address == peer.Address && invite.Fingerprint == peer.Fingerprint {
+			return invite.String(), nil
+		}
+	case http.StatusForbidden:
+		return "", errors.New("对方拒绝了连接请求")
+	case http.StatusConflict:
+		return "", errors.New("对方设备正在处理另一项连接，请稍后重试")
+	case http.StatusRequestTimeout:
+		return "", errors.New("对方未在规定时间内确认连接，请重试")
+	case http.StatusNotFound, http.StatusServiceUnavailable:
+		return "", errors.New("对方设备当前未接受连接，可以使用配对链接手动连接")
+	}
+	return "", errors.New("对方设备返回了无效的连接响应")
+}

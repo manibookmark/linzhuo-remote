@@ -1,0 +1,139 @@
+package main
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+	"unsafe"
+
+	webview "github.com/jchv/go-webview2"
+	"github.com/jchv/go-webview2/webviewloader"
+	"golang.org/x/sys/windows"
+
+	"lanremote/internal/input"
+	"lanremote/internal/update"
+	"lanremote/internal/viewer"
+)
+
+const appTitle = "邻桌 Linzhuo"
+
+var user32 = windows.NewLazySystemDLL("user32.dll")
+
+func main() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if len(os.Args) == 3 && os.Args[1] == update.ApplyArg {
+		if err := update.ApplyWindows(os.Args[2]); err != nil {
+			showError(err.Error())
+			os.Exit(1)
+		}
+		return
+	}
+	if err := run(); err != nil {
+		showError(err.Error())
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	version, err := webviewloader.GetInstalledVersion()
+	if err != nil || version == "" {
+		return errors.New("找不到 Microsoft Edge WebView2 运行时。请安装 Microsoft Edge WebView2 Runtime 后重新打开邻桌。")
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return fmt.Errorf("无法打开本机应用目录：%w", err)
+	}
+	profile := filepath.Join(cache, "Linzhuo", "WebView2")
+	if err := os.MkdirAll(profile, 0700); err != nil {
+		return fmt.Errorf("无法准备本机应用目录：%w", err)
+	}
+	if dpi := user32.NewProc("SetProcessDpiAwarenessContext"); dpi.Find() == nil {
+		const perMonitorV2 = ^uintptr(3)
+		_, _, _ = dpi.Call(perMonitorV2)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if len(os.Args) == 3 && os.Args[1] == update.CleanupArg {
+		go update.CleanupWindows(ctx, os.Args[2])
+	}
+	launchURL, stop, err := viewer.StartDesktop(ctx)
+	if err != nil {
+		return fmt.Errorf("无法启动本机界面：%w", err)
+	}
+	defer stop()
+
+	width, height, minWidth, minHeight := windowSizes()
+	window := webview.NewWithOptions(webview.WebViewOptions{
+		DataPath:  profile,
+		AutoFocus: true,
+		WindowOptions: webview.WindowOptions{
+			Title:  appTitle,
+			Width:  width,
+			Height: height,
+			Center: true,
+			IconId: 1,
+		},
+	})
+	if window == nil {
+		return errors.New("无法打开邻桌窗口。请重新启动应用，或修复 Microsoft Edge WebView2 Runtime 后再试。")
+	}
+	defer window.Destroy()
+	window.SetSize(minWidth, minHeight, webview.HintMin)
+	if err := installWindowFrame(window); err != nil {
+		return err
+	}
+	if err := bindFullscreen(window); err != nil {
+		return err
+	}
+	if err := bindClipboard(window, launchURL); err != nil {
+		return err
+	}
+	stopUpdate, err := bindUpdate(ctx, window, launchURL)
+	if err != nil {
+		return err
+	}
+	defer stopUpdate()
+	window.Navigate(launchURL)
+	window.Run()
+	return nil
+}
+
+func bindClipboard(window webview.WebView, launchURL string) error {
+	_, key, found := strings.Cut(launchURL, "#desktop=")
+	if !found || key == "" {
+		return errors.New("无法初始化本机剪贴板")
+	}
+	device, err := input.New()
+	if err != nil {
+		return fmt.Errorf("无法初始化本机剪贴板：%w", err)
+	}
+	return window.Bind("lanremoteClipboard", func(action, text, capability string) (string, error) {
+		if subtle.ConstantTimeCompare([]byte(key), []byte(capability)) != 1 {
+			return "", errors.New("请在当前远控窗口操作剪贴板")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		switch action {
+		case "read":
+			return device.ClipboardRead(ctx)
+		case "write":
+			return "", device.ClipboardWrite(ctx, text)
+		default:
+			return "", errors.New("剪贴板操作无效")
+		}
+	})
+}
+
+func showError(message string) {
+	const errorIcon = 0x10
+	title, _ := windows.UTF16PtrFromString(appTitle)
+	text, _ := windows.UTF16PtrFromString(message)
+	_, _, _ = user32.NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), errorIcon)
+}

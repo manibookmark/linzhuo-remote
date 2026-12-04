@@ -1,0 +1,102 @@
+package capture
+
+import (
+	"fmt"
+	"strconv"
+)
+
+type encoderSettings struct {
+	name      string
+	gpuFrames bool
+	options   []string
+}
+
+func encoderCandidates(platform string) map[string][]encoderSettings {
+	software := encoderSettings{name: "libx264", options: []string{
+		"-preset", "ultrafast", "-tune", "zerolatency", "-x264-params", "repeat-headers=1:scenecut=0",
+	}}
+	switch platform {
+	case "windows":
+		nvenc := encoderSettings{name: "h264_nvenc", options: []string{
+			"-preset", "p3", "-tune", "ull", "-zerolatency", "1", "-delay", "0", "-rc-lookahead", "0",
+		}}
+		qsv := encoderSettings{name: "h264_qsv", options: []string{
+			"-preset", "veryfast", "-async_depth", "1", "-look_ahead", "0",
+		}}
+		amf := encoderSettings{name: "h264_amf", options: []string{
+			"-usage", "ultralowlatency", "-quality", "speed", "-async_depth", "1",
+		}}
+		nvencGPU, amfGPU := nvenc, amf
+		nvencGPU.gpuFrames, amfGPU.gpuFrames = true, true
+		return map[string][]encoderSettings{
+			nvenc.name:    {nvencGPU, nvenc},
+			qsv.name:      {qsv},
+			amf.name:      {amfGPU, amf},
+			software.name: {software},
+		}
+	case "darwin":
+		vt := encoderSettings{name: "h264_videotoolbox", options: []string{"-realtime", "1", "-allow_sw", "0"}}
+		return map[string][]encoderSettings{vt.name: {vt}, software.name: {software}}
+	default:
+		return nil
+	}
+}
+
+func encoderOrder(platform, requested string) []string {
+	if requested != "auto" {
+		return []string{requested}
+	}
+	if platform == "windows" {
+		return []string{"h264_nvenc", "h264_qsv", "h264_amf", "libx264"}
+	}
+	return []string{"h264_videotoolbox", "libx264"}
+}
+
+func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr string) []string {
+	fps := strconv.Itoa(config.FPS)
+	bitrate := strconv.Itoa(config.BitrateKbps) + "k"
+	width, height := scaleDimensions(config.Width, config.Height)
+	format := "nv12"
+	if encoder.name == "libx264" {
+		format = "yuv420p"
+	}
+	scale := fmt.Sprintf("scale=w='%s':h='%s':flags=fast_bilinear,format=%s,setsar=1", width, height, format)
+
+	args := []string{"-hide_banner", "-loglevel", "warning", "-nostdin"}
+	if platform == "windows" {
+		graph := "ddagrab=output_idx=" + config.Display + ":framerate=" + fps
+		if encoder.gpuFrames {
+			if !config.nativeSize {
+				graph += fmt.Sprintf(",scale_d3d11=width='%s':height='%s':format=nv12", width, height)
+			}
+			graph += ",setsar=1"
+		} else {
+			graph += ",hwdownload,format=bgra," + scale
+		}
+		args = append(args, "-filter_complex", graph+"[screen]", "-map", "[screen]")
+	} else {
+		args = append(args, "-f", "avfoundation", "-framerate", fps, "-capture_cursor", "1", "-pixel_format", "nv12",
+			"-i", "Capture screen "+config.Display+":none", "-map", "0:v:0", "-vf", scale)
+	}
+	profile := "baseline"
+	if encoder.name == "h264_amf" {
+		profile = "constrained_baseline"
+	}
+	args = append(args,
+		"-an", "-c:v", encoder.name, "-profile:v", profile,
+		"-bf", "0", "-g", fps, "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate,
+		"-fps_mode", "passthrough",
+	)
+	if config.H264Level != 0 {
+		args = append(args, "-level:v", strconv.Itoa(config.H264Level))
+	}
+	args = append(args, encoder.options...)
+	return append(args, "-flush_packets", "1", "-rtpflags", "skip_rtcp", "-payload_type", strconv.Itoa(payloadType),
+		"-f", "rtp", fmt.Sprintf("rtp://%s?pkt_size=%d", addr, packetSize))
+}
+
+// Keep the entire display, avoid upscaling, and produce even dimensions for 4:2:0 video.
+func scaleDimensions(maxWidth, maxHeight int) (string, string) {
+	factor := fmt.Sprintf("min(1,min(%d/iw,%d/ih))", maxWidth, maxHeight)
+	return "max(2,trunc(iw*" + factor + "/2)*2)", "max(2,trunc(ih*" + factor + "/2)*2)"
+}

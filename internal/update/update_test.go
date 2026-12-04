@@ -1,0 +1,155 @@
+package update
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func keyPair(t *testing.T) (string, ed25519.PrivateKey) {
+	t.Helper()
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(publicKey), privateKey
+}
+
+func signedEnvelope(t *testing.T, metadata manifest, privateKey ed25519.PrivateKey) []byte {
+	t.Helper()
+	// Sign the actual object bytes, including internal whitespace.
+	raw, err := json.MarshalIndent(metadata, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Appendf(nil, `{"manifest":%s,"signature":%q}`, raw, base64.StdEncoding.EncodeToString(ed25519.Sign(privateKey, raw)))
+}
+
+func assetManifest(location string, artifact []byte) manifest {
+	digest := sha256.Sum256(artifact)
+	return manifest{Version: "v0.2.0", URL: location, SHA256: hex.EncodeToString(digest[:]), Size: int64(len(artifact))}
+}
+
+func TestSignedUpdateCheckAndDownload(t *testing.T) {
+	key, signer := keyPair(t)
+	artifact := []byte("packaged executable")
+	var data []byte
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/linzhuo/updates/windows-amd64.json":
+			_, _ = w.Write(data)
+		case "/linzhuo/downloads/Linzhuo-0.2.0.exe":
+			_, _ = w.Write(artifact)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	target := server.URL + "/linzhuo/downloads/Linzhuo-0.2.0.exe"
+	data = signedEnvelope(t, assetManifest(target, artifact), signer)
+	client, err := newClient("0.1.0", server.URL+"/linzhuo/updates/windows-amd64.json", key, server.Client().Transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := client.Check(context.Background())
+	if err != nil || release == nil || release.Version() != "0.2.0" {
+		t.Fatalf("unexpected release: %+v, %v", release, err)
+	}
+	var destination bytes.Buffer
+	if err := client.download(context.Background(), release, &destination); err != nil || !bytes.Equal(destination.Bytes(), artifact) {
+		t.Fatalf("download %q: %v", destination.Bytes(), err)
+	}
+	matchingClient, err := newClient("0.2.0", client.manifestURL.String(), key, server.Client().Transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if release, err := matchingClient.Check(context.Background()); err != nil || release != nil {
+		t.Fatalf("same version should be ignored: %+v, %v", release, err)
+	}
+	if err := matchingClient.download(context.Background(), release, &destination); err == nil {
+		t.Fatal("downloaded an executable for the same version")
+	}
+}
+
+func TestRejectUntrustedManifestMetadata(t *testing.T) {
+	key, signer := keyPair(t)
+	client, err := newClient("0.1.0", "https://example.test/linzhuo/updates/windows-amd64.json", key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func(*manifest){
+		"other origin":       func(m *manifest) { m.URL = "https://outside.test/linzhuo/downloads/Linzhuo.exe" },
+		"other port":         func(m *manifest) { m.URL = "https://example.test:444/linzhuo/downloads/Linzhuo.exe" },
+		"cleartext":          func(m *manifest) { m.URL = "http://example.test/linzhuo/downloads/Linzhuo.exe" },
+		"other folder":       func(m *manifest) { m.URL = "https://example.test/other/Linzhuo.exe" },
+		"encoded traversal":  func(m *manifest) { m.URL = "https://example.test/linzhuo/downloads/%2e%2e/Linzhuo.exe" },
+		"query parameter":    func(m *manifest) { m.URL += "?redirect=https://outside.test" },
+		"oversized payload":  func(m *manifest) { m.Size = maxExecutableBytes + 1 },
+		"oversized checksum": func(m *manifest) { m.SHA256 = strings.Repeat("a", 128) },
+		"unstable version":   func(m *manifest) { m.Version = "0.2.0-rc.1" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			metadata := assetManifest("https://example.test/linzhuo/downloads/Linzhuo.exe", []byte("exe"))
+			mutate(&metadata)
+			if _, err := client.verify(signedEnvelope(t, metadata, signer)); err == nil {
+				t.Fatal("accepted unsafe signed metadata")
+			}
+		})
+	}
+	data := signedEnvelope(t, assetManifest("https://example.test/linzhuo/downloads/Linzhuo.exe", []byte("exe")), signer)
+	tampered := bytes.Replace(data, []byte("0.2.0"), []byte("9.2.0"), 1)
+	if _, err := client.verify(tampered); err == nil {
+		t.Fatal("accepted a changed manifest")
+	}
+}
+
+func TestUpdateRejectsRedirectAndInvalidPayload(t *testing.T) {
+	key, signer := keyPair(t)
+	var envelope []byte
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/linzhuo/updates/current.json":
+			_, _ = w.Write(envelope)
+		case "/linzhuo/updates/redirect.json", "/linzhuo/downloads/redirect.exe":
+			http.Redirect(w, r, "/linzhuo/downloads/unsafe.exe", http.StatusFound)
+		case "/linzhuo/downloads/unsafe.exe":
+			_, _ = w.Write([]byte("bad"))
+		case "/linzhuo/downloads/too-long.exe":
+			_, _ = w.Write([]byte("exec and trailing data"))
+		}
+	}))
+	defer server.Close()
+	redirectClient, err := newClient("0.1.0", server.URL+"/linzhuo/updates/redirect.json", key, server.Client().Transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := redirectClient.Check(context.Background()); err == nil {
+		t.Fatal("followed a manifest redirect")
+	}
+	client, err := newClient("0.1.0", server.URL+"/linzhuo/updates/current.json", key, server.Client().Transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"redirect.exe", "unsafe.exe", "too-long.exe"} {
+		t.Run(name, func(t *testing.T) {
+			envelope = signedEnvelope(t, assetManifest(server.URL+"/linzhuo/downloads/"+name, []byte("exe")), signer)
+			release, err := client.Check(context.Background())
+			if err != nil || release == nil {
+				t.Fatalf("manifest check: %v", err)
+			}
+			if err := client.download(context.Background(), release, &bytes.Buffer{}); err == nil {
+				t.Fatal("accepted an invalid update payload")
+			}
+		})
+	}
+}

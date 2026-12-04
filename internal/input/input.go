@@ -1,0 +1,139 @@
+package input
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"sync"
+)
+
+// Event describes a browser input event. Move and button coordinates range
+// from 0 to 1 across the primary display. Wheel deltas are in CSS pixels.
+type Event struct {
+	Type   string  `json:"type"`
+	Code   string  `json:"code,omitempty"`
+	X      float64 `json:"x,omitempty"`
+	Y      float64 `json:"y,omitempty"`
+	Button int     `json:"button,omitempty"`
+	DeltaX float64 `json:"deltaX,omitempty"`
+	DeltaY float64 `json:"deltaY,omitempty"`
+	Down   bool    `json:"down,omitempty"`
+}
+
+// Controller posts events to the local user's desktop. Its methods are safe
+// to call concurrently. Each remote session should release its held inputs
+// before another session starts using the controller.
+type Controller struct {
+	mu      sync.Mutex
+	native  nativeInput
+	keys    map[string]bool
+	buttons [3]bool
+}
+
+// New prepares keyboard and mouse input for the current desktop session.
+func New() (*Controller, error) {
+	native, err := openNativeInput()
+	if err != nil {
+		return nil, err
+	}
+	return &Controller{native: native, keys: make(map[string]bool)}, nil
+}
+
+// Apply validates a remote event and updates the held state after posting it.
+func (c *Controller) Apply(event Event) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	switch event.Type {
+	case "move":
+		if !validPosition(event) {
+			return errors.New("pointer coordinates must be between 0 and 1")
+		}
+		for button, down := range c.buttons {
+			if down {
+				return c.native.move(event, button)
+			}
+		}
+		return c.native.move(event, -1)
+	case "button":
+		if event.Button < 0 || event.Button >= len(c.buttons) {
+			return errors.New("unsupported mouse button")
+		}
+		if !validPosition(event) {
+			return errors.New("pointer coordinates must be between 0 and 1")
+		}
+		if event.Down == c.buttons[event.Button] {
+			return nil
+		}
+		if err := c.native.button(event, true); err != nil {
+			return err
+		}
+		c.buttons[event.Button] = event.Down
+	case "key":
+		held := c.keys[event.Code]
+		if !event.Down && !held {
+			return nil
+		}
+		if err := c.native.key(event, held && event.Down); err != nil {
+			return err
+		}
+		if event.Down {
+			c.keys[event.Code] = true
+		} else {
+			delete(c.keys, event.Code)
+		}
+	case "wheel":
+		const maxWheelDelta = 10000
+		if !(math.Abs(event.DeltaX) <= maxWheelDelta && math.Abs(event.DeltaY) <= maxWheelDelta) {
+			return errors.New("wheel delta is outside the supported range")
+		}
+		return c.native.wheel(event)
+	case "release":
+		return c.releaseAll()
+	default:
+		return fmt.Errorf("unknown input type %q", event.Type)
+	}
+	return nil
+}
+
+// ReleaseAll releases keys and buttons held by the remote session.
+func (c *Controller) ReleaseAll() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_ = c.releaseAll()
+}
+
+func (c *Controller) releaseAll() error {
+	var releaseErrors []error
+	for button, down := range c.buttons {
+		if !down {
+			continue
+		}
+		if err := c.native.button(Event{Button: button}, false); err != nil {
+			releaseErrors = append(releaseErrors, err)
+			continue
+		}
+		c.buttons[button] = false
+	}
+	for code := range c.keys {
+		if err := c.native.key(Event{Code: code}, false); err != nil {
+			releaseErrors = append(releaseErrors, err)
+			continue
+		}
+		delete(c.keys, code)
+	}
+	c.native.reset()
+	return errors.Join(releaseErrors...)
+}
+
+func validPosition(event Event) bool {
+	return event.X >= 0 && event.X <= 1 && event.Y >= 0 && event.Y <= 1
+}
+
+// wheelDelta retains motion below one native wheel unit until a later event.
+func wheelDelta(delta float64, remainder *float64) int32 {
+	total := delta + *remainder
+	units := int32(total)
+	*remainder = total - float64(units)
+	return units
+}

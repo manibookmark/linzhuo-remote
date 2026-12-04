@@ -1,0 +1,335 @@
+package input
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"runtime"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+const (
+	cfUnicodeText     = 13
+	gmemMoveable      = 0x0002
+	hwndMessage       = ^uintptr(2) // HWND(-3)
+	clipboardRetry    = 15 * time.Millisecond
+	clipboardWait     = 350 * time.Millisecond
+	clipboardCopyWait = time.Second
+	vkControl         = 0x11
+	vkLeftControl     = 0xa2
+	vkC               = 0x43
+	vkV               = 0x56
+)
+
+var (
+	clipboardUser32          = syscall.NewLazyDLL("user32.dll")
+	clipboardKernel          = syscall.NewLazyDLL("kernel32.dll")
+	openClipboard            = clipboardUser32.NewProc("OpenClipboard")
+	closeClipboard           = clipboardUser32.NewProc("CloseClipboard")
+	emptyClipboard           = clipboardUser32.NewProc("EmptyClipboard")
+	getClipboardData         = clipboardUser32.NewProc("GetClipboardData")
+	setClipboardData         = clipboardUser32.NewProc("SetClipboardData")
+	clipboardSequence        = clipboardUser32.NewProc("GetClipboardSequenceNumber")
+	availableClipboardFormat = clipboardUser32.NewProc("IsClipboardFormatAvailable")
+	createClipboardWindow    = clipboardUser32.NewProc("CreateWindowExW")
+	destroyClipboardWindow   = clipboardUser32.NewProc("DestroyWindow")
+	getAsyncKeyState         = clipboardUser32.NewProc("GetAsyncKeyState")
+	globalAlloc              = clipboardKernel.NewProc("GlobalAlloc")
+	globalFree               = clipboardKernel.NewProc("GlobalFree")
+	globalSize               = clipboardKernel.NewProc("GlobalSize")
+	globalLock               = clipboardKernel.NewProc("GlobalLock")
+	globalUnlock             = clipboardKernel.NewProc("GlobalUnlock")
+	moveMemory               = clipboardKernel.NewProc("RtlMoveMemory")
+
+	clipboardOwnerClass   = [...]uint16{'S', 'T', 'A', 'T', 'I', 'C', 0}
+	clipboardGate         = make(chan struct{}, 1)
+	errClipboardUnchanged = errors.New("Windows did not update the clipboard after Ctrl+C")
+	errClipboardNoText    = errors.New("the Windows clipboard contains no plain text")
+	clipboardModifiers    = [...]struct {
+		code string
+		vk   uint16
+	}{
+		{"ShiftLeft", 0xa0}, {"ShiftRight", 0xa1},
+		{"AltLeft", 0xa4}, {"AltRight", 0xa5},
+		{"MetaLeft", 0x5b}, {"MetaRight", 0x5c},
+	}
+)
+
+// ClipboardAvailable reports whether the host can request text clipboard operations.
+func (*Controller) ClipboardAvailable() bool { return true }
+
+// ClipboardRead reads the current plain text once.
+func (*Controller) ClipboardRead(ctx context.Context) (string, error) {
+	if err := acquireWinClipboard(ctx); err != nil {
+		return "", err
+	}
+	defer releaseWinClipboard()
+	return readWinClipboard(ctx)
+}
+
+// ClipboardWrite replaces the clipboard with the supplied plain text.
+func (*Controller) ClipboardWrite(ctx context.Context, text string) error {
+	units, err := encodeWinClipboard(text)
+	if err != nil {
+		return err
+	}
+	if err := acquireWinClipboard(ctx); err != nil {
+		return err
+	}
+	defer releaseWinClipboard()
+	return writeWinClipboard(ctx, units)
+}
+
+// ClipboardPaste replaces the clipboard and sends Ctrl+V to the focused window.
+func (c *Controller) ClipboardPaste(ctx context.Context, text string) error {
+	units, err := encodeWinClipboard(text)
+	if err != nil {
+		return err
+	}
+	if err := acquireWinClipboard(ctx); err != nil {
+		return err
+	}
+	defer releaseWinClipboard()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, err := c.clipboardCtrlHeld("KeyV", vkV); err != nil {
+		return err
+	}
+	if err := writeWinClipboard(ctx, units); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctrlHeld, err := c.clipboardCtrlHeld("KeyV", vkV)
+	if err != nil {
+		return err
+	}
+	return c.sendClipboardChord(vkV, ctrlHeld)
+}
+
+// ClipboardCopy sends Ctrl+C to the focused window and returns newly copied text.
+func (c *Controller) ClipboardCopy(ctx context.Context) (string, error) {
+	if err := acquireWinClipboard(ctx); err != nil {
+		return "", err
+	}
+	defer releaseWinClipboard()
+	before, err := c.beginClipboardCopy(ctx)
+	if err != nil {
+		return "", err
+	}
+	deadline := time.NewTimer(clipboardCopyWait)
+	defer deadline.Stop()
+	poll := time.NewTicker(clipboardRetry)
+	defer poll.Stop()
+	for {
+		if clipboardSequenceNumber() != before {
+			return readWinClipboard(ctx)
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-deadline.C:
+			return "", errClipboardUnchanged
+		case <-poll.C:
+		}
+	}
+}
+
+func (c *Controller) beginClipboardCopy(ctx context.Context) (uint32, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	ctrlHeld, err := c.clipboardCtrlHeld("KeyC", vkC)
+	if err != nil {
+		return 0, err
+	}
+	before := clipboardSequenceNumber()
+	return before, c.sendClipboardChord(vkC, ctrlHeld)
+}
+
+func (c *Controller) clipboardCtrlHeld(code string, vk uint16) (bool, error) {
+	for _, modifier := range clipboardModifiers {
+		if c.keys[modifier.code] || winAsyncKeyPressed(modifier.vk) {
+			return false, errors.New("release Shift, Alt or the Windows key before using the remote clipboard")
+		}
+	}
+	if c.keys[code] || winAsyncKeyPressed(vk) {
+		return false, errors.New("release C or V before using the remote clipboard")
+	}
+	return c.keys["ControlLeft"] || c.keys["ControlRight"] || winAsyncKeyPressed(vkControl), nil
+}
+
+func (c *Controller) sendClipboardChord(key uint16, ctrlHeld bool) error {
+	packets := winClipboardChord(key, ctrlHeld)
+	sent, err := c.native.sendBatch(packets)
+	if err == nil {
+		return nil
+	}
+	// If a partial SendInput call pressed anything, release only those keys.
+	firstRelease := pendingClipboardRelease(sent, len(packets)/2)
+	return errors.Join(err, c.native.send(packets[firstRelease:]...))
+}
+
+func winClipboardChord(key uint16, ctrlHeld bool) []winInput {
+	down := winKeyboardPacket(winKeyboardInput{virtualKey: key})
+	up := winKeyboardPacket(winKeyboardInput{virtualKey: key, flags: winKeyUp})
+	if ctrlHeld {
+		return []winInput{down, up}
+	}
+	ctrlDown := winKeyboardPacket(winKeyboardInput{virtualKey: vkLeftControl})
+	ctrlUp := winKeyboardPacket(winKeyboardInput{virtualKey: vkLeftControl, flags: winKeyUp})
+	return []winInput{ctrlDown, down, up, ctrlUp}
+}
+
+func pendingClipboardRelease(sent, presses int) int {
+	downs := min(sent, presses)
+	ups := max(0, sent-presses)
+	return 2*presses - (downs - ups)
+}
+
+func winAsyncKeyPressed(vk uint16) bool {
+	state, _, _ := getAsyncKeyState.Call(uintptr(vk))
+	return state&0x8000 != 0
+}
+
+func clipboardSequenceNumber() uint32 {
+	sequence, _, _ := clipboardSequence.Call()
+	return uint32(sequence)
+}
+
+func acquireWinClipboard(ctx context.Context) error {
+	select {
+	case clipboardGate <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			releaseWinClipboard()
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func releaseWinClipboard() { <-clipboardGate }
+
+func writeWinClipboard(ctx context.Context, units []uint16) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hwnd, _, err := createClipboardWindow.Call(0, uintptr(unsafe.Pointer(&clipboardOwnerClass[0])), 0,
+		0, 0, 0, 0, 0, hwndMessage, 0, 0, 0)
+	if hwnd == 0 {
+		return winClipboardError("create clipboard owner window", err)
+	}
+	defer destroyClipboardWindow.Call(hwnd)
+
+	bytes := uintptr(len(units)) * unsafe.Sizeof(units[0])
+	handle, _, err := globalAlloc.Call(gmemMoveable, bytes)
+	if handle == 0 {
+		return winClipboardError("allocate clipboard text", err)
+	}
+	defer func() {
+		if handle != 0 {
+			globalFree.Call(handle)
+		}
+	}()
+	data, _, err := globalLock.Call(handle)
+	if data == 0 {
+		return winClipboardError("lock clipboard text", err)
+	}
+	moveMemory.Call(data, uintptr(unsafe.Pointer(&units[0])), bytes)
+	globalUnlock.Call(handle)
+	if err := waitOpenClipboard(ctx, hwnd); err != nil {
+		return err
+	}
+	defer closeClipboard.Call()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if emptied, _, err := emptyClipboard.Call(); emptied == 0 {
+		return winClipboardError("empty clipboard", err)
+	}
+	if set, _, err := setClipboardData.Call(cfUnicodeText, handle); set == 0 {
+		return winClipboardError("set clipboard text", err)
+	}
+	// SetClipboardData transfers the global memory handle to Windows.
+	handle = 0
+	return nil
+}
+
+func readWinClipboard(ctx context.Context) (string, error) {
+	units, err := readWinClipboardUnits(ctx)
+	if err != nil {
+		return "", err
+	}
+	return decodeWinClipboard(units)
+}
+
+func readWinClipboardUnits(ctx context.Context) ([]uint16, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := waitOpenClipboard(ctx, 0); err != nil {
+		return nil, err
+	}
+	defer closeClipboard.Call()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if available, _, _ := availableClipboardFormat.Call(cfUnicodeText); available == 0 {
+		return nil, errClipboardNoText
+	}
+	handle, _, err := getClipboardData.Call(cfUnicodeText)
+	if handle == 0 {
+		return nil, winClipboardError("get clipboard text", err)
+	}
+	size, _, _ := globalSize.Call(handle)
+	if size < 2 {
+		return nil, errClipboardInvalid
+	}
+	data, _, err := globalLock.Call(handle)
+	if data == 0 {
+		return nil, winClipboardError("lock clipboard text", err)
+	}
+	defer globalUnlock.Call(handle)
+	units := make([]uint16, min(size/2, maxClipboardUnits))
+	moveMemory.Call(uintptr(unsafe.Pointer(&units[0])), data, uintptr(len(units))*2)
+	return units, nil
+}
+
+func waitOpenClipboard(ctx context.Context, owner uintptr) error {
+	deadline := time.NewTimer(clipboardWait)
+	defer deadline.Stop()
+	retry := time.NewTicker(clipboardRetry)
+	defer retry.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		opened, _, err := openClipboard.Call(owner)
+		if opened != 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return winClipboardError("open the busy Windows clipboard", err)
+		case <-retry.C:
+		}
+	}
+}
+
+func winClipboardError(operation string, err error) error {
+	if err == nil || err == syscall.Errno(0) {
+		return errors.New(operation + " failed")
+	}
+	return fmt.Errorf("%s: %w", operation, err)
+}

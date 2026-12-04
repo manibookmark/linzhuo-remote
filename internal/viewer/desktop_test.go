@@ -1,0 +1,109 @@
+package viewer
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"lanremote/internal/host"
+)
+
+func TestDesktopHostAPI(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	launch, stop, err := StartDesktop(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	address, err := url.Parse(launch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, ok := strings.CutPrefix(address.Fragment, "desktop=")
+	if !ok || len(key) < 20 || address.RawQuery != "" {
+		t.Fatal("desktop key is missing or exposed in the request URL")
+	}
+	origin := "http://" + address.Host
+	tests := []struct {
+		name, method, path, capability, requestOrigin, fetchSite, body string
+		want                                                           int
+	}{
+		{name: "anonymous status", method: http.MethodGet, path: "status", want: http.StatusForbidden},
+		{name: "unauthorized start", method: http.MethodPost, path: "start", capability: "wrong", requestOrigin: origin, body: "{}", want: http.StatusForbidden},
+		{name: "cross origin status", method: http.MethodGet, path: "status", capability: key, requestOrigin: "https://example.test", want: http.StatusForbidden},
+		{name: "cross site status", method: http.MethodGet, path: "status", capability: key, fetchSite: "cross-site", want: http.StatusForbidden},
+		{name: "desktop status", method: http.MethodGet, path: "status", capability: key, fetchSite: "same-origin", want: http.StatusOK},
+		{name: "no post origin", method: http.MethodPost, path: "stop", capability: key, body: "{}", want: http.StatusForbidden},
+		{name: "desktop stop", method: http.MethodPost, path: "stop", capability: key, requestOrigin: origin, body: "{}", want: http.StatusOK},
+		{name: "invalid start body", method: http.MethodPost, path: "start", capability: key, requestOrigin: origin, body: "null", want: http.StatusBadRequest},
+		{name: "invalid request body", method: http.MethodPost, path: "request", capability: key, requestOrigin: origin, body: "{}", want: http.StatusBadRequest},
+		{name: "unauthorized approve", method: http.MethodPost, path: "approve", requestOrigin: origin, body: `{"id":"some-id","allow":true}`, want: http.StatusForbidden},
+		{name: "detached approve", method: http.MethodPost, path: "approve", capability: key, requestOrigin: origin, body: `{"id":"some-id","allow":false}`, want: http.StatusConflict},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			request, err := http.NewRequestWithContext(ctx, tc.method, origin+"/api/host/"+tc.path, strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("X-LanRemote-Desktop", tc.capability)
+			request.Header.Set("Origin", tc.requestOrigin)
+			request.Header.Set("Sec-Fetch-Site", tc.fetchSite)
+			request.Header.Set("Content-Type", "application/json")
+			response, err := http.DefaultClient.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			if response.StatusCode != tc.want {
+				t.Fatalf("status = %s, want %d", response.Status, tc.want)
+			}
+			if response.StatusCode == http.StatusOK {
+				var status host.DesktopStatus
+				if err := json.NewDecoder(response.Body).Decode(&status); err != nil {
+					t.Fatal(err)
+				}
+				if !status.Available || status.Name == "" || status.Devices == nil || status.Request != nil {
+					t.Fatalf("unexpected desktop status: %+v", status)
+				}
+				if tc.path == "stop" && (status.Invite != "" || status.State != "idle" && status.State != "stopping") {
+					t.Fatalf("desktop stop did not revoke the visible invite: %+v", status)
+				}
+			}
+		})
+	}
+}
+
+func TestCLIHostAPIUnavailable(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	server, listener, origin, err := localServer(0, nil)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- serveLocal(ctx, server, listener) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/host/start", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNotFound {
+		t.Fatalf("CLI host API returned %s", response.Status)
+	}
+}

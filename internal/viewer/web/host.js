@@ -1,0 +1,427 @@
+import { initializeWake, updateWake } from "./wake.js";
+import { updateTargetShare } from "./file-inbox.js";
+import { initializeUpdates, setUpdateBusy } from "./updates.js";
+
+export const desktopKey = new URLSearchParams(location.hash.slice(1)).get("desktop");
+const nearby = document.querySelector("#nearby");
+const localName = document.querySelector("#local-name");
+const localState = document.querySelector("#local-state");
+const localStateText = document.querySelector("#local-state-text");
+const deviceList = document.querySelector("#device-list");
+const emptyDevices = document.querySelector("#empty-devices");
+const emptyTitle = document.querySelector("#empty-title");
+const emptyDetail = document.querySelector("#empty-detail");
+const outgoing = document.querySelector("#outgoing");
+const outgoingState = document.querySelector("#outgoing-state");
+const cancelButton = document.querySelector("#cancel-request");
+const connectError = document.querySelector("#error");
+const discoveryError = document.querySelector("#discovery-error");
+const manual = document.querySelector("#manual");
+const manualSummary = document.querySelector("#manual-summary");
+const connectButton = document.querySelector("#connect");
+const hostSettings = document.querySelector("#host-settings");
+const startButton = document.querySelector("#host-start");
+const stopButton = document.querySelector("#host-stop");
+const hostError = document.querySelector("#host-error");
+const hostLink = document.querySelector("#host-link");
+const hostInvite = document.querySelector("#host-invite");
+const copyButton = document.querySelector("#host-copy");
+const copyFeedback = document.querySelector("#copy-feedback");
+const incoming = document.querySelector("#incoming");
+const requesterName = document.querySelector("#requester-name");
+const requesterAddress = document.querySelector("#requester-address");
+const allowButton = document.querySelector("#allow-request");
+const rejectButton = document.querySelector("#reject-request");
+const approvalError = document.querySelector("#approval-error");
+const windowControls = document.querySelector("#window-controls");
+const dragRegion = document.querySelector("#title-drag");
+
+const localLabels = {
+  idle: "被控已关闭",
+  starting: "正在启动",
+  waiting: "可接收连接",
+  connected: "正在被控制",
+  stopping: "正在停止",
+};
+
+let status = { state: "starting", devices: [] };
+let statusVersion = 0;
+let timer = 0;
+let refreshing = false;
+let devices = [];
+let viewerActive = false;
+let connectionRequest = null;
+let approval = null;
+let observedRequest = "";
+let hostAction = "";
+let hostActionError = "";
+let initialized = false;
+let pageAvailable = true;
+
+function showMessage(element, message = "") {
+  if (element.textContent !== message) {
+    element.textContent = message;
+  }
+  element.hidden = !message;
+}
+
+function errorText(error, fallback) {
+  return error instanceof Error && error.name === "Error" ? error.message : fallback;
+}
+
+function windowAction(action) {
+  if (typeof window.lanremoteWindow === "function") {
+    void Promise.resolve(window.lanremoteWindow(action)).catch(() => {});
+  }
+}
+
+function installWindowControls() {
+  if (typeof window.lanremoteWindow !== "function" || !windowControls.hidden) {
+    return;
+  }
+  windowControls.hidden = false;
+  for (const button of windowControls.querySelectorAll("button")) {
+    button.addEventListener("click", () => windowAction(button.dataset.windowAction));
+  }
+  dragRegion.addEventListener("pointerdown", (event) => {
+    if (event.button === 0 && event.isPrimary) {
+      windowAction("drag");
+    }
+  });
+  dragRegion.addEventListener("dblclick", () => windowAction("toggleMaximize"));
+}
+
+function updateButtons() {
+  const busy = viewerActive || Boolean(connectionRequest);
+  for (const button of deviceList.querySelectorAll("button")) {
+    button.disabled = busy;
+  }
+  connectButton.disabled = busy;
+  setUpdateBusy(busy || status.state === "connected" || Boolean(status.request));
+}
+
+export function setViewerActive(active) {
+  viewerActive = active;
+  if (active) {
+    endOutgoing();
+  }
+  updateButtons();
+}
+
+function updateDevices(next) {
+  if (next.length === devices.length && next.every((device, index) =>
+    device.id === devices[index].id && device.name === devices[index].name
+    && device.address === devices[index].address
+  )) {
+    return;
+  }
+
+  devices = next;
+  const cards = new DocumentFragment();
+  for (const device of devices) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.className = "device-card";
+    button.type = "button";
+    button.dataset.device = device.id;
+    button.title = device.name;
+
+    const icon = document.createElement("span");
+    icon.className = "computer-icon";
+    icon.setAttribute("aria-hidden", "true");
+    const label = document.createElement("span");
+    const name = document.createElement("span");
+    name.className = "device-name";
+    name.textContent = device.name;
+    const address = document.createElement("span");
+    address.className = "device-address";
+    address.textContent = device.address;
+    label.append(name, address);
+    const connect = document.createElement("span");
+    connect.className = "device-connect";
+    connect.textContent = "连接";
+    button.append(icon, label, connect);
+    item.append(button);
+    cards.append(item);
+  }
+  deviceList.replaceChildren(cards);
+}
+
+function renderIncoming(request) {
+  incoming.hidden = !request;
+  if (!request) {
+    observedRequest = "";
+  } else {
+    if (request.id !== observedRequest) {
+      requesterName.textContent = request.name;
+      requesterAddress.textContent = request.address;
+      observedRequest = request.id;
+      showMessage(approvalError);
+      windowAction("attention");
+    }
+    allowButton.disabled = Boolean(approval);
+    rejectButton.disabled = Boolean(approval);
+  }
+}
+
+function render() {
+  const phase = hostAction === "start" ? "starting" : hostAction === "stop" ? "stopping" : status.state;
+  const accepting = phase === "waiting" || phase === "connected";
+  const name = status.name ? "本机 " + status.name : "本机";
+  if (localName.textContent !== name) {
+    localName.textContent = name;
+    localName.title = name;
+  }
+  const label = localLabels[phase];
+  if (localStateText.textContent !== label) {
+    localStateText.textContent = label;
+  }
+  localState.dataset.state = phase;
+  hostSettings.hidden = !status.available;
+  startButton.hidden = phase !== "idle" && phase !== "starting";
+  startButton.disabled = phase === "starting";
+  startButton.textContent = phase === "starting" ? "正在开启…" : "开启被控";
+  stopButton.hidden = !accepting && phase !== "stopping";
+  stopButton.disabled = phase === "stopping";
+  stopButton.textContent = phase === "stopping" ? "正在停止…" : "停止被控";
+  const invite = accepting ? status.invite || "" : "";
+  if (hostInvite.value !== invite) {
+    hostInvite.value = invite;
+    showMessage(copyFeedback);
+  }
+  hostLink.hidden = !invite;
+  showMessage(hostError, hostActionError || status.error);
+
+  updateDevices(status.devices);
+  updateButtons();
+  deviceList.hidden = !devices.length;
+  emptyDevices.hidden = Boolean(devices.length);
+  const title = phase === "starting" ? "正在查找附近设备…" : "没有发现附近设备";
+  const detail = status.error || (phase === "starting" ? status.detail : "") || (phase === "idle"
+    ? "开启本机被控以查找设备，或使用手动连接。"
+    : "在同一局域网的另一台电脑打开邻桌 Linzhuo。");
+  if (emptyTitle.textContent !== title) {
+    emptyTitle.textContent = title;
+  }
+  if (emptyDetail.textContent !== detail) {
+    emptyDetail.textContent = detail;
+  }
+  showMessage(discoveryError, status.discoveryError);
+  renderIncoming(status.request);
+  updateWake(status);
+  updateTargetShare(status, desktopKey);
+}
+
+async function hostRequest(path, payload, signal) {
+  const headers = { "X-LanRemote-Desktop": desktopKey };
+  if (payload) {
+    headers["Content-Type"] = "application/json";
+  }
+  const response = await fetch("/api/host/" + path, payload
+    ? { method: "POST", headers, body: JSON.stringify(payload), signal }
+    : { headers, signal });
+  const result = await response.json();
+  if (!response.ok) {
+    throw new Error(result?.error || "本机远控服务请求失败。");
+  }
+  return result;
+}
+
+function updateStatus(result) {
+  if (result?.available !== true || !Object.hasOwn(localLabels, result.state)) {
+    throw new Error("无法读取本机远控状态。");
+  }
+  status = { ...result, devices: Array.isArray(result.devices) ? result.devices : [] };
+  render();
+}
+
+async function refresh() {
+  clearTimeout(timer);
+  if (refreshing || !pageAvailable) {
+    return;
+  }
+  refreshing = true;
+  const version = statusVersion;
+  try {
+    const result = await hostRequest("status", null, AbortSignal.timeout(5000));
+    if (version === statusVersion) {
+      updateStatus(result);
+    }
+  } catch (error) {
+    if (version === statusVersion) {
+      showMessage(discoveryError, errorText(error, "无法读取附近设备，请尝试手动连接。"));
+    }
+  } finally {
+    refreshing = false;
+    if (pageAvailable) {
+      timer = setTimeout(() => void refresh(), document.hidden ? 1500 : 950);
+    }
+  }
+}
+
+async function changeHost(action) {
+  if (hostAction) {
+    return;
+  }
+  hostAction = action;
+  hostActionError = "";
+  render();
+  const version = ++statusVersion;
+  try {
+    const next = await hostRequest(action, {}, AbortSignal.timeout(10000));
+    if (version === statusVersion) {
+      statusVersion++;
+      updateStatus(next);
+    }
+  } catch (error) {
+    hostActionError = errorText(error, "无法更改本机被控状态。");
+  } finally {
+    hostAction = "";
+    render();
+    void refresh();
+  }
+}
+
+async function approve(allow) {
+  if (!status.request || approval) {
+    return;
+  }
+  approval = status.request;
+  showMessage(approvalError);
+  renderIncoming(status.request);
+  const version = ++statusVersion;
+  try {
+    const next = await hostRequest("approve", { id: approval.id, allow }, AbortSignal.timeout(8000));
+    if (version === statusVersion) {
+      statusVersion++;
+      updateStatus(next);
+    }
+  } catch (error) {
+    if (status.request?.id === approval.id) {
+      showMessage(approvalError, errorText(error, "无法处理此请求，请重试。"));
+    }
+  } finally {
+    approval = null;
+    renderIncoming(status.request);
+    void refresh();
+  }
+}
+
+function endOutgoing() {
+  const current = connectionRequest;
+  connectionRequest = null;
+  current?.abort.abort();
+  outgoing.hidden = true;
+  updateButtons();
+}
+
+async function requestDevice(device, connect) {
+  if (viewerActive || connectionRequest) {
+    return;
+  }
+  const current = { abort: new AbortController() };
+  connectionRequest = current;
+  showMessage(connectError);
+  outgoingState.textContent = "等待 " + device.name + " 确认…";
+  outgoing.hidden = false;
+  updateButtons();
+  const timeout = setTimeout(() => current.abort.abort(new Error("等待对方确认超时。")), 26000);
+  let invite;
+  try {
+    const result = await hostRequest("request", { id: device.id }, current.abort.signal);
+    if (connectionRequest !== current) {
+      return;
+    }
+    if (typeof result?.invite !== "string" || !result.invite.startsWith("lanremote://")) {
+      throw new Error("对方返回了无效的配对链接。");
+    }
+    invite = result.invite;
+  } catch (error) {
+    if (connectionRequest === current) {
+      showMessage(connectError, errorText(error, "连接请求失败，请重试。"));
+    }
+  } finally {
+    clearTimeout(timeout);
+    if (connectionRequest === current) {
+      endOutgoing();
+    }
+  }
+  if (invite) {
+    try {
+      await connect(invite);
+    } catch (error) {
+      showMessage(connectError, errorText(error, "无法开启远程桌面。"));
+    }
+  }
+}
+
+async function copyInvite() {
+  const value = hostInvite.value;
+  if (!value) {
+    return;
+  }
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(value);
+    copied = true;
+  } catch {
+    if (hostInvite.value === value) {
+      hostInvite.select();
+      try {
+        copied = document.execCommand("copy");
+      } catch {
+        copied = false;
+      }
+    }
+  }
+  if (hostInvite.value === value) {
+    copyFeedback.dataset.error = String(!copied);
+    showMessage(copyFeedback, copied ? "配对链接已复制。" : "链接已选中，按 Ctrl+C 复制。");
+  }
+}
+
+export function initializeDesktop(connect) {
+  if (initialized) {
+    return;
+  }
+  initialized = true;
+  if (!desktopKey) {
+    manual.open = true;
+    manualSummary.hidden = true;
+    return;
+  }
+
+  nearby.hidden = false;
+  initializeUpdates(desktopKey);
+  installWindowControls();
+  window.addEventListener("load", installWindowControls, { once: true });
+  deviceList.addEventListener("click", (event) => {
+    const card = event.target.closest(".device-card");
+    const device = card && devices.find(({ id }) => id === card.dataset.device);
+    if (device) {
+      void requestDevice(device, connect);
+    }
+  });
+  cancelButton.addEventListener("click", endOutgoing);
+  startButton.addEventListener("click", () => void changeHost("start"));
+  stopButton.addEventListener("click", () => void changeHost("stop"));
+  copyButton.addEventListener("click", () => void copyInvite());
+  initializeWake((payload) => hostRequest("wake", payload, AbortSignal.timeout(5000)));
+  allowButton.addEventListener("click", () => void approve(true));
+  rejectButton.addEventListener("click", () => void approve(false));
+  window.addEventListener("focus", () => void refresh());
+  document.addEventListener("visibilitychange", () => void refresh());
+  document.addEventListener("fullscreenchange", () => {
+    (document.fullscreenElement || document.body).append(incoming);
+  });
+  window.addEventListener("pagehide", () => {
+    pageAvailable = false;
+    clearTimeout(timer);
+    endOutgoing();
+  });
+  window.addEventListener("pageshow", () => {
+    pageAvailable = true;
+    void refresh();
+  });
+  void refresh();
+}

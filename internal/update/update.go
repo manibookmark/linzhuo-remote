@@ -1,0 +1,261 @@
+// Package update verifies packaged Linzhuo releases and downloads signed executables.
+package update
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var (
+	// BuildVersion and PublicKey are provided at build time for published releases.
+	BuildVersion = "0.0.0-dev"
+	ManifestURL  = "https://yl.zj-ai.cn/linzhuo/updates/windows-amd64.json"
+	PublicKey    string
+)
+
+const (
+	maxManifestBytes   = 32 * 1024
+	maxExecutableBytes = 128 * 1024 * 1024
+)
+
+type version [3]uint64
+
+type manifest struct {
+	Version string `json:"version"`
+	URL     string `json:"url"`
+	SHA256  string `json:"sha256"`
+	Size    int64  `json:"size"`
+}
+
+type envelope struct {
+	Manifest  json.RawMessage `json:"manifest"`
+	Signature string          `json:"signature"`
+}
+
+// Client checks the configured release endpoint without following redirects.
+type Client struct {
+	manifestURL     *url.URL
+	downloadsPrefix string
+	key             ed25519.PublicKey
+	current         version
+	http            *http.Client
+}
+
+// Release holds metadata that has passed signature and origin validation.
+type Release struct {
+	version  version
+	assetURL *url.URL
+	size     int64
+	digest   [sha256.Size]byte
+	envelope []byte
+}
+
+func NewClient() (*Client, error) {
+	return newClient(BuildVersion, ManifestURL, PublicKey, nil)
+}
+
+func newClient(current, manifestURL, publicKey string, transport http.RoundTripper) (*Client, error) {
+	version, err := parseVersion(current)
+	if err != nil {
+		return nil, fmt.Errorf("invalid updater build version: %w", err)
+	}
+	location, err := parseHTTPS(manifestURL)
+	if err != nil || path.Base(path.Dir(location.Path)) != "updates" {
+		return nil, errors.New("invalid HTTPS update manifest location")
+	}
+	key, err := base64.StdEncoding.Strict().DecodeString(publicKey)
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		return nil, errors.New("missing or invalid Ed25519 update verification key")
+	}
+	return &Client{
+		manifestURL:     location,
+		downloadsPrefix: path.Join(path.Dir(path.Dir(location.Path)), "downloads") + "/",
+		key:             ed25519.PublicKey(key),
+		current:         version,
+		http: &http.Client{
+			Transport: transport,
+			Timeout:   2 * time.Minute,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return errors.New("update redirects are not allowed")
+			},
+		},
+	}, nil
+}
+
+func (c *Client) Version() string { return c.current.String() }
+
+func (r *Release) Version() string { return r.version.String() }
+
+// Check returns the newest verified release only when it is newer than this build.
+func (c *Client) Check(ctx context.Context) (*Release, error) {
+	response, err := c.get(ctx, c.manifestURL)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Close()
+	data, err := io.ReadAll(io.LimitReader(response, maxManifestBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read update manifest: %w", err)
+	}
+	release, err := c.verify(data)
+	if err != nil {
+		return nil, err
+	}
+	if !release.version.newerThan(c.current) {
+		return nil, nil
+	}
+	return release, nil
+}
+
+func (c *Client) verify(data []byte) (*Release, error) {
+	if len(data) > maxManifestBytes {
+		return nil, errors.New("update manifest exceeded the size limit")
+	}
+	var signed envelope
+	if err := decodeJSON(data, &signed); err != nil {
+		return nil, fmt.Errorf("decode update envelope: %w", err)
+	}
+	sig, err := base64.StdEncoding.Strict().DecodeString(signed.Signature)
+	if err != nil || !ed25519.Verify(c.key, signed.Manifest, sig) {
+		return nil, errors.New("invalid update manifest signature")
+	}
+	var metadata manifest
+	if err := decodeJSON(signed.Manifest, &metadata); err != nil {
+		return nil, fmt.Errorf("decode signed update manifest: %w", err)
+	}
+	next, err := parseVersion(metadata.Version)
+	if err != nil {
+		return nil, err
+	}
+	asset, err := parseHTTPS(metadata.URL)
+	if err != nil || !strings.EqualFold(c.manifestURL.Host, asset.Host) ||
+		!strings.HasPrefix(asset.Path, c.downloadsPrefix) || !strings.HasSuffix(asset.Path, ".exe") {
+		return nil, errors.New("signed update executable is outside the configured download location")
+	}
+	if metadata.Size <= 0 || metadata.Size > maxExecutableBytes {
+		return nil, errors.New("invalid update executable size")
+	}
+	var digest [sha256.Size]byte
+	if len(metadata.SHA256) != hex.EncodedLen(len(digest)) {
+		return nil, errors.New("invalid signed update executable SHA-256")
+	}
+	if count, err := hex.Decode(digest[:], []byte(metadata.SHA256)); err != nil || count != len(digest) {
+		return nil, errors.New("invalid signed update executable SHA-256")
+	}
+	return &Release{version: next, assetURL: asset, size: metadata.Size, digest: digest, envelope: bytes.Clone(data)}, nil
+}
+
+func (c *Client) download(ctx context.Context, release *Release, destination io.Writer) error {
+	// Re-verify the envelope with this client's key and origin before downloading.
+	verified, err := c.verify(release.envelope)
+	if err != nil {
+		return err
+	}
+	if !verified.version.newerThan(c.current) {
+		return errors.New("update executable is not a newer version")
+	}
+	response, err := c.get(ctx, verified.assetURL)
+	if err != nil {
+		return err
+	}
+	defer response.Close()
+	if err := verified.copyAndVerify(destination, response); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (r *Release) copyAndVerify(destination io.Writer, input io.Reader) error {
+	checksum := sha256.New()
+	n, err := io.Copy(io.MultiWriter(destination, checksum), io.LimitReader(input, r.size+1))
+	if err != nil {
+		return fmt.Errorf("read update executable: %w", err)
+	}
+	if n != r.size {
+		return errors.New("update executable length does not match the signed manifest")
+	}
+	if !bytes.Equal(checksum.Sum(nil), r.digest[:]) {
+		return errors.New("update executable SHA-256 does not match the signed manifest")
+	}
+	return nil
+}
+
+func (c *Client) get(ctx context.Context, address *url.URL) (io.ReadCloser, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := c.http.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("request update server: %w", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		_ = response.Body.Close()
+		return nil, fmt.Errorf("update server returned HTTP %d", response.StatusCode)
+	}
+	return response.Body, nil
+}
+
+func parseHTTPS(raw string) (*url.URL, error) {
+	location, err := url.Parse(raw)
+	if err != nil || location.Scheme != "https" || location.Hostname() == "" || location.User != nil ||
+		location.Fragment != "" || location.Opaque != "" || location.RawQuery != "" || location.ForceQuery ||
+		location.Path != path.Clean(location.Path) || strings.Contains(location.Path, "\\") || location.RawPath != "" {
+		return nil, errors.New("update location must be an unambiguous HTTPS URL")
+	}
+	return location, nil
+}
+
+func decodeJSON(data []byte, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	var extra json.RawMessage
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return errors.New("unexpected data after update manifest")
+	}
+	return nil
+}
+
+func parseVersion(value string) (version, error) {
+	var result version
+	parts := strings.Split(strings.TrimPrefix(value, "v"), ".")
+	if len(parts) != len(result) {
+		return result, errors.New("update versions must use X.Y.Z")
+	}
+	for i, part := range parts {
+		partValue, err := strconv.ParseUint(part, 10, 32)
+		if err != nil || strconv.FormatUint(partValue, 10) != part {
+			return result, errors.New("invalid stable update version")
+		}
+		result[i] = partValue
+	}
+	return result, nil
+}
+
+func (v version) String() string { return fmt.Sprintf("%d.%d.%d", v[0], v[1], v[2]) }
+
+func (v version) newerThan(other version) bool {
+	for i := range v {
+		if v[i] != other[i] {
+			return v[i] > other[i]
+		}
+	}
+	return false
+}
