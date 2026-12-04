@@ -82,12 +82,41 @@ function receiveResult(context, message) {
   job.posted = false;
   if (typeof message.error === "string" && message.error) {
     finish(context, job, message.error, true);
-  } else if (job.kind === "paste") {
-    finish(context, job, "已粘贴到对方电脑");
+  } else if (job.kind === "paste" || job.kind === "paste-files") {
+    finish(context, job, job.fileCount ? `已粘贴 ${job.fileCount} 个文件到对方电脑` : "已粘贴到对方电脑");
+  } else if (Array.isArray(message.files) && message.files.length > 0 && desktopKey && context.session?.id) {
+    void pullRemoteFiles(context, job, message.files);
   } else if (typeof message.text === "string" && message.text) {
     void writeLocal(context, job, message.text);
   } else {
-    finish(context, job, "对方剪贴板没有可复制的文本", true);
+    finish(context, job, "对方剪贴板没有可复制的文本或文件", true);
+  }
+}
+
+async function pullRemoteFiles(context, job, files) {
+  clearTimeout(job.timer);
+  job.timer = setTimeout(() => finish(context, job, "拉取远端文件超时，请重试", true), 300_000);
+  showMessage(`正在将 ${files.length} 个文件复制到本机剪贴板…`, false, true);
+  try {
+    const response = await fetch("/api/host/clipboard/pull-files", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-LanRemote-Desktop": desktopKey,
+      },
+      body: JSON.stringify({
+        invite: context.session.invite,
+        session: context.session.id,
+        files,
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      throw new Error(result?.error || "拉取远端剪贴板文件失败");
+    }
+    finish(context, job, `已复制 ${result.count || files.length} 个文件到本机剪贴板，按 Ctrl+V 即可粘贴`);
+  } catch (error) {
+    finish(context, job, error instanceof Error && error.message ? error.message : "拉取远端剪贴板文件失败", true);
   }
 }
 
@@ -111,9 +140,9 @@ async function readLocal() {
   return navigator.clipboard.readText();
 }
 
-export function attachClipboard(channel) {
+export function attachClipboard(channel, session = null) {
   clearTimeout(clipboard?.job?.timer);
-  clipboard = channel ? { channel, supported: false, ready: false, job: null } : null;
+  clipboard = channel ? { channel, session, supported: false, filesSupported: false, ready: false, job: null } : null;
   updateControls();
   showMessage();
 }
@@ -134,6 +163,7 @@ export function clipboardMessage(channel, message, encoded) {
   }
   if (message.type === "capabilities") {
     clipboard.supported = message.clipboard === true;
+    clipboard.filesSupported = message.clipboardFiles === true;
     updateControls();
   } else if (message.type === "clipboard-result" && encoder.encode(encoded).byteLength <= sizeLimit) {
     receiveResult(clipboard, message);
@@ -168,15 +198,55 @@ export async function performClipboard(kind) {
 
   const request = { type: "clipboard-" + kind, id: job.id };
   if (job.reading) {
-    try {
-      request.text = await readLocal();
-    } catch {
-      finish(context, job, "无法读取本机剪贴板，请检查权限或使用剪贴板按钮重试", true);
-      return;
+    if (desktopKey && context.filesSupported && context.session?.id) {
+      clearTimeout(job.timer);
+      job.timer = setTimeout(() => finish(context, job, "跨设备传输文件超时，请重试", true), 300_000);
+      try {
+        const fileRes = await fetch("/api/host/clipboard/paste-files", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-LanRemote-Desktop": desktopKey,
+          },
+          body: JSON.stringify({
+            invite: context.session.invite,
+            session: context.session.id,
+          }),
+        });
+        const filePayload = await fileRes.json();
+        if (!fileRes.ok) {
+          finish(context, job, filePayload?.error || "跨设备粘贴文件失败", true);
+          return;
+        }
+        if (!filePayload?.empty && Array.isArray(filePayload?.files) && filePayload.files.length > 0) {
+          if (!currentJob(context, job)) {
+            return;
+          }
+          job.kind = "paste-files";
+          job.fileCount = filePayload.count || filePayload.files.length;
+          request.type = "clipboard-paste-files";
+          request.files = filePayload.files;
+          clearTimeout(job.timer);
+          job.timer = setTimeout(() => finish(context, job, "等待对方粘贴文件超时，请重试", true), 6000);
+        }
+      } catch {
+        finish(context, job, "跨设备粘贴文件失败，请重试", true);
+        return;
+      }
     }
-    if (typeof request.text !== "string" || !request.text) {
-      finish(context, job, "本机剪贴板没有可粘贴的文本", true);
-      return;
+    if (!request.files) {
+      clearTimeout(job.timer);
+      job.timer = setTimeout(() => finish(context, job, "剪贴板操作超时，请重试", true), 6000);
+      try {
+        request.text = await readLocal();
+      } catch {
+        finish(context, job, "无法读取本机剪贴板，请检查权限或使用剪贴板按钮重试", true);
+        return;
+      }
+      if (typeof request.text !== "string" || !request.text) {
+        finish(context, job, "本机剪贴板没有可粘贴的文本或文件", true);
+        return;
+      }
     }
   }
   if (!currentJob(context, job)) {
@@ -191,7 +261,9 @@ export async function performClipboard(kind) {
     context.channel.send(encoded);
     job.reading = false;
     job.posted = true;
-    if (kind === "paste") {
+    if (job.kind === "paste-files") {
+      showMessage(`正在粘贴 ${job.fileCount} 个文件到对方电脑…`, false, true);
+    } else if (kind === "paste") {
       showMessage("正在粘贴到对方电脑…", false, true);
     }
   } catch {

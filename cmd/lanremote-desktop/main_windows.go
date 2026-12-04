@@ -16,6 +16,7 @@ import (
 	"github.com/jchv/go-webview2/webviewloader"
 	"golang.org/x/sys/windows"
 
+	"lanremote/internal/host"
 	"lanremote/internal/input"
 	"lanremote/internal/update"
 	"lanremote/internal/viewer"
@@ -54,6 +55,7 @@ func run() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go update.CleanupOldStages()
+	go host.CleanupClipboardCache()
 	launchURL, stop, err := viewer.StartDesktop(ctx)
 	if err != nil {
 		return fmt.Errorf("无法启动本机界面：%w", err)

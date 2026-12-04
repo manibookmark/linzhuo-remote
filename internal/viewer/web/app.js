@@ -304,7 +304,7 @@ async function connect(invite, preset) {
   };
 
   active = session;
-  attachClipboard(session.control);
+  attachClipboard(session.control, session);
   attachFiles(session);
   attachInbox(session);
   attachAudio(session);

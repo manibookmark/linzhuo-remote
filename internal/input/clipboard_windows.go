@@ -4,14 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 )
 
 const (
 	cfUnicodeText     = 13
+	cfHDrop           = 15
+	maxClipboardFiles = 20
 	gmemMoveable      = 0x0002
 	hwndMessage       = ^uintptr(2) // HWND(-3)
 	clipboardRetry    = 15 * time.Millisecond
@@ -22,6 +27,14 @@ const (
 	vkC               = 0x43
 	vkV               = 0x56
 )
+
+type dropFilesHeader struct {
+	pFiles uint32
+	ptX    int32
+	ptY    int32
+	fNC    uint32
+	fWide  uint32
+}
 
 var (
 	clipboardUser32          = syscall.NewLazyDLL("user32.dll")
@@ -43,10 +56,12 @@ var (
 	globalUnlock             = clipboardKernel.NewProc("GlobalUnlock")
 	moveMemory               = clipboardKernel.NewProc("RtlMoveMemory")
 
-	clipboardOwnerClass   = [...]uint16{'S', 'T', 'A', 'T', 'I', 'C', 0}
-	clipboardGate         = make(chan struct{}, 1)
-	errClipboardUnchanged = errors.New("Windows did not update the clipboard after Ctrl+C")
-	errClipboardNoText    = errors.New("the Windows clipboard contains no plain text")
+	clipboardOwnerClass     = [...]uint16{'S', 'T', 'A', 'T', 'I', 'C', 0}
+	clipboardGate           = make(chan struct{}, 1)
+	errClipboardUnchanged   = errors.New("Windows did not update the clipboard after Ctrl+C")
+	errClipboardNoText      = errors.New("the Windows clipboard contains no plain text")
+	errClipboardNoFiles     = errors.New("the Windows clipboard contains no files")
+	errClipboardFoldersOnly = errors.New("暂不支持直接复制粘贴文件夹，请选择文件")
 	clipboardModifiers    = [...]struct {
 		code string
 		vk   uint16
@@ -113,13 +128,75 @@ func (c *Controller) ClipboardPaste(ctx context.Context, text string) error {
 
 // ClipboardCopy sends Ctrl+C to the focused window and returns newly copied text.
 func (c *Controller) ClipboardCopy(ctx context.Context) (string, error) {
+	text, _, err := c.ClipboardCopyAny(ctx)
+	return text, err
+}
+
+// ClipboardReadFiles reads regular file paths currently in the Windows CF_HDROP clipboard.
+// Returns nil, nil when the clipboard does not contain files.
+func (*Controller) ClipboardReadFiles(ctx context.Context) ([]string, error) {
 	if err := acquireWinClipboard(ctx); err != nil {
-		return "", err
+		return nil, err
+	}
+	defer releaseWinClipboard()
+	files, err := readWinClipboardFiles(ctx)
+	if errors.Is(err, errClipboardNoFiles) {
+		return nil, nil
+	}
+	return files, err
+}
+
+// ClipboardWriteFiles replaces the Windows clipboard with CF_HDROP file paths.
+func (*Controller) ClipboardWriteFiles(ctx context.Context, paths []string) error {
+	payload, err := encodeWinDropFiles(paths)
+	if err != nil {
+		return err
+	}
+	if err := acquireWinClipboard(ctx); err != nil {
+		return err
+	}
+	defer releaseWinClipboard()
+	return writeWinClipboardDropFiles(ctx, payload)
+}
+
+// ClipboardPasteFiles places file paths into CF_HDROP and sends Ctrl+V to the focused window.
+func (c *Controller) ClipboardPasteFiles(ctx context.Context, paths []string) error {
+	payload, err := encodeWinDropFiles(paths)
+	if err != nil {
+		return err
+	}
+	if err := acquireWinClipboard(ctx); err != nil {
+		return err
+	}
+	defer releaseWinClipboard()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, err := c.clipboardCtrlHeld("KeyV", vkV); err != nil {
+		return err
+	}
+	if err := writeWinClipboardDropFiles(ctx, payload); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctrlHeld, err := c.clipboardCtrlHeld("KeyV", vkV)
+	if err != nil {
+		return err
+	}
+	return c.sendClipboardChord(vkV, ctrlHeld)
+}
+
+// ClipboardCopyAny sends Ctrl+C and returns either copied file paths (CF_HDROP) or plain text.
+func (c *Controller) ClipboardCopyAny(ctx context.Context) (string, []string, error) {
+	if err := acquireWinClipboard(ctx); err != nil {
+		return "", nil, err
 	}
 	defer releaseWinClipboard()
 	before, err := c.beginClipboardCopy(ctx)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	deadline := time.NewTimer(clipboardCopyWait)
 	defer deadline.Stop()
@@ -127,13 +204,21 @@ func (c *Controller) ClipboardCopy(ctx context.Context) (string, error) {
 	defer poll.Stop()
 	for {
 		if clipboardSequenceNumber() != before {
-			return readWinClipboard(ctx)
+			files, ferr := readWinClipboardFiles(ctx)
+			if ferr == nil && len(files) > 0 {
+				return "", files, nil
+			}
+			if ferr != nil && !errors.Is(ferr, errClipboardNoFiles) {
+				return "", nil, ferr
+			}
+			text, terr := readWinClipboard(ctx)
+			return text, nil, terr
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", nil, ctx.Err()
 		case <-deadline.C:
-			return "", errClipboardUnchanged
+			return "", nil, errClipboardUnchanged
 		case <-poll.C:
 		}
 	}
@@ -332,4 +417,152 @@ func winClipboardError(operation string, err error) error {
 		return errors.New(operation + " failed")
 	}
 	return fmt.Errorf("%s: %w", operation, err)
+}
+
+func encodeWinDropFiles(paths []string) ([]byte, error) {
+	if len(paths) == 0 {
+		return nil, errors.New("没有可写入剪贴板的文件")
+	}
+	if len(paths) > maxClipboardFiles {
+		return nil, fmt.Errorf("一次最多跨设备粘贴 %d 个文件", maxClipboardFiles)
+	}
+	var units []uint16
+	for _, raw := range paths {
+		clean := filepath.Clean(raw)
+		if clean == "" || !filepath.IsAbs(clean) {
+			return nil, errors.New("剪贴板文件路径无效")
+		}
+		units = append(units, utf16.Encode([]rune(clean))...)
+		units = append(units, 0)
+	}
+	units = append(units, 0)
+
+	headerSize := int(unsafe.Sizeof(dropFilesHeader{}))
+	buf := make([]byte, headerSize+len(units)*2)
+	header := (*dropFilesHeader)(unsafe.Pointer(&buf[0]))
+	header.pFiles = uint32(headerSize)
+	header.fWide = 1
+	dst := unsafe.Slice((*uint16)(unsafe.Pointer(&buf[headerSize])), len(units))
+	copy(dst, units)
+	return buf, nil
+}
+
+func writeWinClipboardDropFiles(ctx context.Context, payload []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hwnd, _, err := createClipboardWindow.Call(0, uintptr(unsafe.Pointer(&clipboardOwnerClass[0])), 0,
+		0, 0, 0, 0, 0, hwndMessage, 0, 0, 0)
+	if hwnd == 0 {
+		return winClipboardError("create clipboard owner window", err)
+	}
+	defer destroyClipboardWindow.Call(hwnd)
+
+	handle, _, err := globalAlloc.Call(gmemMoveable, uintptr(len(payload)))
+	if handle == 0 {
+		return winClipboardError("allocate clipboard files", err)
+	}
+	defer func() {
+		if handle != 0 {
+			globalFree.Call(handle)
+		}
+	}()
+	data, _, err := globalLock.Call(handle)
+	if data == 0 {
+		return winClipboardError("lock clipboard files", err)
+	}
+	moveMemory.Call(data, uintptr(unsafe.Pointer(&payload[0])), uintptr(len(payload)))
+	globalUnlock.Call(handle)
+
+	if err := waitOpenClipboard(ctx, hwnd); err != nil {
+		return err
+	}
+	defer closeClipboard.Call()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if emptied, _, err := emptyClipboard.Call(); emptied == 0 {
+		return winClipboardError("empty clipboard", err)
+	}
+	if set, _, err := setClipboardData.Call(cfHDrop, handle); set == 0 {
+		return winClipboardError("set clipboard files", err)
+	}
+	handle = 0
+	return nil
+}
+
+func readWinClipboardFiles(ctx context.Context) ([]string, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := waitOpenClipboard(ctx, 0); err != nil {
+		return nil, err
+	}
+	defer closeClipboard.Call()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if available, _, _ := availableClipboardFormat.Call(cfHDrop); available == 0 {
+		return nil, errClipboardNoFiles
+	}
+	handle, _, err := getClipboardData.Call(cfHDrop)
+	if handle == 0 {
+		return nil, winClipboardError("get clipboard files", err)
+	}
+	size, _, _ := globalSize.Call(handle)
+	headerSize := unsafe.Sizeof(dropFilesHeader{})
+	if size < headerSize+4 || size > 4<<20 {
+		return nil, errClipboardNoFiles
+	}
+	ptr, _, err := globalLock.Call(handle)
+	if ptr == 0 {
+		return nil, winClipboardError("lock clipboard files", err)
+	}
+	defer globalUnlock.Call(handle)
+
+	raw := make([]byte, size)
+	moveMemory.Call(uintptr(unsafe.Pointer(&raw[0])), ptr, size)
+	header := *(*dropFilesHeader)(unsafe.Pointer(&raw[0]))
+	if uintptr(header.pFiles) < headerSize || uintptr(header.pFiles) >= size || header.fWide == 0 {
+		return nil, errClipboardNoFiles
+	}
+	unitBytes := raw[header.pFiles:]
+	unitCount := len(unitBytes) / 2
+	units := unsafe.Slice((*uint16)(unsafe.Pointer(&unitBytes[0])), unitCount)
+
+	var files []string
+	var sawFolder bool
+	start := 0
+	for i := 0; i < len(units); i++ {
+		if units[i] != 0 {
+			continue
+		}
+		if i == start {
+			break
+		}
+		path := string(utf16.Decode(units[start:i]))
+		start = i + 1
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			continue
+		}
+		if info.IsDir() {
+			sawFolder = true
+			continue
+		}
+		if info.Mode().IsRegular() {
+			files = append(files, path)
+			if len(files) > maxClipboardFiles {
+				return nil, fmt.Errorf("一次最多跨设备粘贴 %d 个文件", maxClipboardFiles)
+			}
+		}
+	}
+	if len(files) == 0 {
+		if sawFolder {
+			return nil, errClipboardFoldersOnly
+		}
+		return nil, errClipboardNoFiles
+	}
+	return files, nil
 }

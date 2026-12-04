@@ -19,18 +19,25 @@ type clipboardDevice interface {
 	ClipboardRead(ctx context.Context) (string, error)
 }
 
+type fileClipboardDevice interface {
+	ClipboardPasteFiles(ctx context.Context, paths []string) error
+	ClipboardCopyAny(ctx context.Context) (string, []string, error)
+	ClipboardReadFiles(ctx context.Context) ([]string, error)
+}
+
 type clipboardResult struct {
-	Type  string  `json:"type"`
-	ID    string  `json:"id"`
-	Text  *string `json:"text,omitempty"`
-	Error string  `json:"error,omitempty"`
+	Type  string              `json:"type"`
+	ID    string              `json:"id"`
+	Text  *string             `json:"text,omitempty"`
+	Files []clipboardFileMeta `json:"files,omitempty"`
+	Error string              `json:"error,omitempty"`
 }
 
 // Pion runs the reliable control channel's callbacks in message order. Keep
 // clipboard operations synchronous so subsequent clicks and typing cannot pass them.
 func (s *session) handleClipboard(channel *webrtc.DataChannel, device clipboardDevice, header controlMessage, raw []byte) bool {
 	switch header.Type {
-	case "clipboard-paste", "clipboard-copy", "clipboard-read":
+	case "clipboard-paste", "clipboard-paste-files", "clipboard-copy", "clipboard-read":
 	default:
 		return false
 	}
@@ -74,6 +81,10 @@ func (s *session) runClipboard(device clipboardDevice, action string, raw []byte
 	defer cancel()
 	var err error
 	var text string
+	var files []string
+	fileDev, hasFiles := device.(fileClipboardDevice)
+	allowFiles := hasFiles && s.host != nil && s.host.options.approvals
+
 	switch action {
 	case "clipboard-paste":
 		var request struct {
@@ -84,10 +95,39 @@ func (s *session) runClipboard(device clipboardDevice, action string, raw []byte
 			return
 		}
 		err = device.ClipboardPaste(ctx, *request.Text)
+	case "clipboard-paste-files":
+		if !allowFiles {
+			result.Error = "被控设备不支持剪贴板粘贴文件。"
+			return
+		}
+		var request struct {
+			Files []string `json:"files"`
+		}
+		if json.Unmarshal(raw, &request) != nil || len(request.Files) == 0 {
+			result.Error = "没有可粘贴的文件。"
+			return
+		}
+		paths, resolveErr := s.clipFiles.resolvePasted(request.Files)
+		if resolveErr != nil {
+			result.Error = resolveErr.Error()
+			return
+		}
+		err = fileDev.ClipboardPasteFiles(ctx, paths)
 	case "clipboard-copy":
-		text, err = device.ClipboardCopy(ctx)
+		if allowFiles {
+			text, files, err = fileDev.ClipboardCopyAny(ctx)
+		} else {
+			text, err = device.ClipboardCopy(ctx)
+		}
 	case "clipboard-read":
-		text, err = device.ClipboardRead(ctx)
+		if allowFiles {
+			files, err = fileDev.ClipboardReadFiles(ctx)
+			if err == nil && len(files) == 0 {
+				text, err = device.ClipboardRead(ctx)
+			}
+		} else {
+			text, err = device.ClipboardRead(ctx)
+		}
 	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -99,7 +139,16 @@ func (s *session) runClipboard(device clipboardDevice, action string, raw []byte
 		}
 		return
 	}
-	if action != "clipboard-paste" {
+	if len(files) > 0 {
+		metas, regErr := s.clipFiles.registerCopied(files)
+		if regErr != nil {
+			result.Error = regErr.Error()
+			return
+		}
+		result.Files = metas
+		return
+	}
+	if action != "clipboard-paste" && action != "clipboard-paste-files" {
 		result.Text = &text
 	}
 }

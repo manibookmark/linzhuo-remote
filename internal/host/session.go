@@ -35,6 +35,7 @@ type session struct {
 	eventMu     sync.Mutex
 	uploadMu    sync.Mutex
 	shared      fileShare
+	clipFiles   clipboardFileStore
 	lastMotion  uint64
 	lastControl uint64
 	pendingMove *positionedEvent
@@ -111,17 +112,19 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 		return
 	}
 	clipboard, _ := s.host.input.(clipboardDevice)
+	_, hasFileClipboard := s.host.input.(fileClipboardDevice)
 	switch channel.Label() {
 	case "control":
 		channel.OnOpen(func() {
 			capabilities := struct {
 				Type            string `json:"type"`
 				Clipboard       bool   `json:"clipboard"`
+				ClipboardFiles  bool   `json:"clipboardFiles"`
 				PositionedWheel bool   `json:"positionedWheel"`
 				Files           bool   `json:"files"`
 				FileReceive     bool   `json:"fileReceive"`
 				Audio           bool   `json:"audio"`
-			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil}
+			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil}
 			payload, _ := json.Marshal(capabilities)
 			_ = channel.SendText(string(payload))
 			select {

@@ -55,6 +55,8 @@ func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
 	routes.HandleFunc("POST /api/host/approve", d.authorized(origin, d.approve))
 	routes.HandleFunc("POST /api/host/wake", d.authorized(origin, d.wake))
 	routes.HandleFunc("POST /api/host/files/share", d.authorized(origin, d.host.ShareFile))
+	routes.HandleFunc("POST /api/host/clipboard/paste-files", d.authorized(origin, d.clipboardPasteFiles))
+	routes.HandleFunc("POST /api/host/clipboard/pull-files", d.authorized(origin, d.clipboardPullFiles))
 }
 
 func (d *desktopEndpoints) request(w http.ResponseWriter, r *http.Request) {

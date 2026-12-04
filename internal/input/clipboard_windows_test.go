@@ -61,3 +61,21 @@ func TestMouseReleaseMovesToFinalPositionFirst(t *testing.T) {
 		t.Fatalf("disconnect button release packets = %+v", packets)
 	}
 }
+
+func TestEncodeWinDropFiles(t *testing.T) {
+	buf, err := encodeWinDropFiles([]string{`C:\Users\demo\report.pdf`, `C:\Users\demo\图片.png`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := *(*dropFilesHeader)(unsafe.Pointer(&buf[0]))
+	if header.pFiles != 20 || header.fWide != 1 {
+		t.Fatalf("unexpected DROPFILES header: %+v", header)
+	}
+	// Must end with double-null UTF-16LE terminator (4 zero bytes).
+	if len(buf) < 24 || buf[len(buf)-1] != 0 || buf[len(buf)-2] != 0 || buf[len(buf)-3] != 0 || buf[len(buf)-4] != 0 {
+		t.Fatalf("DROPFILES payload missing double-null UTF-16 terminator")
+	}
+	if _, err := encodeWinDropFiles([]string{`relative\file.txt`}); err == nil {
+		t.Fatal("accepted relative path in CF_HDROP")
+	}
+}

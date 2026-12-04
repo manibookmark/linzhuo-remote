@@ -119,6 +119,8 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 		routes.HandleFunc("POST "+transfer.UploadPath, h.upload)
 		routes.HandleFunc("GET "+FileInboxPath, h.fileInbox)
 		routes.HandleFunc("GET "+FileDownloadPath, h.fileDownload)
+		routes.HandleFunc("POST "+ClipboardUploadPath, h.clipboardUpload)
+		routes.HandleFunc("GET "+ClipboardDownloadPath, h.clipboardDownload)
 	}
 	server := signaling.Server(routes)
 	if options.approvals {
