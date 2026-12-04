@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -58,18 +59,15 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 	}
 	config.nativeSize = canCaptureAtNativeSize(config)
 
-	probeCtx, cancelProbe := context.WithTimeout(ctx, startupTimeout)
-	encoders, err := ffmpegCommand(probeCtx, config.FFmpeg, "-hide_banner", "-encoders").Output()
-	cancelProbe()
+	available, err := listEncodersCached(ctx, config.FFmpeg)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if err != nil {
-		return fmt.Errorf("list FFmpeg encoders using %q: %w", config.FFmpeg, err)
+		return err
 	}
 
 	defer keepDisplayAwake()()
-	available := listedEncoders(string(encoders))
 	var order []encoderSettings
 	for _, name := range encoderOrder(runtime.GOOS, config.Encoder) {
 		if available[name] {
@@ -160,6 +158,33 @@ func (c *Config) normalize() error {
 		return errors.New("unsupported H.264 capture level")
 	}
 	return nil
+}
+
+var (
+	encoderCacheMu sync.Mutex
+	encoderCache   = map[string]map[string]bool{}
+)
+
+// listEncodersCached runs `ffmpeg -encoders` once per FFmpeg binary so
+// reconnects and adaptive bitrate restarts do not pay the probe cost again.
+func listEncodersCached(ctx context.Context, ffmpeg string) (map[string]bool, error) {
+	encoderCacheMu.Lock()
+	cached, ok := encoderCache[ffmpeg]
+	encoderCacheMu.Unlock()
+	if ok {
+		return cached, nil
+	}
+	probeCtx, cancelProbe := context.WithTimeout(ctx, startupTimeout)
+	encoders, err := ffmpegCommand(probeCtx, ffmpeg, "-hide_banner", "-encoders").Output()
+	cancelProbe()
+	if err != nil {
+		return nil, fmt.Errorf("list FFmpeg encoders using %q: %w", ffmpeg, err)
+	}
+	available := listedEncoders(string(encoders))
+	encoderCacheMu.Lock()
+	encoderCache[ffmpeg] = available
+	encoderCacheMu.Unlock()
+	return available, nil
 }
 
 func listedEncoders(output string) map[string]bool {

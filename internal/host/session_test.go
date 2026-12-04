@@ -72,7 +72,7 @@ func TestAudioClockSurvivesAnEncoderRestart(t *testing.T) {
 }
 
 func TestBurstPacerPassesSmallFramesAndPacesLargeBursts(t *testing.T) {
-	p := newBurstPacer()
+	p := newBurstPacer(false)
 	defer p.close()
 	ctx := context.Background()
 

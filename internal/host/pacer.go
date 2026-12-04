@@ -18,7 +18,11 @@ type burstPacer struct {
 	timer     *time.Timer
 }
 
-func newBurstPacer() *burstPacer {
+func newBurstPacer(wired bool) *burstPacer {
+	if wired {
+		// Gigabit Ethernet absorbs keyframe bursts; only smooth very large ones.
+		return &burstPacer{freeBurst: 32, chunkSize: 16, interval: time.Millisecond}
+	}
 	return &burstPacer{
 		freeBurst: 12,
 		chunkSize: 8,

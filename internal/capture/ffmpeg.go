@@ -98,12 +98,19 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 		"-an", "-c:v", encoder.name, "-profile:v", profile,
 		"-bf", "0", "-g", fps,
 	)
-	if encoder.name == "h264_nvenc" {
-		// Use low-latency VBR+CQ for NVENC so static desktops drop from 4-11 Mbps
-		// CBR flooding to ~1 Mbps over Wi-Fi while motion still ramps up cleanly.
-		nvBuf := strconv.Itoa(max(config.BitrateKbps/3, 1500)) + "k"
-		args = append(args, "-rc", "vbr", "-cq", "24", "-b:v", "0", "-maxrate", bitrate, "-bufsize", nvBuf)
-	} else {
+	vbvBuf := strconv.Itoa(max(config.BitrateKbps/3, 1500)) + "k"
+	switch encoder.name {
+	case "h264_nvenc":
+		// Low-latency VBR+CQ: static desktops drop from 4-11 Mbps CBR flooding to
+		// ~1 Mbps while motion still ramps up to the cap.
+		args = append(args, "-rc", "vbr", "-cq", "24", "-b:v", "0", "-maxrate", bitrate, "-bufsize", vbvBuf)
+	case "h264_amf":
+		average := strconv.Itoa(max(config.BitrateKbps*3/5, 1000)) + "k"
+		args = append(args, "-rc", "vbr_latency", "-b:v", average, "-maxrate", bitrate, "-bufsize", vbvBuf)
+	case "libx264":
+		// Capped CRF halves static-screen bitrate versus CBR on software encoding.
+		args = append(args, "-crf", "23", "-maxrate", bitrate, "-bufsize", vbvBuf)
+	default:
 		args = append(args, "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bufsize)
 	}
 	args = append(args, "-fps_mode", "passthrough")

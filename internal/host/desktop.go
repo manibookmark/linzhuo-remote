@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"log"
-	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -19,6 +18,7 @@ import (
 	"lanremote/internal/capture"
 	"lanremote/internal/discovery"
 	"lanremote/internal/input"
+	"lanremote/internal/netinfo"
 	"lanremote/internal/pairing"
 )
 
@@ -251,44 +251,12 @@ func computerName() string {
 }
 
 func desktopAddress(ctx context.Context) (netip.Addr, error) {
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		return netip.Addr{}, err
-	}
-	var addresses []netip.Addr
-	for _, nic := range interfaces {
-		if nic.Flags&net.FlagUp == 0 || nic.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		local, err := nic.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, address := range local {
-			prefix, err := netip.ParsePrefix(address.String())
-			if err == nil && prefix.Addr().Is4() && prefix.Addr().IsPrivate() {
-				addresses = append(addresses, prefix.Addr())
-			}
-		}
-	}
-	if len(addresses) == 0 {
+	choice, _ := netinfo.Preferred(ctx)
+	if !choice.Addr.IsValid() {
 		return netip.Addr{}, errors.New("no active private IPv4 address")
 	}
-	if len(addresses) == 1 {
-		return addresses[0], nil
-	}
-	// UDP connect chooses the outgoing interface. No datagrams are transmitted.
-	probe, err := (&net.Dialer{}).DialContext(ctx, "udp4", "192.0.2.1:9")
-	if err == nil {
-		preferred := probe.LocalAddr().(*net.UDPAddr).AddrPort().Addr().Unmap()
-		_ = probe.Close()
-		for _, address := range addresses {
-			if address == preferred {
-				return address, nil
-			}
-		}
-	}
-	return addresses[0], nil
+	log.Printf("局域网地址 %s（%s，%s）", choice.Addr, choice.Name, choice.Link)
+	return choice.Addr, nil
 }
 
 func desktopFFmpeg(ctx context.Context, onProgress func(capture.RuntimeProgress)) (string, error) {

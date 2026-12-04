@@ -23,6 +23,7 @@ import (
 
 	"lanremote/internal/capture"
 	"lanremote/internal/input"
+	"lanremote/internal/netinfo"
 	"lanremote/internal/pairing"
 	"lanremote/internal/signaling"
 	"lanremote/internal/transfer"
@@ -55,6 +56,7 @@ type host struct {
 	capture captureFunc
 	audio   audioCaptureFunc
 	logger  *log.Logger
+	link    netinfo.Link
 	mu      sync.Mutex
 	active  *session
 	pending *pendingApproval
@@ -135,6 +137,7 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 			webrtc.WithSettingEngine(settings),
 		),
 		invite: invite, options: options, input: device, capture: runCapture, logger: logger,
+		link: netinfo.LinkOf(address.Addr()),
 	}
 	h.audio = options.audio
 	if h.audio == nil && capture.AudioAvailable() {

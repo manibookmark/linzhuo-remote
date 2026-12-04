@@ -48,6 +48,15 @@ func run() error {
 	}
 	closeLog := initDesktopLog(cache)
 	defer closeLog()
+	guard, err := acquireInstance()
+	if errors.Is(err, errAlreadyRunning) {
+		log.Printf("邻桌已在运行，已切换到现有窗口 (pid=%d)", os.Getpid())
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer guard.release()
 	profile := filepath.Join(cache, "Linzhuo", "WebView2")
 	if err := os.MkdirAll(profile, 0700); err != nil {
 		return fmt.Errorf("无法准备本机应用目录：%w", err)
@@ -105,8 +114,15 @@ func run() error {
 		return err
 	}
 	defer stopUpdate()
+	hwnd := uintptr(window.Window())
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
+	guard.watch(stopWatch,
+		func() { window.Dispatch(func() { restoreFromTray(hwnd) }) },
+		func() { window.Dispatch(func() { quitApp(hwnd) }) },
+	)
 	if hasMinimizedArg(os.Args[1:]) {
-		hideToTray(uintptr(window.Window()))
+		hideToTray(hwnd)
 	}
 	window.Navigate(launchURL)
 	window.Run()

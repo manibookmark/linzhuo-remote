@@ -17,6 +17,7 @@ import (
 
 	"lanremote/internal/capture"
 	"lanremote/internal/input"
+	"lanremote/internal/netinfo"
 )
 
 type session struct {
@@ -49,12 +50,16 @@ type session struct {
 	source        netip.Addr
 	rtcpStats     videoRTCPStats
 	lastTelemetry atomic.Int64
+	controlDC     atomic.Pointer[webrtc.DataChannel]
+	viewerFreezes atomic.Uint64
+	viewerLink    atomic.Value
 }
 
 type videoRTCPStats struct {
 	nack     atomic.Uint64
 	pli      atomic.Uint64
 	fir      atomic.Uint64
+	rrCount  atomic.Uint64
 	rrLost   atomic.Uint32
 	rrFrac   atomic.Uint32
 	rrJitter atomic.Uint32
@@ -141,9 +146,11 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 				Files           bool   `json:"files"`
 				FileReceive     bool   `json:"fileReceive"`
 				Audio           bool   `json:"audio"`
-			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil}
+				HostLink        string `json:"hostLink"`
+			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, string(s.host.link)}
 			payload, _ := json.Marshal(capabilities)
 			_ = channel.SendText(string(payload))
+			s.controlDC.Store(channel)
 			select {
 			case s.control <- channel:
 			default:
@@ -209,6 +216,7 @@ func (s *session) monitorVideoRTCP(sender *webrtc.RTPSender) {
 					s.rtcpStats.rrLost.Store(r.TotalLost)
 					s.rtcpStats.rrFrac.Store(uint32(r.FractionLost))
 					s.rtcpStats.rrJitter.Store(r.Jitter)
+					s.rtcpStats.rrCount.Add(1)
 				}
 			}
 		}
@@ -280,18 +288,45 @@ func (s *session) handleTelemetry(msgType string, data []byte) bool {
 		Hidden   bool    `json:"hidden"`
 		Proto    string  `json:"proto"`
 		PlayErr  string  `json:"playErr"`
+		Link     string  `json:"link"`
 	}
 	if json.Unmarshal(data, &t) != nil {
 		return true
 	}
+	s.viewerFreezes.Store(t.Freezes)
+	if t.Link != "" && len(t.Link) <= 16 {
+		s.viewerLink.Store(t.Link)
+	}
 	if s.host.logger != nil {
 		s.host.logger.Printf(
-			"[viewer-rx] proto=%s res=%s fps=%d rxPkts=%d lost=%d rtx=%d dec=%d kf=%d drop=%d freeze=%d rtt=%dms mbps=%.1f nack=%d pli=%d impl=%q rs=%d paused=%v hidden=%v err=%q",
-			t.Proto, t.Res, t.FPS, t.RxPkts, t.Lost, t.RTX, t.Decoded, t.KF, t.Dropped, t.Freezes,
+			"[viewer-rx] link=%s proto=%s res=%s fps=%d rxPkts=%d lost=%d rtx=%d dec=%d kf=%d drop=%d freeze=%d rtt=%dms mbps=%.1f nack=%d pli=%d impl=%q rs=%d paused=%v hidden=%v err=%q",
+			t.Link, t.Proto, t.Res, t.FPS, t.RxPkts, t.Lost, t.RTX, t.Decoded, t.KF, t.Dropped, t.Freezes,
 			t.RTTMs, t.Mbps, t.Nack, t.PLI, t.Dec, t.RS, t.Paused, t.Hidden, t.PlayErr,
 		)
 	}
 	return true
+}
+
+func (s *session) viewerLinkName() string {
+	if v, ok := s.viewerLink.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+
+func (s *session) notifyStream(kbps, maxKbps int, reason string) {
+	channel := s.controlDC.Load()
+	if channel == nil || channel.ReadyState() != webrtc.DataChannelStateOpen {
+		return
+	}
+	payload, _ := json.Marshal(struct {
+		Type     string `json:"type"`
+		Kbps     int    `json:"kbps"`
+		MaxKbps  int    `json:"maxKbps"`
+		HostLink string `json:"hostLink"`
+		Reason   string `json:"reason,omitempty"`
+	}{"stream", kbps, maxKbps, string(s.host.link), reason})
+	_ = channel.SendText(string(payload))
 }
 
 func (s *session) acceptChannel(channel *webrtc.DataChannel) bool {
@@ -406,55 +441,104 @@ func (s *session) run(config capture.Config) {
 	if s.host.options.onSession != nil {
 		s.host.options.onSession(true, "")
 	}
-	s.host.logger.Printf("远控已连接，来源 %s，画质上限 %d×%d %d fps，码率 %d kbps", s.source, config.Width, config.Height, config.FPS, config.BitrateKbps)
-	pacer := newBurstPacer()
+	baseKbps := config.BitrateKbps
+	startLevel := 0
+	if s.host.link == netinfo.WiFi {
+		// Wi-Fi hosts start one step below the cap; the controller climbs back
+		// to the full preset after 30 s without loss.
+		startLevel = 1
+	}
+	controller := newBitrateController(startLevel, time.Now())
+	config.BitrateKbps = scaledBitrate(baseKbps, controller.level)
+	s.host.logger.Printf("远控已连接，来源 %s，本机网络 %s，画质上限 %d×%d %d fps，码率 %d/%d kbps",
+		s.source, s.host.link, config.Width, config.Height, config.FPS, config.BitrateKbps, baseKbps)
+	s.notifyStream(config.BitrateKbps, baseKbps, "")
+	pacer := newBurstPacer(s.host.link == netinfo.Wired)
 	defer pacer.close()
+	var rewriter rtpRewriter
 	lastLog := time.Now()
 	var winPkts, winBytes, winFrames, winGaps uint64
-	var prevNack, prevPLI, prevFIR uint64
+	var prevNack, prevPLI, prevFIR, prevRR, prevFreezes uint64
+	var freezeBaseline, announced bool
 	var haveSeq bool
 	var lastSeq uint16
-	err := s.host.capture(s.ctx, config, func(packet []byte) error {
-		winPkts++
-		winBytes += uint64(len(packet))
-		marker := len(packet) >= 2 && packet[1]&0x80 != 0
-		if marker {
-			winFrames++
-		}
-		if len(packet) >= 4 {
-			seq := binary.BigEndian.Uint16(packet[2:4])
-			if haveSeq && seq != lastSeq+1 {
-				diff := uint16(seq - lastSeq - 1)
-				if diff > 0 && diff < 1000 {
-					winGaps += uint64(diff)
+	var err error
+	for {
+		captureCtx, cancelCapture := context.WithCancel(s.ctx)
+		restartKbps := 0
+		err = s.host.capture(captureCtx, config, func(packet []byte) error {
+			now := time.Now()
+			rewriter.rewrite(packet, now)
+			winPkts++
+			winBytes += uint64(len(packet))
+			marker := len(packet) >= 2 && packet[1]&0x80 != 0
+			if marker {
+				winFrames++
+			}
+			if len(packet) >= 4 {
+				seq := binary.BigEndian.Uint16(packet[2:4])
+				if haveSeq && seq != lastSeq+1 {
+					diff := uint16(seq - lastSeq - 1)
+					if diff > 0 && diff < 1000 {
+						winGaps += uint64(diff)
+					}
+				}
+				lastSeq = seq
+				haveSeq = true
+			}
+			if err := pacer.pace(captureCtx, marker); err != nil {
+				return err
+			}
+			if now.Sub(lastLog) >= 2*time.Second {
+				dt := now.Sub(lastLog).Seconds()
+				curNack := s.rtcpStats.nack.Load()
+				curPLI := s.rtcpStats.pli.Load()
+				curFIR := s.rtcpStats.fir.Load()
+				curRR := s.rtcpStats.rrCount.Load()
+				curFreezes := s.viewerFreezes.Load()
+				rrFrac := float64(s.rtcpStats.rrFrac.Load()) / 256.0
+				if curRR == prevRR {
+					rrFrac = 0 // no fresh receiver report in this window
+				}
+				loss := rrFrac
+				if winPkts > 0 {
+					// Each NACK lists at least one missing packet.
+					loss = max(loss, float64(curNack-prevNack)/float64(winPkts))
+				}
+				stalled := freezeBaseline && curFreezes > prevFreezes
+				prevFreezes, freezeBaseline = curFreezes, true
+				if !announced {
+					announced = true
+					s.notifyStream(config.BitrateKbps, baseKbps, "")
+				}
+				s.host.logger.Printf(
+					"[video-tx] fps=%.1f pkts/s=%.0f kbps=%.0f cap=%d gaps=%d rtcp(nack=%d pli=%d fir=%d rrLost=%d frac=%.1f%% jitter=%d) viewer=%s",
+					float64(winFrames)/dt, float64(winPkts)/dt, float64(winBytes*8)/dt/1000, config.BitrateKbps, winGaps,
+					curNack-prevNack, curPLI-prevPLI, curFIR-prevFIR, s.rtcpStats.rrLost.Load(), rrFrac*100,
+					s.rtcpStats.rrJitter.Load(), s.viewerLinkName(),
+				)
+				if level, reason, changed := controller.observe(now, loss, stalled); changed {
+					restartKbps = scaledBitrate(baseKbps, level)
+					s.host.logger.Printf("[adapt] 码率上限 %d → %d kbps（%s）", config.BitrateKbps, restartKbps, reason)
+					cancelCapture()
+				}
+				lastLog = now
+				winPkts, winBytes, winFrames, winGaps = 0, 0, 0, 0
+				prevNack, prevPLI, prevFIR, prevRR = curNack, curPLI, curFIR, curRR
+				if restartKbps != 0 {
+					return captureCtx.Err()
 				}
 			}
-			lastSeq = seq
-			haveSeq = true
-		}
-		if err := pacer.pace(s.ctx, marker); err != nil {
+			_, err := s.track.Write(packet)
 			return err
+		})
+		cancelCapture()
+		if s.ctx.Err() != nil || restartKbps == 0 {
+			break
 		}
-		if now := time.Now(); now.Sub(lastLog) >= 3*time.Second {
-			dt := now.Sub(lastLog).Seconds()
-			curNack := s.rtcpStats.nack.Load()
-			curPLI := s.rtcpStats.pli.Load()
-			curFIR := s.rtcpStats.fir.Load()
-			rrLost := s.rtcpStats.rrLost.Load()
-			rrFrac := float64(s.rtcpStats.rrFrac.Load()) * 100.0 / 256.0
-			rrJitter := s.rtcpStats.rrJitter.Load()
-			s.host.logger.Printf(
-				"[video-tx] fps=%.1f pkts/s=%.0f kbps=%.0f gaps=%d rtcp(nack=%d pli=%d fir=%d rrLost=%d frac=%.1f%% jitter=%d)",
-				float64(winFrames)/dt, float64(winPkts)/dt, float64(winBytes*8)/dt/1000, winGaps,
-				curNack-prevNack, curPLI-prevPLI, curFIR-prevFIR, rrLost, rrFrac, rrJitter,
-			)
-			lastLog = now
-			winPkts, winBytes, winFrames, winGaps = 0, 0, 0, 0
-			prevNack, prevPLI, prevFIR = curNack, curPLI, curFIR
-		}
-		_, err := s.track.Write(packet)
-		return err
-	})
+		config.BitrateKbps = restartKbps
+		s.notifyStream(restartKbps, baseKbps, "")
+	}
 	if err != nil && s.ctx.Err() == nil {
 		s.problem = "无法采集画面。请解锁被控设备，检查 FFmpeg 及系统屏幕录制权限，再重新连接。"
 		s.host.logger.Printf("画面采集失败: %v", err)

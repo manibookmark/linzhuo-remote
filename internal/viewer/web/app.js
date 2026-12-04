@@ -448,7 +448,7 @@ async function updateStats(session) {
   const res = session.video.videoWidth && session.video.videoHeight
     ? `${session.video.videoWidth}×${session.video.videoHeight}`
     : "等待画面";
-  const parts = [`${proto} LAN`, res];
+  const parts = [`${proto} ${linkSummary(session)}`, res];
   if (fps !== null) {
     parts.push(`${fps} FPS`);
   }
@@ -456,7 +456,10 @@ async function updateStats(session) {
     parts.push(`${rttMs} ms`);
   }
   if (mbps !== null) {
-    parts.push(`${mbps.toFixed(1)} Mbps`);
+    const cap = session.capKbps && session.maxKbps && session.capKbps < session.maxKbps
+      ? `（自适应上限 ${(session.capKbps / 1000).toFixed(1)}）`
+      : "";
+    parts.push(`${mbps.toFixed(1)} Mbps${cap}`);
   }
   parts.push(`丢包 ${pktsLost}`);
   if (rtxPkts > 0) {
@@ -515,6 +518,7 @@ async function updateStats(session) {
       paused: Boolean(session.video.paused),
       hidden: Boolean(session.picture.hidden || session.picture.dataset.waiting === "true"),
       playErr: session.playError || "",
+      link: session.viewerLink || "",
     });
   }
 }
@@ -591,8 +595,17 @@ function monitorSession(session) {
         endSession(session, message.message);
       } else if (message.type === "audio-error") {
         audioError(session, message.message);
+      } else if (message.type === "stream") {
+        session.capKbps = Number(message.kbps) || 0;
+        session.maxKbps = Number(message.maxKbps) || 0;
+        if (typeof message.hostLink === "string") {
+          session.hostLink = message.hostLink;
+        }
       } else if (message.type === "capabilities" || message.type === "clipboard-result") {
         if (message.type === "capabilities") {
+          if (typeof message.hostLink === "string") {
+            session.hostLink = message.hostLink;
+          }
           session.positionedWheel = message.positionedWheel === true;
           session.filesSupported = message.files === true;
           session.fileReceiveSupported = message.fileReceive === true;
@@ -608,6 +621,49 @@ function monitorSession(session) {
       // Ignore unknown control messages.
     }
   });
+}
+
+function linkLabel(link) {
+  switch (link) {
+    case "wifi":
+      return "Wi-Fi";
+    case "wired":
+      return "有线";
+    case "virtual":
+      return "虚拟网卡";
+    default:
+      return "";
+  }
+}
+
+function linkSummary(session) {
+  const local = linkLabel(session.viewerLink);
+  const remote = linkLabel(session.hostLink);
+  if (local && remote) {
+    return `本机${local}⇄对方${remote}`;
+  }
+  if (local || remote) {
+    return local ? `本机${local}` : `对方${remote}`;
+  }
+  return "LAN";
+}
+
+async function detectViewerLink(session) {
+  try {
+    const response = await fetch("/api/link", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ invite: session.invite }),
+    });
+    if (response.ok) {
+      const result = await response.json();
+      if (typeof result?.link === "string") {
+        session.viewerLink = result.link;
+      }
+    }
+  } catch {
+    // Older desktop shells or CLI builds may not expose link detection.
+  }
 }
 
 function deriveName(invite, fallback) {
@@ -661,6 +717,10 @@ async function connect(invite, preset, meta = {}) {
     statusLive: false,
     statsText: "",
     playError: "",
+    viewerLink: "",
+    hostLink: "",
+    capKbps: 0,
+    maxKbps: 0,
     lastTelemetrySent: 0,
     filesSupported: false,
     fileReceiveSupported: false,
@@ -713,6 +773,7 @@ async function connect(invite, preset, meta = {}) {
     }
 
     session.id = result.session;
+    void detectViewerLink(session);
     if (!sessions.has(session.key)) {
       postDisconnect(session);
       return;

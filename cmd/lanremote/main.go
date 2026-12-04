@@ -6,14 +6,13 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"net"
 	"net/netip"
 	"os"
 	"os/signal"
-	"sort"
 	"strings"
 
 	"lanremote/internal/host"
+	"lanremote/internal/netinfo"
 	"lanremote/internal/pairing"
 	"lanremote/internal/viewer"
 )
@@ -79,33 +78,18 @@ func hostAddress(listen string) (netip.AddrPort, error) {
 		}
 		return addr, nil
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		return netip.AddrPort{}, err
+	candidates := netinfo.Interfaces()
+	if len(candidates) == 0 {
+		return netip.AddrPort{}, errors.New("未找到局域网 IPv4，请确认有线或 Wi-Fi 已连接，或用 --listen 指定地址")
+	}
+	choice, ok := netinfo.Preferred(context.Background())
+	if ok {
+		fmt.Fprintf(os.Stderr, "使用局域网地址 %s（%s，%s）\n", choice.Addr, choice.Name, choice.Link)
+		return netip.AddrPortFrom(choice.Addr, 48731), nil
 	}
 	var addresses []string
-	for _, nic := range interfaces {
-		if nic.Flags&net.FlagUp == 0 || nic.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		local, err := nic.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, address := range local {
-			prefix, err := netip.ParsePrefix(address.String())
-			if err == nil && prefix.Addr().Is4() && prefix.Addr().IsPrivate() {
-				addresses = append(addresses, prefix.Addr().String())
-			}
-		}
+	for _, c := range netinfo.Ranked(candidates) {
+		addresses = append(addresses, fmt.Sprintf("%s(%s %s)", c.Addr, c.Name, c.Link))
 	}
-	sort.Strings(addresses)
-	switch len(addresses) {
-	case 0:
-		return netip.AddrPort{}, errors.New("未找到局域网 IPv4，请确认有线或 Wi-Fi 已连接，或用 --listen 指定地址")
-	case 1:
-		return netip.AddrPortFrom(netip.MustParseAddr(addresses[0]), 48731), nil
-	default:
-		return netip.AddrPort{}, fmt.Errorf("检测到多个地址（%s），请用 --listen 指定两台设备互通的地址和端口", strings.Join(addresses, "、"))
-	}
+	return netip.AddrPort{}, fmt.Errorf("检测到多个地址（%s），请用 --listen 指定两台设备互通的地址和端口", strings.Join(addresses, "、"))
 }

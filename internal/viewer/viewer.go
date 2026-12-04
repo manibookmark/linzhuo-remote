@@ -16,6 +16,7 @@ import (
 	"time"
 
 	brand "lanremote/assets"
+	"lanremote/internal/netinfo"
 	"lanremote/internal/pairing"
 	"lanremote/internal/signaling"
 )
@@ -66,6 +67,23 @@ func localServer(port uint16, desktop *desktopEndpoints) (*http.Server, *net.TCP
 			return
 		}
 		forward(w, r, request.Invite, "/disconnect", request.Disconnect)
+	})
+	routes.HandleFunc("POST /api/link", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Invite string `json:"invite"`
+		}
+		if err := signaling.ReadJSON(w, r, &request); err != nil {
+			signaling.Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		invite, err := pairing.Parse(request.Invite)
+		if err != nil {
+			signaling.Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		signaling.JSON(w, http.StatusOK, struct {
+			Link string `json:"link"`
+		}{string(netinfo.RouteLink(r.Context(), invite.Address))})
 	})
 	routes.HandleFunc("POST /api/files/upload", uploadFile)
 	routes.HandleFunc("POST /api/files/inbox", fileInbox)
