@@ -30,7 +30,7 @@ button, input, select { font: inherit; }
 
 .topbar,
 .title-drag,
-.topbar h1,
+.brand-lockup,
 .session-bar,
 .window-controls,
 .home-heading,
@@ -64,16 +64,17 @@ button, input, select { font: inherit; }
   user-select: none;
 }
 
-.topbar h1 {
-  margin: 0;
-}
-
 .brand-lockup {
-  display: block;
-  width: auto;
-  height: 40px;
+  gap: 0.42rem;
+  margin: 0;
+  color: var(--ink);
   pointer-events: none;
 }
+
+.brand-icon { display: block; flex: none; width: 2.45rem; height: auto; }
+.brand-wordmark { display: grid; gap: 0.09em; font-size: 1rem; font-weight: 400; line-height: 1; }
+.brand-cn { font-size: 1.6em; white-space: nowrap; }
+.brand-en { font-size: 0.88em; letter-spacing: 0.02em; }
 
 .window-controls { align-self: stretch; flex-shrink: 0; }
 .target-file-slot { flex-shrink: 0; margin-inline: 10px; }
@@ -477,6 +478,8 @@ body[data-fullscreen="native"] .incoming { z-index: 6; }
 
 @media (max-width: 480px) {
   .workspace { width: calc(100% - 28px); margin-top: 20px; }
+  .brand-icon { width: 2rem; }
+  .brand-wordmark { font-size: 0.82rem; }
   .window-controls button { width: 34px; }
   .stats { order: 1; width: 100%; }
   .wake-fields { grid-template-columns: 1fr; }

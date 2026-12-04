@@ -61,7 +61,7 @@ go build ./cmd/lanremote
 使用 Windows 和 PowerShell 构建包含应用图标的桌面版。
 
 ```powershell
-.\scripts\build-windows.ps1 -Version 0.1.0 -Output dist/Linzhuo.exe
+.\scripts\build-windows.ps1 -Output dist/Linzhuo.exe
 ```
 
 自建发布可使用 `cmd/linzhuo-release` 发放自己的更新签名密钥。将公钥传给构建脚本，私钥保存在本机用户目录中。
@@ -69,10 +69,11 @@ go build ./cmd/lanremote
 ```powershell
 $key = Join-Path $env:LOCALAPPDATA 'LinzhuoRelease/ed25519.pem'
 $publicKey = go run ./cmd/linzhuo-release keygen -key $key
+$version = '0.1.1'
 $manifestURL = 'https://updates.example.org/linzhuo/updates/windows-amd64.json'
-$artifactURL = 'https://updates.example.org/linzhuo/downloads/Linzhuo-0.1.0-windows-amd64.exe'
-.\scripts\build-windows.ps1 -Version 0.1.0 -Output dist/Linzhuo.exe -ManifestURL $manifestURL -PublicKey $publicKey
-go run ./cmd/linzhuo-release sign -key $key -version 0.1.0 -artifact dist/Linzhuo.exe -url $artifactURL -out dist/windows-amd64.json
+$artifactURL = "https://updates.example.org/linzhuo/downloads/Linzhuo-$version-windows-amd64.exe"
+.\scripts\build-windows.ps1 -Version $version -Output dist/Linzhuo.exe -ManifestURL $manifestURL -PublicKey $publicKey
+go run ./cmd/linzhuo-release sign -key $key -version $version -artifact dist/Linzhuo.exe -url $artifactURL -out dist/windows-amd64.json
 ```
 
 发布下个版本时沿用同一密钥，用 `public-key -key $key` 取回公钥。先上传新版本程序，再发布签名清单。
