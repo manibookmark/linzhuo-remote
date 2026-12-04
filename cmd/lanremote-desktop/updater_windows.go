@@ -22,19 +22,22 @@ type updateStatus struct {
 	CurrentVersion string `json:"currentVersion"`
 	Version        string `json:"version,omitempty"`
 	Message        string `json:"message,omitempty"`
+	ReceivedBytes  int64  `json:"receivedBytes"`
+	TotalBytes     int64  `json:"totalBytes"`
 }
 
 type desktopUpdater struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	client  *update.Client
-	window  webview.WebView
-	base    string
-	key     string
-	mu      sync.Mutex
-	status  updateStatus
-	release *update.Release
-	stage   *update.Stage
+	ctx       context.Context
+	cancel    context.CancelFunc
+	client    *update.Client
+	window    webview.WebView
+	base      string
+	key       string
+	mu        sync.Mutex
+	downloads sync.WaitGroup
+	status    updateStatus
+	release   *update.Release
+	stage     *update.Stage
 }
 
 func bindUpdate(ctx context.Context, window webview.WebView, launchURL string) (func(), error) {
@@ -49,7 +52,7 @@ func bindUpdate(ctx context.Context, window webview.WebView, launchURL string) (
 	}
 	if client, err := update.NewClient(); err == nil {
 		updater.client = client
-		updater.status = updateStatus{State: "current", CurrentVersion: client.Version()}
+		updater.status = updateStatus{State: "idle", CurrentVersion: client.Version()}
 	}
 	if err := window.Bind("linzhuoUpdate", updater.action); err != nil {
 		cancel()
@@ -67,6 +70,9 @@ func (u *desktopUpdater) action(action, capability string) (updateStatus, error)
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if u.ctx.Err() != nil {
+		return updateStatus{}, errors.New("邻桌正在关闭")
+	}
 	switch action {
 	case "status":
 	case "check":
@@ -74,7 +80,9 @@ func (u *desktopUpdater) action(action, capability string) (updateStatus, error)
 	case "install":
 		switch u.status.State {
 		case "available":
-			u.status.State, u.status.Message = "downloading", ""
+			u.status.State, u.status.Message = "connecting", ""
+			u.status.ReceivedBytes, u.status.TotalBytes = 0, u.release.Size()
+			u.downloads.Add(1)
 			go u.download(u.release)
 		case "ready":
 			u.status.State, u.status.Message = "installing", ""
@@ -109,23 +117,22 @@ func (u *desktopUpdater) schedule() {
 
 func (u *desktopUpdater) checkLocked() {
 	switch u.status.State {
-	case "current", "available", "error":
+	case "idle", "current", "available", "error":
 		u.status.State, u.status.Message = "checking", ""
+		u.status.ReceivedBytes, u.status.TotalBytes = 0, 0
 		go u.check()
 	}
 }
 
 func (u *desktopUpdater) check() {
-	ctx, cancel := context.WithTimeout(u.ctx, 8*time.Second)
-	defer cancel()
-	release, err := u.client.Check(ctx)
+	release, err := u.client.Check(u.ctx)
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.ctx.Err() != nil {
 		return
 	}
 	if err != nil {
-		u.status.State, u.status.Message = "error", fmt.Sprintf("无法验证更新：%v", err)
+		u.status.State, u.status.Message = "error", fmt.Sprintf("暂时无法检查更新：%v", err)
 		return
 	}
 	u.release = release
@@ -137,7 +144,13 @@ func (u *desktopUpdater) check() {
 }
 
 func (u *desktopUpdater) download(release *update.Release) {
-	stage, err := u.client.Stage(u.ctx, release)
+	defer u.downloads.Done()
+	stage, err := u.client.Stage(u.ctx, release, func(progress update.DownloadProgress) {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		u.status.State = string(progress.Phase)
+		u.status.ReceivedBytes, u.status.TotalBytes = progress.Received, progress.Total
+	})
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.ctx.Err() != nil {
@@ -147,7 +160,15 @@ func (u *desktopUpdater) download(release *update.Release) {
 		return
 	}
 	if err != nil {
-		u.status.State, u.status.Message = "available", fmt.Sprintf("更新下载失败：%v", err)
+		u.status.State = "available"
+		switch {
+		case errors.Is(err, update.ErrDownloadStalled):
+			u.status.Message = "下载长时间没有收到数据，请检查网络后重试。"
+		case errors.Is(err, context.DeadlineExceeded):
+			u.status.Message = "下载超时，请检查网络后重试。"
+		default:
+			u.status.Message = fmt.Sprintf("更新下载失败：%v", err)
+		}
 		return
 	}
 	u.stage = stage
@@ -204,11 +225,13 @@ func (u *desktopUpdater) canRestart(ctx context.Context) error {
 }
 
 func (u *desktopUpdater) close() {
-	u.cancel()
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.stage != nil {
-		_ = u.stage.Close()
-		u.stage = nil
+	u.cancel()
+	stage := u.stage
+	u.stage = nil
+	u.mu.Unlock()
+	u.downloads.Wait()
+	if stage != nil {
+		_ = stage.Close()
 	}
 }

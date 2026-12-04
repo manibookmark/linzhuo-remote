@@ -36,7 +36,7 @@ type Stage struct {
 	target string
 }
 
-func (c *Client) Stage(ctx context.Context, release *Release) (*Stage, error) {
+func (c *Client) Stage(ctx context.Context, release *Release, progress func(DownloadProgress)) (*Stage, error) {
 	if release == nil {
 		return nil, errors.New("没有可下载的签名更新")
 	}
@@ -46,22 +46,25 @@ func (c *Client) Stage(ctx context.Context, release *Release) (*Stage, error) {
 	}
 	directory, err := os.MkdirTemp(filepath.Dir(target), stagePrefix)
 	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			return nil, errors.New("邻桌所在目录无法写入。请使用官网安装包，或将便携版移到可写目录后重试")
+		}
 		return nil, fmt.Errorf("无法在邻桌目录中暂存更新：%w", err)
 	}
 	stage := &Stage{dir: directory, target: target}
-	if err := c.fillStage(ctx, stage, release); err != nil {
+	if err := c.fillStage(ctx, stage, release, progress); err != nil {
 		_ = stage.Close()
 		return nil, err
 	}
 	return stage, nil
 }
 
-func (c *Client) fillStage(ctx context.Context, stage *Stage, release *Release) error {
+func (c *Client) fillStage(ctx context.Context, stage *Stage, release *Release, progress func(DownloadProgress)) error {
 	file, err := os.OpenFile(stage.exe(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0700)
 	if err != nil {
 		return err
 	}
-	if err := writeSynced(file, func(w io.Writer) error { return c.download(ctx, release, w) }); err != nil {
+	if err := writeSynced(file, func(w io.Writer) error { return c.download(ctx, release, w, progress) }); err != nil {
 		return err
 	}
 	if err := checkWindowsExecutable(stage.exe()); err != nil {
@@ -88,7 +91,7 @@ func (s *Stage) Start() error {
 	defer helper.Close()
 	// Check the actual file immediately before CreateProcess, and keep its write
 	// and delete sharing disabled until the operating system has opened it.
-	if err := release.copyAndVerify(io.Discard, helper); err != nil {
+	if err := release.copyAndVerify(io.Discard, helper, nil); err != nil {
 		return err
 	}
 	var parent windows.Handle
@@ -216,7 +219,7 @@ func (s *Stage) replace(release *Release) error {
 		return err
 	}
 	defer os.Remove(replacement)
-	if err := writeSynced(destination, func(w io.Writer) error { return release.copyAndVerify(w, input) }); err != nil {
+	if err := writeSynced(destination, func(w io.Writer) error { return release.copyAndVerify(w, input, nil) }); err != nil {
 		return err
 	}
 	if err := regularFile(s.target); err != nil {
@@ -250,7 +253,7 @@ func CleanupWindows(ctx context.Context, directory string) {
 	if err != nil {
 		return
 	}
-	err = release.copyAndVerify(io.Discard, helper)
+	err = release.copyAndVerify(io.Discard, helper, nil)
 	_ = helper.Close()
 	if err != nil {
 		return
@@ -318,7 +321,7 @@ func currentInstall() (string, error) {
 		return "", err
 	}
 	if !strings.EqualFold(filepath.Base(executable), appExeName) {
-		return "", errors.New("请用下载压缩包内的 Linzhuo.exe 安装更新")
+		return "", errors.New("请打开名称为 Linzhuo.exe 的邻桌程序后再更新")
 	}
 	return executable, regularFile(executable)
 }

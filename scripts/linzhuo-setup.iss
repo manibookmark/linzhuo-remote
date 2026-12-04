@@ -1,0 +1,54 @@
+﻿#define AppName "邻桌 Linzhuo"
+
+[Setup]
+AppId={{D829ABAA-9505-4431-ADBD-4009C03DC4BF}
+AppName={#AppName}
+AppVersion={#AppVersion}
+AppPublisher=Linzhuo Project
+AppPublisherURL=https://lz.zj-ai.cn/
+AppSupportURL=https://github.com/manibookmark/linzhuo-remote/issues
+AppUpdatesURL=https://lz.zj-ai.cn/
+DefaultDirName={localappdata}\Programs\Linzhuo
+DefaultGroupName={#AppName}
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+AllowNoIcons=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+CloseApplications=no
+RestartApplications=no
+OutputDir=..\dist
+OutputBaseFilename=Linzhuo-{#AppVersion}-windows-x64-setup
+SetupIconFile=..\assets\brand\linzhuo.ico
+UninstallDisplayIcon={app}\Linzhuo.exe
+VersionInfoDescription={#AppName} 安装程序
+VersionInfoProductName=Linzhuo
+VersionInfoVersion={#AppVersion}.0
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+DisableWelcomePage=no
+
+[Languages]
+Name: "zhcn"; MessagesFile: "{#ChineseMessages}"
+
+[CustomMessages]
+zhcn.LaunchLinzhuo=打开邻桌 Linzhuo
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
+
+[Files]
+Source: "{#PackageDir}\Linzhuo.exe"; DestDir: "{app}"; Flags: replacesameversion
+Source: "..\LICENSE"; DestDir: "{app}\licenses"; DestName: "MIT.txt"; Flags: ignoreversion
+Source: "..\assets\brand\OFL-Yongle.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\{#AppName}"; Filename: "{app}\Linzhuo.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\Linzhuo.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\Linzhuo.exe"; Description: "{cm:LaunchLinzhuo}"; Flags: postinstall nowait skipifsilent

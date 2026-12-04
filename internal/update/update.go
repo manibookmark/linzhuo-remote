@@ -30,7 +30,27 @@ var (
 const (
 	maxManifestBytes   = 32 * 1024
 	maxExecutableBytes = 128 * 1024 * 1024
+	manifestTimeout    = 8 * time.Second
+	downloadTimeout    = 20 * time.Minute
+	downloadIdleLimit  = 35 * time.Second
 )
+
+// ErrDownloadStalled means the connection stopped producing data during a download.
+var ErrDownloadStalled = errors.New("no data received from the update server")
+
+type DownloadPhase string
+
+const (
+	DownloadTransferring DownloadPhase = "downloading"
+	DownloadVerifying    DownloadPhase = "verifying"
+)
+
+// DownloadProgress reports bytes received against the size in the signed manifest.
+type DownloadProgress struct {
+	Phase    DownloadPhase
+	Received int64
+	Total    int64
+}
 
 type version [3]uint64
 
@@ -53,6 +73,7 @@ type Client struct {
 	key             ed25519.PublicKey
 	current         version
 	http            *http.Client
+	downloadIdle    time.Duration
 }
 
 // Release holds metadata that has passed signature and origin validation.
@@ -86,9 +107,9 @@ func newClient(current, manifestURL, publicKey string, transport http.RoundTripp
 		downloadsPrefix: path.Join(path.Dir(path.Dir(location.Path)), "downloads") + "/",
 		key:             ed25519.PublicKey(key),
 		current:         version,
+		downloadIdle:    downloadIdleLimit,
 		http: &http.Client{
 			Transport: transport,
-			Timeout:   2 * time.Minute,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return errors.New("update redirects are not allowed")
 			},
@@ -100,8 +121,12 @@ func (c *Client) Version() string { return c.current.String() }
 
 func (r *Release) Version() string { return r.version.String() }
 
+func (r *Release) Size() int64 { return r.size }
+
 // Check returns the newest verified release only when it is newer than this build.
 func (c *Client) Check(ctx context.Context) (*Release, error) {
+	ctx, cancel := context.WithTimeout(ctx, manifestTimeout)
+	defer cancel()
 	response, err := c.get(ctx, c.manifestURL)
 	if err != nil {
 		return nil, err
@@ -159,7 +184,7 @@ func (c *Client) verify(data []byte) (*Release, error) {
 	return &Release{version: next, assetURL: asset, size: metadata.Size, digest: digest, envelope: bytes.Clone(data)}, nil
 }
 
-func (c *Client) download(ctx context.Context, release *Release, destination io.Writer) error {
+func (c *Client) download(ctx context.Context, release *Release, destination io.Writer, progress func(DownloadProgress)) error {
 	// Re-verify the envelope with this client's key and origin before downloading.
 	verified, err := c.verify(release.envelope)
 	if err != nil {
@@ -168,18 +193,60 @@ func (c *Client) download(ctx context.Context, release *Release, destination io.
 	if !verified.version.newerThan(c.current) {
 		return errors.New("update executable is not a newer version")
 	}
+	ctx, deadline := context.WithTimeout(ctx, downloadTimeout)
+	defer deadline()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	idle := time.AfterFunc(c.downloadIdle, func() { cancel(ErrDownloadStalled) })
+	defer idle.Stop()
 	response, err := c.get(ctx, verified.assetURL)
 	if err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
 		return err
 	}
 	defer response.Close()
-	if err := verified.copyAndVerify(destination, response); err != nil {
-		return err
+	idle.Reset(c.downloadIdle)
+
+	report := func(phase DownloadPhase, received int64) {
+		if progress != nil {
+			progress(DownloadProgress{Phase: phase, Received: min(received, verified.size), Total: verified.size})
+		}
 	}
-	return nil
+	report(DownloadTransferring, 0)
+	source := &downloadReader{Reader: response, onRead: func(received int64) {
+		idle.Reset(c.downloadIdle)
+		report(DownloadTransferring, received)
+	}}
+	err = verified.copyAndVerify(destination, source, func() {
+		idle.Stop()
+		report(DownloadVerifying, verified.size)
+	})
+	if err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
+	}
+	return err
 }
 
-func (r *Release) copyAndVerify(destination io.Writer, input io.Reader) error {
+type downloadReader struct {
+	io.Reader
+	onRead func(received int64)
+	read   int64
+}
+
+func (r *downloadReader) Read(buffer []byte) (int, error) {
+	n, err := r.Reader.Read(buffer)
+	if n > 0 {
+		r.read += int64(n)
+		r.onRead(r.read)
+	}
+	return n, err
+}
+
+func (r *Release) copyAndVerify(destination io.Writer, input io.Reader, beforeVerify func()) error {
 	checksum := sha256.New()
 	n, err := io.Copy(io.MultiWriter(destination, checksum), io.LimitReader(input, r.size+1))
 	if err != nil {
@@ -187,6 +254,9 @@ func (r *Release) copyAndVerify(destination io.Writer, input io.Reader) error {
 	}
 	if n != r.size {
 		return errors.New("update executable length does not match the signed manifest")
+	}
+	if beforeVerify != nil {
+		beforeVerify()
 	}
 	if !bytes.Equal(checksum.Sum(nil), r.digest[:]) {
 		return errors.New("update executable SHA-256 does not match the signed manifest")
