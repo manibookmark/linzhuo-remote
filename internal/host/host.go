@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/webrtc/v4"
 
 	"lanremote/internal/capture"
@@ -109,7 +110,19 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 		return err
 	}
 	interceptorRegistry := &interceptor.Registry{}
-	if err := webrtc.RegisterDefaultInterceptors(mediaEngine, interceptorRegistry); err != nil {
+	if err := webrtc.ConfigureNackWithOptions(mediaEngine, interceptorRegistry, nil, nack.ResponderSize(4096)); err != nil {
+		return err
+	}
+	if err := webrtc.ConfigureRTCPReports(interceptorRegistry); err != nil {
+		return err
+	}
+	if err := webrtc.ConfigureSimulcastExtensionHeaders(mediaEngine); err != nil {
+		return err
+	}
+	if err := webrtc.ConfigureStatsInterceptor(interceptorRegistry); err != nil {
+		return err
+	}
+	if err := webrtc.ConfigureTWCCSender(mediaEngine, interceptorRegistry); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -179,6 +192,10 @@ func listenPair(requested netip.AddrPort) (*net.TCPListener, *net.UDPConn, error
 		address := listener.Addr().(*net.TCPAddr).AddrPort()
 		udp, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(address))
 		if err == nil {
+			// Windows defaults to 64 KiB UDP socket buffers, which overflows on a
+			// single 1080p/1440p IDR keyframe burst over Wi-Fi.
+			_ = udp.SetWriteBuffer(4 << 20)
+			_ = udp.SetReadBuffer(4 << 20)
 			return listener, udp, nil
 		}
 		_ = listener.Close()
@@ -315,13 +332,13 @@ func (h *host) profile(preset string) (capture.Config, error) {
 	config := capture.Config{FFmpeg: h.options.FFmpeg, Encoder: h.options.Encoder}
 	switch preset {
 	case "quality":
-		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 3840, 2160, 60, 16000, 52
+		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 3840, 2160, 60, 14000, 52
 	case "balanced":
-		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 1920, 1080, 30, 6000, 40
+		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 1920, 1080, 30, 5000, 40
 	case "wired":
 		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 1920, 1080, 60, 10000, 42
 	case "wifi":
-		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 1280, 720, 30, 3000, 31
+		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 1280, 720, 30, 2500, 31
 	default:
 		return config, errors.New("无效的画质选项")
 	}

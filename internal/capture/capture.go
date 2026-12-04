@@ -180,8 +180,8 @@ func stream(ctx context.Context, config Config, encoder encoderSettings, write f
 		return false, fmt.Errorf("listen for FFmpeg RTP: %w", err)
 	}
 	defer conn.Close()
-	// Absorb the brief bursts of packets that make up one encoded frame.
-	_ = conn.(*net.UDPConn).SetReadBuffer(256 * 1024)
+	// Absorb large IDR keyframe bursts without dropping packets on loopback.
+	_ = conn.(*net.UDPConn).SetReadBuffer(4 * 1024 * 1024)
 	if err := conn.SetReadDeadline(time.Now().Add(startupTimeout)); err != nil {
 		return false, err
 	}
@@ -196,6 +196,7 @@ func stream(ctx context.Context, config Config, encoder encoderSettings, write f
 	if err := cmd.Start(); err != nil {
 		return false, fmt.Errorf("start FFmpeg (%s): %w", encoder.name, err)
 	}
+	attachFFmpegProcess(cmd)
 	finished := make(chan error, 1)
 	go func() {
 		finished <- cmd.Wait()

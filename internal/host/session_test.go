@@ -1,7 +1,10 @@
 package host
 
 import (
+	"bytes"
 	"context"
+	"log"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,5 +68,45 @@ func TestAudioClockSurvivesAnEncoderRestart(t *testing.T) {
 	clock.retime(&restarted, &packet, now.Add(time.Second+20*time.Millisecond))
 	if packet.SequenceNumber != 1 || packet.Timestamp != 118960 {
 		t.Fatalf("clock did not preserve the next packet: %+v", packet.Header)
+	}
+}
+
+func TestBurstPacerPassesSmallFramesAndPacesLargeBursts(t *testing.T) {
+	p := newBurstPacer()
+	defer p.close()
+	ctx := context.Background()
+
+	// Small P-frame (<= freeBurst packets) should pass with negligible delay.
+	start := time.Now()
+	for i := range 10 {
+		if err := p.pace(ctx, i == 9); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Millisecond {
+		t.Fatalf("small P-frame unexpectedly delayed by %v", elapsed)
+	}
+
+	// Large IDR burst (36 packets) should pace across multiple chunks.
+	start = time.Now()
+	for i := range 36 {
+		if err := p.pace(ctx, i == 35); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if elapsed := time.Since(start); elapsed < 2*time.Millisecond {
+		t.Fatalf("large IDR burst was not paced (elapsed=%v)", elapsed)
+	}
+}
+
+func TestSessionLogsViewerTelemetry(t *testing.T) {
+	var buf bytes.Buffer
+	s := &session{host: &host{logger: log.New(&buf, "", 0)}, ctx: context.Background()}
+	payload := []byte(`{"type":"telemetry","proto":"UDP","res":"1920x1080","fps":60,"rxPkts":1200,"lost":2,"rtx":2,"decoded":120,"kf":2,"rttMs":7,"mbps":4.2}`)
+	if !s.handleTelemetry("telemetry", payload) {
+		t.Fatal("telemetry message was not handled")
+	}
+	if !strings.Contains(buf.String(), "[viewer-rx]") || !strings.Contains(buf.String(), "rtx=2") {
+		t.Fatalf("expected telemetry log entry, got %q", buf.String())
 	}
 }

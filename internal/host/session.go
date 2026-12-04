@@ -2,13 +2,17 @@ package host
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 
 	"lanremote/internal/capture"
@@ -36,13 +40,24 @@ type session struct {
 	uploadMu    sync.Mutex
 	shared      fileShare
 	clipFiles   clipboardFileStore
-	lastMotion  uint64
-	lastControl uint64
-	pendingMove *positionedEvent
-	inputError  bool
-	problem     string
-	token       string
-	source      netip.Addr
+	lastMotion    uint64
+	lastControl   uint64
+	pendingMove   *positionedEvent
+	inputError    bool
+	problem       string
+	token         string
+	source        netip.Addr
+	rtcpStats     videoRTCPStats
+	lastTelemetry atomic.Int64
+}
+
+type videoRTCPStats struct {
+	nack     atomic.Uint64
+	pli      atomic.Uint64
+	fir      atomic.Uint64
+	rrLost   atomic.Uint32
+	rrFrac   atomic.Uint32
+	rrJitter atomic.Uint32
 }
 
 func h264CodecLine(config capture.Config) string {
@@ -82,7 +97,7 @@ func (s *session) negotiate(parent context.Context, offer webrtc.SessionDescript
 	if err != nil {
 		return empty, err
 	}
-	go drainRTCP(sender)
+	go s.monitorVideoRTCP(sender)
 	s.negotiateAudio(offer)
 	answer, err := pc.CreateAnswer(nil)
 	if err != nil {
@@ -96,7 +111,9 @@ func (s *session) negotiate(parent context.Context, offer webrtc.SessionDescript
 	defer timer.Stop()
 	select {
 	case <-gathered:
-		return *pc.LocalDescription(), nil
+		local := *pc.LocalDescription()
+		s.logNegotiatedVideo(local)
+		return local, nil
 	case <-timer.C:
 		return empty, errors.New("ICE gathering timed out")
 	case <-parent.Done():
@@ -142,7 +159,9 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 		if !pointer {
 			var header controlMessage
 			if json.Unmarshal(message.Data, &header) != nil ||
-				s.handleClipboard(channel, clipboard, header, message.Data) || s.handleAudio(channel, header.Type, len(message.Data)) {
+				s.handleClipboard(channel, clipboard, header, message.Data) ||
+				s.handleAudio(channel, header.Type, len(message.Data)) ||
+				s.handleTelemetry(header.Type, message.Data) {
 				return
 			}
 		}
@@ -169,6 +188,110 @@ func drainRTCP(sender *webrtc.RTPSender) {
 			return
 		}
 	}
+}
+
+func (s *session) monitorVideoRTCP(sender *webrtc.RTPSender) {
+	for {
+		pkts, _, err := sender.ReadRTCP()
+		if err != nil {
+			return
+		}
+		for _, pkt := range pkts {
+			switch p := pkt.(type) {
+			case *rtcp.TransportLayerNack:
+				s.rtcpStats.nack.Add(1)
+			case *rtcp.PictureLossIndication:
+				s.rtcpStats.pli.Add(1)
+			case *rtcp.FullIntraRequest:
+				s.rtcpStats.fir.Add(1)
+			case *rtcp.ReceiverReport:
+				for _, r := range p.Reports {
+					s.rtcpStats.rrLost.Store(r.TotalLost)
+					s.rtcpStats.rrFrac.Store(uint32(r.FractionLost))
+					s.rtcpStats.rrJitter.Store(r.Jitter)
+				}
+			}
+		}
+	}
+}
+
+func (s *session) logNegotiatedVideo(desc webrtc.SessionDescription) {
+	if s.host.logger == nil {
+		return
+	}
+	parsed, err := desc.Unmarshal()
+	if err != nil {
+		return
+	}
+	for _, m := range parsed.MediaDescriptions {
+		if m.MediaName.Media != "video" {
+			continue
+		}
+		var h264, rtx, fb []string
+		for _, attr := range m.Attributes {
+			switch attr.Key {
+			case "rtpmap":
+				low := strings.ToLower(attr.Value)
+				if strings.Contains(low, "h264") {
+					h264 = append(h264, attr.Value)
+				} else if strings.Contains(low, "rtx") {
+					rtx = append(rtx, attr.Value)
+				}
+			case "rtcp-fb":
+				if len(fb) < 6 {
+					fb = append(fb, attr.Value)
+				}
+			}
+		}
+		s.host.logger.Printf("[video-sdp] from=%s h264=%d rtx=%d fb=[%s]", s.source, len(h264), len(rtx), strings.Join(fb, ","))
+		return
+	}
+}
+
+func (s *session) handleTelemetry(msgType string, data []byte) bool {
+	if msgType != "telemetry" {
+		return false
+	}
+	if len(data) > 2048 {
+		return true
+	}
+	now := time.Now().UnixNano()
+	prev := s.lastTelemetry.Load()
+	if now-prev < int64(time.Second) || !s.lastTelemetry.CompareAndSwap(prev, now) {
+		return true
+	}
+	var t struct {
+		Res      string  `json:"res"`
+		FPS      int     `json:"fps"`
+		RxPkts   uint64  `json:"rxPkts"`
+		Lost     int64   `json:"lost"`
+		RTX      uint64  `json:"rtx"`
+		Decoded  uint64  `json:"decoded"`
+		KF       uint64  `json:"kf"`
+		Dropped  uint64  `json:"dropped"`
+		Freezes  uint64  `json:"freezes"`
+		RTTMs    int     `json:"rttMs"`
+		Mbps     float64 `json:"mbps"`
+		Nack     uint64  `json:"nack"`
+		PLI      uint64  `json:"pli"`
+		Dec      string  `json:"dec"`
+		RS       int     `json:"rs"`
+		Paused   bool    `json:"paused"`
+		Hidden   bool    `json:"hidden"`
+		Proto    string  `json:"proto"`
+		PlayErr  string  `json:"playErr"`
+	}
+	if json.Unmarshal(data, &t) != nil {
+		return true
+	}
+	if s.host.logger != nil {
+		s.host.logger.Printf(
+			"[viewer-rx] proto=%s res=%s fps=%d rxPkts=%d lost=%d rtx=%d dec=%d kf=%d drop=%d freeze=%d rtt=%dms mbps=%.1f nack=%d pli=%d impl=%q rs=%d paused=%v hidden=%v err=%q",
+			t.Proto, t.Res, t.FPS, t.RxPkts, t.Lost, t.RTX, t.Decoded, t.KF, t.Dropped, t.Freezes,
+			t.RTTMs, t.Mbps, t.Nack, t.PLI, t.Dec, t.RS, t.Paused, t.Hidden, t.PlayErr,
+		)
+	}
+	return true
 }
 
 func (s *session) acceptChannel(channel *webrtc.DataChannel) bool {
@@ -283,20 +406,51 @@ func (s *session) run(config capture.Config) {
 	if s.host.options.onSession != nil {
 		s.host.options.onSession(true, "")
 	}
-	s.host.logger.Printf("远控已连接，画质上限 %d×%d %d fps，码率 %d kbps", config.Width, config.Height, config.FPS, config.BitrateKbps)
+	s.host.logger.Printf("远控已连接，来源 %s，画质上限 %d×%d %d fps，码率 %d kbps", s.source, config.Width, config.Height, config.FPS, config.BitrateKbps)
+	pacer := newBurstPacer()
+	defer pacer.close()
 	lastLog := time.Now()
-	var winPkts, winBytes, winFrames uint64
+	var winPkts, winBytes, winFrames, winGaps uint64
+	var prevNack, prevPLI, prevFIR uint64
+	var haveSeq bool
+	var lastSeq uint16
 	err := s.host.capture(s.ctx, config, func(packet []byte) error {
 		winPkts++
 		winBytes += uint64(len(packet))
-		if len(packet) >= 2 && packet[1]&0x80 != 0 {
+		marker := len(packet) >= 2 && packet[1]&0x80 != 0
+		if marker {
 			winFrames++
+		}
+		if len(packet) >= 4 {
+			seq := binary.BigEndian.Uint16(packet[2:4])
+			if haveSeq && seq != lastSeq+1 {
+				diff := uint16(seq - lastSeq - 1)
+				if diff > 0 && diff < 1000 {
+					winGaps += uint64(diff)
+				}
+			}
+			lastSeq = seq
+			haveSeq = true
+		}
+		if err := pacer.pace(s.ctx, marker); err != nil {
+			return err
 		}
 		if now := time.Now(); now.Sub(lastLog) >= 3*time.Second {
 			dt := now.Sub(lastLog).Seconds()
-			s.host.logger.Printf("[video-tx] fps=%.1f pkts/s=%.0f kbps=%.0f", float64(winFrames)/dt, float64(winPkts)/dt, float64(winBytes*8)/dt/1000)
+			curNack := s.rtcpStats.nack.Load()
+			curPLI := s.rtcpStats.pli.Load()
+			curFIR := s.rtcpStats.fir.Load()
+			rrLost := s.rtcpStats.rrLost.Load()
+			rrFrac := float64(s.rtcpStats.rrFrac.Load()) * 100.0 / 256.0
+			rrJitter := s.rtcpStats.rrJitter.Load()
+			s.host.logger.Printf(
+				"[video-tx] fps=%.1f pkts/s=%.0f kbps=%.0f gaps=%d rtcp(nack=%d pli=%d fir=%d rrLost=%d frac=%.1f%% jitter=%d)",
+				float64(winFrames)/dt, float64(winPkts)/dt, float64(winBytes*8)/dt/1000, winGaps,
+				curNack-prevNack, curPLI-prevPLI, curFIR-prevFIR, rrLost, rrFrac, rrJitter,
+			)
 			lastLog = now
-			winPkts, winBytes, winFrames = 0, 0, 0
+			winPkts, winBytes, winFrames, winGaps = 0, 0, 0, 0
+			prevNack, prevPLI, prevFIR = curNack, curPLI, curFIR
 		}
 		_, err := s.track.Write(packet)
 		return err

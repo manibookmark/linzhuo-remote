@@ -96,9 +96,17 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 	}
 	args = append(args,
 		"-an", "-c:v", encoder.name, "-profile:v", profile,
-		"-bf", "0", "-g", fps, "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bufsize,
-		"-fps_mode", "passthrough",
+		"-bf", "0", "-g", fps,
 	)
+	if encoder.name == "h264_nvenc" {
+		// Use low-latency VBR+CQ for NVENC so static desktops drop from 4-11 Mbps
+		// CBR flooding to ~1 Mbps over Wi-Fi while motion still ramps up cleanly.
+		nvBuf := strconv.Itoa(max(config.BitrateKbps/3, 1500)) + "k"
+		args = append(args, "-rc", "vbr", "-cq", "24", "-b:v", "0", "-maxrate", bitrate, "-bufsize", nvBuf)
+	} else {
+		args = append(args, "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bufsize)
+	}
+	args = append(args, "-fps_mode", "passthrough")
 	if config.H264Level != 0 {
 		args = append(args, "-level:v", strconv.Itoa(config.H264Level))
 	}

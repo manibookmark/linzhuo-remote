@@ -73,6 +73,7 @@ func StreamAudio(parent context.Context, ffmpeg string, write func([]byte) error
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start Opus encoder: %w", err)
 	}
+	attachFFmpegProcess(cmd)
 	process := make(chan error, 1)
 	go func() {
 		process <- cmd.Wait()

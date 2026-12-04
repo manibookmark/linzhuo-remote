@@ -89,14 +89,33 @@ function sizePicture() {
   }
   const { width, height } = screen.getBoundingClientRect();
   const { videoWidth, videoHeight } = active.video;
+  active.picture.hidden = false;
   if (!width || !height || !videoWidth || !videoHeight) {
-    active.picture.hidden = true;
+    active.picture.dataset.waiting = "true";
+    active.picture.style.width = "";
+    active.picture.style.height = "";
     return;
   }
+  delete active.picture.dataset.waiting;
   const scale = Math.min(width / videoWidth, height / videoHeight);
   active.picture.style.width = videoWidth * scale + "px";
   active.picture.style.height = videoHeight * scale + "px";
-  active.picture.hidden = false;
+}
+
+function markFrameReady(session) {
+  if (!sessions.has(session.key) || !session.stream || session.video.srcObject !== session.stream) {
+    return;
+  }
+  if (!session.video.videoWidth || !session.video.videoHeight) {
+    return;
+  }
+  if (!session.hasFrame) {
+    session.hasFrame = true;
+    delete session.picture.dataset.waiting;
+    enableInputWhenReady(session);
+  } else if (active === session) {
+    sizePicture();
+  }
 }
 
 function syncHostViewerState() {
@@ -209,7 +228,16 @@ function activateSession(session) {
   }
   releaseInput();
   for (const s of sessions.values()) {
-    s.picture.hidden = s !== session || !s.hasFrame;
+    if (s === session) {
+      s.picture.hidden = false;
+      if (!s.hasFrame) {
+        s.picture.dataset.waiting = "true";
+      } else {
+        delete s.picture.dataset.waiting;
+      }
+    } else {
+      s.picture.hidden = true;
+    }
   }
   active = session;
   workspace.hidden = true;
@@ -388,8 +416,18 @@ async function updateStats(session) {
   const bytesRx = inbound?.bytesReceived ?? 0;
   const pktsRx = inbound?.packetsReceived ?? 0;
   const pktsLost = inbound?.packetsLost ?? 0;
+  const rtxPkts = inbound?.retransmittedPacketsReceived ?? 0;
   const decoded = inbound?.framesDecoded ?? 0;
   const keyframes = inbound?.keyFramesDecoded ?? 0;
+  const dropped = inbound?.framesDropped ?? 0;
+  const freezes = inbound?.freezeCount ?? 0;
+  const nackCount = inbound?.nackCount ?? 0;
+  const pliCount = inbound?.pliCount ?? 0;
+  const decImpl = typeof inbound?.decoderImplementation === "string" ? inbound.decoderImplementation : "";
+
+  if (!session.hasFrame && session.video.videoWidth > 0 && session.video.videoHeight > 0) {
+    markFrameReady(session);
+  }
 
   let fps = Number.isFinite(inbound?.framesPerSecond) ? Math.round(inbound.framesPerSecond) : null;
   let mbps = null;
@@ -406,6 +444,7 @@ async function updateStats(session) {
   session.prevStats = { time: now, bytesRx, pktsRx, decoded };
 
   const proto = (localCand?.protocol || "udp").toUpperCase();
+  const rttMs = Number.isFinite(pair?.currentRoundTripTime) ? Math.round(pair.currentRoundTripTime * 1000) : -1;
   const res = session.video.videoWidth && session.video.videoHeight
     ? `${session.video.videoWidth}×${session.video.videoHeight}`
     : "等待画面";
@@ -413,13 +452,16 @@ async function updateStats(session) {
   if (fps !== null) {
     parts.push(`${fps} FPS`);
   }
-  if (Number.isFinite(pair?.currentRoundTripTime)) {
-    parts.push(`${Math.round(pair.currentRoundTripTime * 1000)} ms`);
+  if (rttMs >= 0) {
+    parts.push(`${rttMs} ms`);
   }
   if (mbps !== null) {
     parts.push(`${mbps.toFixed(1)} Mbps`);
   }
   parts.push(`丢包 ${pktsLost}`);
+  if (rtxPkts > 0) {
+    parts.push(`重传 ${rtxPkts}`);
+  }
   const stalled = prev && ((dPkts > 20 && dDecoded === 0) || (decoded === 0 && pktsRx > 0));
   if (stalled) {
     parts.push(`解码卡住(收包${pktsRx}/解${decoded}/关键帧${keyframes})`);
@@ -432,8 +474,8 @@ async function updateStats(session) {
   if (fps !== null) {
     shortValues.push(`${fps} FPS`);
   }
-  if (Number.isFinite(pair?.currentRoundTripTime)) {
-    shortValues.push(`${Math.round(pair.currentRoundTripTime * 1000)} ms`);
+  if (rttMs >= 0) {
+    shortValues.push(`${rttMs} ms`);
   }
   session.statsText = shortValues.join(" · ");
   session.telemetryText = parts.join(" · ");
@@ -447,6 +489,33 @@ async function updateStats(session) {
       streamTelemetry.dataset.warn = String(session.telemetryWarn);
       streamTelemetry.hidden = false;
     }
+  }
+
+  // Report viewer-side WebRTC stats back to the host log every ~2.5s (or immediately when stalled).
+  if (session.control.readyState === "open" && (!session.lastTelemetrySent || now - session.lastTelemetrySent >= 2400 || stalled)) {
+    session.lastTelemetrySent = now;
+    send(session.control, {
+      type: "telemetry",
+      proto,
+      res,
+      fps: fps ?? 0,
+      rxPkts: pktsRx,
+      lost: pktsLost,
+      rtx: rtxPkts,
+      decoded,
+      kf: keyframes,
+      dropped,
+      freezes,
+      rttMs,
+      mbps: mbps !== null ? Number(mbps.toFixed(1)) : 0,
+      nack: nackCount,
+      pli: pliCount,
+      dec: decImpl,
+      rs: session.video.readyState,
+      paused: Boolean(session.video.paused),
+      hidden: Boolean(session.picture.hidden || session.picture.dataset.waiting === "true"),
+      playErr: session.playError || "",
+    });
   }
 }
 
@@ -462,6 +531,7 @@ function monitorSession(session) {
         session.statusLive = session.hasFrame;
         if (!session.statsTimer) {
           session.statsTimer = setInterval(() => void updateStats(session), 1200);
+          setTimeout(() => void updateStats(session), 600);
         }
         if (active === session) {
           showStatus(session.statusLabel, session.statusLive);
@@ -503,7 +573,9 @@ function monitorSession(session) {
     } else if (event.track.kind === "video") {
       session.stream = new MediaStream([event.track]);
       session.video.srcObject = session.stream;
-      void session.video.play().catch(() => {});
+      void session.video.play().catch((err) => {
+        session.playError = err instanceof Error ? err.message : String(err || "play failed");
+      });
     }
   });
 
@@ -562,7 +634,7 @@ async function connect(invite, preset, meta = {}) {
   const peer = new RTCPeerConnection({ iceServers: [], bundlePolicy: "max-bundle" });
   const picture = document.createElement("div");
   picture.className = "picture";
-  picture.hidden = true;
+  picture.dataset.waiting = "true";
   const video = document.createElement("video");
   video.autoplay = true;
   video.muted = true;
@@ -588,21 +660,15 @@ async function connect(invite, preset, meta = {}) {
     statusLabel: "正在连接",
     statusLive: false,
     statsText: "",
+    playError: "",
+    lastTelemetrySent: 0,
     filesSupported: false,
     fileReceiveSupported: false,
   };
 
-  video.addEventListener("playing", () => {
-    if (sessions.has(session.key) && session.stream && video.srcObject === session.stream) {
-      session.hasFrame = true;
-      enableInputWhenReady(session);
-    }
-  });
-  video.addEventListener("resize", () => {
-    if (active === session) {
-      sizePicture();
-    }
-  });
+  for (const ev of ["playing", "loadeddata", "canplay", "resize"]) {
+    video.addEventListener(ev, () => markFrameReady(session));
+  }
 
   sessions.set(key, session);
   syncHostViewerState();
@@ -616,11 +682,21 @@ async function connect(invite, preset, meta = {}) {
     peer.addTransceiver("audio", { direction: "recvonly" });
     const capabilities = globalThis.RTCRtpReceiver?.getCapabilities?.("video");
     if (capabilities && transceiver.setCodecPreferences) {
-      const codecs = capabilities.codecs.filter((codec) => codec.mimeType.toLowerCase() === "video/h264");
-      if (!codecs.length) {
+      // Keep video/rtx alongside video/h264 so Chromium/WebView2 negotiates
+      // RFC 4588 RTX retransmission for smooth Wi-Fi packet-loss recovery.
+      const h264WithRtx = capabilities.codecs.filter((codec) => {
+        const mime = codec.mimeType.toLowerCase();
+        return mime === "video/h264" || mime === "video/rtx";
+      });
+      const h264Only = h264WithRtx.filter((codec) => codec.mimeType.toLowerCase() === "video/h264");
+      if (!h264Only.length) {
         throw new Error("当前浏览器没有 H.264 解码能力，请换用 Chrome、Edge 或 Safari");
       }
-      transceiver.setCodecPreferences(codecs);
+      try {
+        transceiver.setCodecPreferences(h264WithRtx);
+      } catch {
+        transceiver.setCodecPreferences(h264Only);
+      }
     }
 
     await peer.setLocalDescription(await peer.createOffer());
@@ -977,6 +1053,22 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pagehide", () => {
   for (const session of [...sessions.values()]) {
     endSession(session, "", false);
+  }
+});
+
+try {
+  const savedPreset = localStorage.getItem("linzhuo.preset");
+  if (savedPreset && [...presetField.options].some((opt) => opt.value === savedPreset)) {
+    presetField.value = savedPreset;
+  }
+} catch {
+  // Ignore unavailable storage.
+}
+presetField.addEventListener("change", () => {
+  try {
+    localStorage.setItem("linzhuo.preset", presetField.value);
+  } catch {
+    // Ignore unavailable storage.
   }
 });
 
