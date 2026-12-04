@@ -17,6 +17,7 @@ import (
 
 type runtimeArchive struct {
 	url          string
+	fallbackURL  string
 	size         int64
 	digest       string
 	member       string
@@ -27,7 +28,8 @@ type runtimeArchive struct {
 // These hashes pin both the upstream Gyan archive and our one cached executable.
 // Refresh them together when deliberately updating the dependency.
 var windowsFFmpeg = runtimeArchive{
-	url:          "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+	url:          "https://yl.zj-ai.cn/linzhuo/runtime/ffmpeg-9.1-essentials_build.zip",
+	fallbackURL:  "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
 	size:         119467219,
 	digest:       "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
 	member:       "ffmpeg-9.1-essentials_build/bin/ffmpeg.exe",
@@ -35,9 +37,16 @@ var windowsFFmpeg = runtimeArchive{
 	memberDigest: "ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07",
 }
 
+// RuntimeProgress reports download and extraction progress for FFmpeg.
+type RuntimeProgress struct {
+	Phase    string `json:"phase"`
+	Received int64  `json:"received"`
+	Total    int64  `json:"total"`
+}
+
 // InstallFFmpeg returns the verified Windows x64 runtime in the current user's
 // cache, downloading it from the pinned release if it is missing or corrupted.
-func InstallFFmpeg(ctx context.Context, onDownload func()) (string, error) {
+func InstallFFmpeg(ctx context.Context, onProgress func(RuntimeProgress)) (string, error) {
 	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
 		return "", errors.New("automatic FFmpeg acquisition is available on Windows x64")
 	}
@@ -49,7 +58,7 @@ func InstallFFmpeg(ctx context.Context, onDownload func()) (string, error) {
 	defer cancel()
 	client := &http.Client{CheckRedirect: runtimeRedirect}
 	dir := filepath.Join(cache, "Linzhuo", "runtime", "ffmpeg-9.1")
-	return installRuntime(ctx, client, dir, windowsFFmpeg, onDownload)
+	return installRuntime(ctx, client, dir, windowsFFmpeg, onProgress)
 }
 
 func runtimeRedirect(req *http.Request, via []*http.Request) error {
@@ -59,7 +68,7 @@ func runtimeRedirect(req *http.Request, via []*http.Request) error {
 	switch req.URL.Hostname() {
 	case "release-assets.githubusercontent.com", "objects.githubusercontent.com":
 		return nil
-	case "github.com":
+	case "github.com", "yl.zj-ai.cn":
 		if req.URL.Path == via[0].URL.Path {
 			return nil
 		}
@@ -67,7 +76,7 @@ func runtimeRedirect(req *http.Request, via []*http.Request) error {
 	return errors.New("unexpected FFmpeg download host")
 }
 
-func installRuntime(ctx context.Context, client *http.Client, dir string, want runtimeArchive, onDownload func()) (string, error) {
+func installRuntime(ctx context.Context, client *http.Client, dir string, want runtimeArchive, onProgress func(RuntimeProgress)) (string, error) {
 	target := filepath.Join(dir, "ffmpeg.exe")
 	if matchesRuntime(ctx, target, want) {
 		return target, nil
@@ -78,10 +87,29 @@ func installRuntime(ctx context.Context, client *http.Client, dir string, want r
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
-	if onDownload != nil {
-		onDownload()
+	report := func(phase string, received, total int64) {
+		if onProgress != nil {
+			onProgress(RuntimeProgress{Phase: phase, Received: min(received, total), Total: total})
+		}
 	}
-	archive, err := downloadRuntime(ctx, client, dir, want)
+	report("downloading", 0, want.size)
+	urls := []string{want.url}
+	if want.fallbackURL != "" && want.fallbackURL != want.url {
+		urls = append(urls, want.fallbackURL)
+	}
+	var archive *os.File
+	var err error
+	for i, sourceURL := range urls {
+		if i > 0 {
+			report("downloading", 0, want.size)
+		}
+		archive, err = downloadRuntime(ctx, client, dir, sourceURL, want, func(received int64) {
+			report("downloading", received, want.size)
+		})
+		if err == nil || ctx.Err() != nil {
+			break
+		}
+	}
 	if err != nil && ctx.Err() == nil {
 		timer := time.NewTimer(750 * time.Millisecond)
 		defer timer.Stop()
@@ -89,7 +117,10 @@ func installRuntime(ctx context.Context, client *http.Client, dir string, want r
 		case <-ctx.Done():
 			return "", ctx.Err()
 		case <-timer.C:
-			archive, err = downloadRuntime(ctx, client, dir, want)
+			report("downloading", 0, want.size)
+			archive, err = downloadRuntime(ctx, client, dir, urls[len(urls)-1], want, func(received int64) {
+				report("downloading", received, want.size)
+			})
 		}
 	}
 	if err != nil {
@@ -97,14 +128,15 @@ func installRuntime(ctx context.Context, client *http.Client, dir string, want r
 	}
 	defer os.Remove(archive.Name())
 	defer archive.Close()
+	report("extracting", want.size, want.size)
 	if err := extractRuntime(ctx, archive, target, want); err != nil {
 		return "", err
 	}
 	return target, nil
 }
 
-func downloadRuntime(ctx context.Context, client *http.Client, dir string, want runtimeArchive) (*os.File, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, want.url, nil)
+func downloadRuntime(ctx context.Context, client *http.Client, dir, sourceURL string, want runtimeArchive, onRead func(int64)) (*os.File, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sourceURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +160,7 @@ func downloadRuntime(ctx context.Context, client *http.Client, dir string, want 
 	if err != nil {
 		return nil, err
 	}
-	if err := copyVerified(ctx, archive, resp.Body, want.size, want.digest); err != nil {
+	if err := copyVerified(ctx, archive, resp.Body, want.size, want.digest, onRead); err != nil {
 		_ = archive.Close()
 		_ = os.Remove(archive.Name())
 		return nil, fmt.Errorf("verify FFmpeg archive: %w", err)
@@ -164,7 +196,7 @@ func extractRuntime(ctx context.Context, archive io.ReaderAt, target string, wan
 	}
 	defer os.Remove(stage.Name())
 	defer stage.Close()
-	if err := copyVerified(ctx, stage, input, want.memberSize, want.memberDigest); err != nil {
+	if err := copyVerified(ctx, stage, input, want.memberSize, want.memberDigest, nil); err != nil {
 		return fmt.Errorf("verify FFmpeg executable: %w", err)
 	}
 	if err := stage.Sync(); err != nil {
@@ -192,12 +224,13 @@ func matchesRuntime(ctx context.Context, target string, want runtimeArchive) boo
 		return false
 	}
 	defer f.Close()
-	return copyVerified(ctx, io.Discard, f, want.memberSize, want.memberDigest) == nil
+	return copyVerified(ctx, io.Discard, f, want.memberSize, want.memberDigest, nil) == nil
 }
 
-func copyVerified(ctx context.Context, dst io.Writer, src io.Reader, expectedSize int64, expectedHash string) error {
+func copyVerified(ctx context.Context, dst io.Writer, src io.Reader, expectedSize int64, expectedHash string, onRead func(int64)) error {
 	hash := sha256.New()
-	size, err := io.Copy(io.MultiWriter(dst, hash), io.LimitReader(runtimeReader{ctx, src}, expectedSize+1))
+	reader := &runtimeReader{ctx: ctx, src: src, onRead: onRead}
+	size, err := io.Copy(io.MultiWriter(dst, hash), io.LimitReader(reader, expectedSize+1))
 	if err != nil {
 		return err
 	}
@@ -208,13 +241,22 @@ func copyVerified(ctx context.Context, dst io.Writer, src io.Reader, expectedSiz
 }
 
 type runtimeReader struct {
-	ctx context.Context
-	src io.Reader
+	ctx    context.Context
+	src    io.Reader
+	onRead func(int64)
+	read   int64
 }
 
-func (r runtimeReader) Read(p []byte) (int, error) {
+func (r *runtimeReader) Read(p []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
 		return 0, err
 	}
-	return r.src.Read(p)
+	n, err := r.src.Read(p)
+	if n > 0 {
+		r.read += int64(n)
+		if r.onRead != nil {
+			r.onRead(r.read)
+		}
+	}
+	return n, err
 }

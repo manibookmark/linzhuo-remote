@@ -65,7 +65,11 @@ func TestRuntimeInstallRepairsCache(t *testing.T) {
 	}
 	var downloads int
 	for range 2 {
-		got, err := installRuntime(context.Background(), server.Client(), cache, want, func() { downloads++ })
+		got, err := installRuntime(context.Background(), server.Client(), cache, want, func(p RuntimeProgress) {
+			if p.Phase == "downloading" && p.Received == 0 {
+				downloads++
+			}
+		})
 		if err != nil || got != target {
 			t.Fatalf("installRuntime() = %q, %v", got, err)
 		}
@@ -131,7 +135,7 @@ func TestRuntimeCancellationDoesNotInstall(t *testing.T) {
 }
 
 func TestRuntimeRedirectsStayOnOfficialTLSHosts(t *testing.T) {
-	original, err := http.NewRequest(http.MethodGet, windowsFFmpeg.url, nil)
+	original, err := http.NewRequest(http.MethodGet, windowsFFmpeg.fallbackURL, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

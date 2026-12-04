@@ -91,6 +91,10 @@
             </div>
             <p id="empty-title">正在查找附近设备…</p>
             <p id="empty-detail" class="muted">在同一局域网的另一台电脑打开邻桌 Linzhuo 即可自动发现。</p>
+            <div id="ffmpeg-progress-box" class="runtime-progress" hidden>
+              <progress id="ffmpeg-progress" max="100" value="0" aria-label="FFmpeg 下载进度"></progress>
+              <span id="ffmpeg-progress-label" class="runtime-progress-label"></span>
+            </div>
             <button id="open-manual-empty" class="link-btn" type="button">搜不到设备？用配对链接连接</button>
           </div>
         </section>

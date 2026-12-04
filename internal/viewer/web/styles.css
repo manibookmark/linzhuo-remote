@@ -618,6 +618,14 @@ input[readonly] {
 }
 #empty-title { margin-top: 15px; font-size: 15px; font-weight: 600; }
 #empty-detail { max-width: 30em; margin-top: 5px; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
+.runtime-progress {
+  width: min(320px, 100%);
+  margin-top: 12px;
+  display: grid;
+  gap: 6px;
+}
+#ffmpeg-progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.runtime-progress-label { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 #open-manual-empty { margin-top: 10px; color: var(--accent-text); }
 .muted { color: var(--muted); font-size: 12.5px; }
 

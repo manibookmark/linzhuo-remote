@@ -15,6 +15,10 @@ const deviceList = document.querySelector("#device-list");
 const emptyDevices = document.querySelector("#empty-devices");
 const emptyTitle = document.querySelector("#empty-title");
 const emptyDetail = document.querySelector("#empty-detail");
+const ffmpegProgressBox = document.querySelector("#ffmpeg-progress-box");
+const ffmpegProgress = document.querySelector("#ffmpeg-progress");
+const ffmpegProgressLabel = document.querySelector("#ffmpeg-progress-label");
+const formatMB = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const outgoing = document.querySelector("#outgoing");
 const outgoingState = document.querySelector("#outgoing-state");
 const cancelButton = document.querySelector("#cancel-request");
@@ -244,7 +248,10 @@ function render() {
   }
   deviceList.hidden = !devices.length;
   emptyDevices.hidden = Boolean(devices.length);
-  const title = phase === "starting" ? "正在查找附近设备…" : "暂未发现附近设备";
+  const rt = phase === "starting" ? status.runtimeProgress : null;
+  const title = rt
+    ? (rt.phase === "extracting" ? "正在解压视频组件…" : "正在下载 FFmpeg 视频组件…")
+    : (phase === "starting" ? "正在查找附近设备…" : "暂未发现附近设备");
   const detail = status.error || (phase === "starting" ? status.detail : "") || (phase === "idle"
     ? "点击上方「开启被控」后可自动发现局域网设备。"
     : "在同一局域网的另一台电脑打开邻桌 Linzhuo 即可自动发现。");
@@ -253,6 +260,24 @@ function render() {
   }
   if (emptyDetail.textContent !== detail) {
     emptyDetail.textContent = detail;
+  }
+  if (ffmpegProgressBox) {
+    ffmpegProgressBox.hidden = !rt;
+    if (rt) {
+      const total = Number(rt.total) || 0;
+      const received = Number(rt.received) || 0;
+      if (rt.phase === "extracting") {
+        ffmpegProgress.value = 100;
+        ffmpegProgressLabel.textContent = "100% · 正在校验并解压 ffmpeg.exe…";
+      } else if (total > 0) {
+        const pct = Math.min(100, Math.floor((100 * received) / total));
+        ffmpegProgress.value = pct;
+        ffmpegProgressLabel.textContent = `${pct}% · ${formatMB.format(received / 1_048_576)} / ${formatMB.format(total / 1_048_576)} MiB`;
+      } else {
+        ffmpegProgress.removeAttribute("value");
+        ffmpegProgressLabel.textContent = "正在连接下载服务器…";
+      }
+    }
   }
   showMessage(discoveryError, status.discoveryError);
   renderIncoming(status.request);

@@ -23,16 +23,17 @@ import (
 )
 
 type DesktopStatus struct {
-	Available      bool               `json:"available"`
-	State          string             `json:"state"`
-	Invite         string             `json:"invite,omitempty"`
-	Error          string             `json:"error,omitempty"`
-	Detail         string             `json:"detail,omitempty"`
-	Address        string             `json:"address,omitempty"`
-	Name           string             `json:"name"`
-	Devices        []discovery.Device `json:"devices"`
-	Request        *ApprovalRequest   `json:"request,omitempty"`
-	DiscoveryError string             `json:"discoveryError,omitempty"`
+	Available       bool                     `json:"available"`
+	State           string                   `json:"state"`
+	Invite          string                   `json:"invite,omitempty"`
+	Error           string                   `json:"error,omitempty"`
+	Detail          string                   `json:"detail,omitempty"`
+	RuntimeProgress *capture.RuntimeProgress `json:"runtimeProgress,omitempty"`
+	Address         string                   `json:"address,omitempty"`
+	Name            string                   `json:"name"`
+	Devices         []discovery.Device       `json:"devices"`
+	Request         *ApprovalRequest         `json:"request,omitempty"`
+	DiscoveryError  string                   `json:"discoveryError,omitempty"`
 }
 
 // Desktop manages the discoverable host listener and its current session.
@@ -154,11 +155,17 @@ func (d *Desktop) runHost(run *desktopRun) string {
 		log.Printf("选择局域网地址失败: %v", err)
 		return "没有找到局域网 IPv4 地址。请连接 Wi-Fi 或网线后重试。"
 	}
-	ffmpeg, err := desktopFFmpeg(ctx, func() {
+	ffmpeg, err := desktopFFmpeg(ctx, func(progress capture.RuntimeProgress) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		if ctx.Err() == nil {
-			d.status.Detail = "首次运行正在下载并校验 FFmpeg（约 114 MiB）。下载好后会自动开启远控。"
+			p := progress
+			d.status.RuntimeProgress = &p
+			if progress.Phase == "extracting" {
+				d.status.Detail = "下载完成，正在校验并解压 FFmpeg 视频组件…"
+			} else {
+				d.status.Detail = "首次运行正在下载 FFmpeg 视频组件（约 114 MiB），完成后自动开启远控。"
+			}
 		}
 	})
 	if err != nil {
@@ -284,7 +291,7 @@ func desktopAddress(ctx context.Context) (netip.Addr, error) {
 	return addresses[0], nil
 }
 
-func desktopFFmpeg(ctx context.Context, onDownload func()) (string, error) {
+func desktopFFmpeg(ctx context.Context, onProgress func(capture.RuntimeProgress)) (string, error) {
 	name := "ffmpeg"
 	if runtime.GOOS == "windows" {
 		name = "ffmpeg.exe"
@@ -298,5 +305,5 @@ func desktopFFmpeg(ctx context.Context, onDownload func()) (string, error) {
 	if path, err := exec.LookPath(name); err == nil {
 		return path, nil
 	}
-	return capture.InstallFFmpeg(ctx, onDownload)
+	return capture.InstallFFmpeg(ctx, onProgress)
 }
