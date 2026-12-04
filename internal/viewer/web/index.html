@@ -12,13 +12,15 @@
 </head>
 <body>
   <header class="topbar">
-    <div id="title-drag" class="title-drag">
+    <div class="brand-area">
       <div class="brand-lockup" aria-label="邻桌 Linzhuo">
         <img class="brand-icon" src="/brand/linzhuo-app-icon.png" alt="" width="22" height="22">
         <span class="brand-cn">邻桌</span>
         <span class="brand-en" lang="en">Linzhuo</span>
       </div>
     </div>
+    <nav id="session-tabs" class="session-tabs" aria-label="已连接的电脑" hidden></nav>
+    <div id="title-drag" class="title-drag"></div>
     <div class="topbar-actions">
       <button id="update-pill" class="update-pill" type="button" hidden>
         <span class="pill-dot" aria-hidden="true"></span>
@@ -128,17 +130,16 @@
       </footer>
     </div>
 
-    <!-- 远控画布（沉浸式 + 统一悬浮胶囊栏） -->
+    <!-- 远控画布（沉浸式 + 统一悬浮胶囊栏 + 多机无缝切换） -->
     <section id="remote" class="remote" aria-label="远程桌面" hidden>
       <div id="screen" class="screen" role="region" tabindex="0"
            aria-label="远程画面" aria-describedby="input-hint">
-        <div id="picture" class="picture" hidden>
-          <video id="video" autoplay muted playsinline disablepictureinpicture></video>
-        </div>
-        <audio id="remote-audio" preload="none" muted></audio>
+        <div id="screen-stage" class="screen-stage"></div>
         <div id="loading" class="loading">正在等待远程画面…</div>
 
         <div id="remote-hud" class="remote-hud" data-viewer-ui>
+          <div id="hud-switcher" class="hud-group hud-switcher" hidden></div>
+          <span id="hud-switcher-sep" class="hud-sep" aria-hidden="true" hidden></span>
           <div id="session-bar" class="hud-group hud-status">
             <span id="status" role="status" class="status">未连接</span>
             <span id="stats" class="stats" aria-label="串流统计" hidden></span>
@@ -146,7 +147,7 @@
           </div>
           <span class="hud-sep" aria-hidden="true"></span>
           <div class="hud-group hud-tools">
-            <button id="audio-toggle" class="hud-btn" type="button" aria-pressed="false" hidden>开启声音</button>
+            <button id="audio-toggle" class="hud-btn" type="button" aria-pressed="true" hidden>声音已开</button>
             <div id="file-slot" hidden>
               <button id="file-send" class="hud-btn" type="button">发送文件</button>
               <input id="file-input" type="file" aria-label="选择要发送的文件" hidden>
@@ -154,18 +155,8 @@
             <button id="file-download" class="hud-btn file-download" type="button" hidden>
               <span id="file-download-name"></span><span>下载</span>
             </button>
-            <div id="clipboard-slot" class="clipboard-slot">
-              <button id="clipboard-menu-toggle" class="hud-btn" type="button" aria-expanded="false" hidden>剪贴板</button>
-              <div id="clipboard-popover" class="hud-popover" hidden>
-                <div id="clipboard-tools" class="clipboard-tools" role="group" aria-label="文本剪贴板" hidden>
-                  <button id="clipboard-paste" class="hud-btn" type="button" title="把本机剪贴板文本粘贴到对方电脑">粘贴到对方</button>
-                  <button id="clipboard-read" class="hud-btn" type="button" title="读取对方剪贴板并复制到本机">取回文本</button>
-                </div>
-                <span id="clipboard-notice" class="clipboard-notice" hidden>对方未启用文本剪贴板</span>
-              </div>
-            </div>
             <button id="fullscreen" class="hud-btn" type="button" title="全屏（F11）" disabled>全屏</button>
-            <button id="exit-fullscreen" class="hud-btn" type="button" title="退出全屏（Esc 或 F11）" hidden>退出全屏</button>
+            <button id="exit-fullscreen" class="hud-btn" type="button" title="退出全屏（F11）" hidden>退出全屏</button>
             <button id="disconnect" class="hud-btn hud-danger" type="button" hidden>断开</button>
           </div>
           <button id="hud-collapse" class="hud-collapse" type="button" title="收起（鼠标移至顶部自动显示）" aria-label="收起或固定工具栏">▲</button>

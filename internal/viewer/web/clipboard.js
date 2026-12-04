@@ -1,55 +1,12 @@
 import { desktopKey } from "./host.js";
 
-const tools = document.querySelector("#clipboard-tools");
-const notice = document.querySelector("#clipboard-notice");
-const menuToggle = document.querySelector("#clipboard-menu-toggle");
-const popover = document.querySelector("#clipboard-popover");
 const feedback = document.querySelector("#clipboard-feedback");
-const pasteButton = document.querySelector("#clipboard-paste");
-const readButton = document.querySelector("#clipboard-read");
 const sizeLimit = 60 * 1024;
 const encoder = new TextEncoder();
 
+const contexts = new WeakMap();
 let clipboard = null;
 let messageTimer = 0;
-
-function closePopover() {
-  if (popover) {
-    popover.hidden = true;
-  }
-  if (menuToggle) {
-    menuToggle.setAttribute("aria-expanded", "false");
-  }
-}
-
-menuToggle?.addEventListener("click", () => {
-  if (!popover) {
-    return;
-  }
-  const open = popover.hidden;
-  popover.hidden = !open;
-  menuToggle.setAttribute("aria-expanded", String(open));
-});
-
-document.addEventListener("pointerdown", (event) => {
-  if (popover && !popover.hidden && !event.target.closest("#clipboard-slot")) {
-    closePopover();
-  }
-});
-
-function updateControls() {
-  const ready = clipboard?.ready && clipboard.channel.readyState === "open";
-  const available = ready && clipboard.supported;
-  if (menuToggle) {
-    menuToggle.hidden = !ready;
-  }
-  if (!ready) {
-    closePopover();
-  }
-  tools.hidden = !available;
-  notice.hidden = !ready || available;
-  pasteButton.disabled = readButton.disabled = Boolean(clipboard?.job);
-}
 
 function showMessage(text = "", failed = false, keep = false) {
   clearTimeout(messageTimer);
@@ -62,15 +19,16 @@ function showMessage(text = "", failed = false, keep = false) {
 }
 
 function currentJob(context, job) {
-  return clipboard === context && clipboard.job === job;
+  return context.job === job;
 }
 
 function finish(context, job, message, failed = false) {
   if (currentJob(context, job)) {
     clearTimeout(job.timer);
-    clipboard.job = null;
-    updateControls();
-    showMessage(message, failed);
+    context.job = null;
+    if (clipboard === context) {
+      showMessage(message, failed);
+    }
   }
 }
 
@@ -96,7 +54,9 @@ function receiveResult(context, message) {
 async function pullRemoteFiles(context, job, files) {
   clearTimeout(job.timer);
   job.timer = setTimeout(() => finish(context, job, "拉取远端文件超时，请重试", true), 300_000);
-  showMessage(`正在将 ${files.length} 个文件复制到本机剪贴板…`, false, true);
+  if (clipboard === context) {
+    showMessage(`正在将 ${files.length} 个文件复制到本机剪贴板…`, false, true);
+  }
   try {
     const response = await fetch("/api/host/clipboard/pull-files", {
       method: "POST",
@@ -141,32 +101,56 @@ async function readLocal() {
 }
 
 export function attachClipboard(channel, session = null) {
-  clearTimeout(clipboard?.job?.timer);
-  clipboard = channel ? { channel, session, supported: false, filesSupported: false, ready: false, job: null } : null;
-  updateControls();
+  if (!channel) {
+    clipboard = null;
+    showMessage();
+    return;
+  }
+  let ctx = contexts.get(channel);
+  if (!ctx) {
+    ctx = { channel, session, supported: false, filesSupported: false, ready: false, job: null };
+    contexts.set(channel, ctx);
+  }
+  clipboard = ctx;
   showMessage();
 }
 
-export function readyClipboard(channel, ready = true) {
-  if (clipboard?.channel === channel) {
-    clipboard.ready = ready;
-    if (!ready && clipboard.job) {
-      finish(clipboard, clipboard.job, "连接中断，剪贴板操作已取消", true);
+export function detachClipboard(channel) {
+  if (!channel) {
+    return;
+  }
+  const ctx = contexts.get(channel);
+  if (ctx) {
+    clearTimeout(ctx.job?.timer);
+    ctx.job = null;
+    contexts.delete(channel);
+    if (clipboard === ctx) {
+      clipboard = null;
+      showMessage();
     }
-    updateControls();
+  }
+}
+
+export function readyClipboard(channel, ready = true) {
+  const ctx = contexts.get(channel);
+  if (ctx) {
+    ctx.ready = ready;
+    if (!ready && ctx.job) {
+      finish(ctx, ctx.job, "连接中断，剪贴板操作已取消", true);
+    }
   }
 }
 
 export function clipboardMessage(channel, message, encoded) {
-  if (clipboard?.channel !== channel) {
+  const ctx = contexts.get(channel);
+  if (!ctx) {
     return;
   }
   if (message.type === "capabilities") {
-    clipboard.supported = message.clipboard === true;
-    clipboard.filesSupported = message.clipboardFiles === true;
-    updateControls();
+    ctx.supported = message.clipboard === true;
+    ctx.filesSupported = message.clipboardFiles === true;
   } else if (message.type === "clipboard-result" && encoder.encode(encoded).byteLength <= sizeLimit) {
-    receiveResult(clipboard, message);
+    receiveResult(ctx, message);
   }
 }
 
@@ -193,8 +177,7 @@ export async function performClipboard(kind) {
   const job = { id: crypto.randomUUID(), kind, reading: kind === "paste", posted: false };
   context.job = job;
   job.timer = setTimeout(() => finish(context, job, "剪贴板操作超时，请重试", true), 6000);
-  updateControls();
-  showMessage(kind === "paste" ? "正在读取本机剪贴板…" : "正在读取对方文本…", false, true);
+  showMessage(kind === "paste" ? "正在读取本机剪贴板…" : "正在复制到本机…", false, true);
 
   const request = { type: "clipboard-" + kind, id: job.id };
   if (job.reading) {
@@ -240,7 +223,7 @@ export async function performClipboard(kind) {
       try {
         request.text = await readLocal();
       } catch {
-        finish(context, job, "无法读取本机剪贴板，请检查权限或使用剪贴板按钮重试", true);
+        finish(context, job, "无法读取本机剪贴板，请检查权限后重试", true);
         return;
       }
       if (typeof request.text !== "string" || !request.text) {
@@ -270,6 +253,3 @@ export async function performClipboard(kind) {
     finish(context, job, "无法发送剪贴板请求，请重新连接", true);
   }
 }
-
-pasteButton.addEventListener("click", () => void performClipboard("paste"));
-readButton.addEventListener("click", () => void performClipboard("read"));

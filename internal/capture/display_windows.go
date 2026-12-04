@@ -6,8 +6,24 @@ import (
 )
 
 var captureUser32 = syscall.NewLazyDLL("user32.dll")
+var captureKernel32 = syscall.NewLazyDLL("kernel32.dll")
 var captureMonitorCount = captureUser32.NewProc("GetSystemMetrics")
 var captureDisplayMode = captureUser32.NewProc("EnumDisplaySettingsW")
+var captureSetExecState = captureKernel32.NewProc("SetThreadExecutionState")
+
+// keepDisplayAwake prevents Windows from turning off the display during an
+// active remote capture session, which otherwise pauses DXGI Desktop Duplication.
+func keepDisplayAwake() func() {
+	const (
+		esContinuous      = 0x80000000
+		esSystemRequired  = 0x00000001
+		esDisplayRequired = 0x00000002
+	)
+	_, _, _ = captureSetExecState.Call(esContinuous | esSystemRequired | esDisplayRequired)
+	return func() {
+		_, _, _ = captureSetExecState.Call(esContinuous)
+	}
+}
 
 // displayMode is the Win32 DEVMODEW layout. The current mode reports
 // physical pixels regardless of the desktop application's DPI awareness.

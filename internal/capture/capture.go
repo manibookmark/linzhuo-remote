@@ -18,6 +18,7 @@ const (
 	payloadType    = 96
 	packetSize     = 1150
 	startupTimeout = 8 * time.Second
+	stallTimeout   = 5 * time.Second
 )
 
 // Config limits the encoded size. Capture always covers the selected display.
@@ -67,27 +68,54 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 		return fmt.Errorf("list FFmpeg encoders using %q: %w", config.FFmpeg, err)
 	}
 
+	defer keepDisplayAwake()()
 	available := listedEncoders(string(encoders))
-	var failures []error
+	var order []encoderSettings
 	for _, name := range encoderOrder(runtime.GOOS, config.Encoder) {
-		if !available[name] {
-			continue
+		if available[name] {
+			order = append(order, candidates[name]...)
 		}
-		for _, encoder := range candidates[name] {
+	}
+	if len(order) == 0 {
+		return fmt.Errorf("FFmpeg has no usable H.264 encoder for %s (requested %s)", runtime.GOOS, config.Encoder)
+	}
+	var failures []error
+	preferGDI := false
+	for ctx.Err() == nil {
+		progressed := false
+		for _, encoder := range order {
+			if preferGDI && !encoder.useGDI && runtime.GOOS == "windows" {
+				continue
+			}
 			started, err := stream(ctx, config, encoder, write)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			if started {
-				return err
+				progressed = true
+				slog.Warn("desktop capture interrupted, restarting", "encoder", encoder.name, "gdi", encoder.useGDI, "err", err)
+				// If ddagrab stalled or lost DXGI access, switch to gdigrab on retry.
+				if !encoder.useGDI && runtime.GOOS == "windows" {
+					preferGDI = true
+				}
+				break
 			}
 			failures = append(failures, err)
 		}
+		if !progressed {
+			if preferGDI {
+				preferGDI = false
+				continue
+			}
+			return fmt.Errorf("start desktop capture: %w", errors.Join(failures...))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
 	}
-	if len(failures) == 0 {
-		return fmt.Errorf("FFmpeg has no usable H.264 encoder for %s (requested %s)", runtime.GOOS, config.Encoder)
-	}
-	return fmt.Errorf("start desktop capture: %w", errors.Join(failures...))
+	return ctx.Err()
 }
 
 func (c *Config) normalize() error {
@@ -185,11 +213,11 @@ func stream(ctx context.Context, config Config, encoder encoderSettings, write f
 		}
 		if !started {
 			started = true
-			if err := conn.SetReadDeadline(time.Time{}); err != nil {
-				readErr = err
-				break
-			}
-			slog.Info("desktop capture started", "encoder", encoder.name, "gpu_frames", encoder.gpuFrames)
+			slog.Info("desktop capture started", "encoder", encoder.name, "gpu_frames", encoder.gpuFrames, "gdi", encoder.useGDI)
+		}
+		if err := conn.SetReadDeadline(time.Now().Add(stallTimeout)); err != nil {
+			readErr = err
+			break
 		}
 		if err := write(packet[:size]); err != nil {
 			writeErr = err

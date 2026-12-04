@@ -73,6 +73,8 @@ let statusVersion = 0;
 let timer = 0;
 let refreshing = false;
 let devices = [];
+let connectedDeviceIds = new Set();
+let onSelectConnected = null;
 let viewerActive = false;
 let connectionRequest = null;
 let approval = null;
@@ -149,16 +151,22 @@ function installWindowControls() {
 }
 
 function updateButtons() {
-  const busy = viewerActive || Boolean(connectionRequest);
+  const requesting = Boolean(connectionRequest);
   for (const button of deviceList.querySelectorAll("button")) {
-    button.disabled = busy;
+    const isConnected = connectedDeviceIds.has(button.dataset.device);
+    button.disabled = requesting && !isConnected;
+    const badge = button.querySelector(".device-connect");
+    if (badge) {
+      badge.textContent = isConnected ? "切换" : "连接";
+    }
   }
-  connectButton.disabled = busy;
-  setUpdateBusy(busy || status.state === "connected" || Boolean(status.request));
+  connectButton.disabled = requesting;
+  setUpdateBusy(viewerActive || requesting || status.state === "connected" || Boolean(status.request));
 }
 
-export function setViewerActive(active) {
+export function setViewerActive(active, deviceIds = []) {
   viewerActive = active;
+  connectedDeviceIds = new Set(deviceIds);
   if (active) {
     endOutgoing();
     setManualOpen(false);
@@ -408,16 +416,20 @@ function endOutgoing() {
 }
 
 async function requestDevice(device, connect) {
-  if (viewerActive || connectionRequest) {
+  if (connectedDeviceIds.has(device.id) && onSelectConnected) {
+    onSelectConnected(device.id);
+    return;
+  }
+  if (connectionRequest) {
     return;
   }
   const current = { abort: new AbortController() };
   connectionRequest = current;
   showMessage(connectError);
-  outgoingState.textContent = "等待 " + device.name + " 确认…";
+  outgoingState.textContent = "正在连接 " + device.name + "…";
   outgoing.hidden = false;
   updateButtons();
-  const timeout = setTimeout(() => current.abort.abort(new Error("等待对方确认超时。")), 26000);
+  const timeout = setTimeout(() => current.abort.abort(new Error("连接对方设备超时。")), 15000);
   let invite;
   try {
     const result = await hostRequest("request", { id: device.id }, current.abort.signal);
@@ -440,7 +452,7 @@ async function requestDevice(device, connect) {
   }
   if (invite) {
     try {
-      await connect(invite);
+      await connect(invite, { deviceId: device.id, name: device.name });
     } catch (error) {
       showMessage(connectError, errorText(error, "无法开启远程桌面。"));
     }
@@ -475,11 +487,12 @@ async function copyInvite(feedbackTarget = copyFeedback) {
   }
 }
 
-export function initializeDesktop(connect) {
+export function initializeDesktop(connect, selectConnected = null) {
   if (initialized) {
     return;
   }
   initialized = true;
+  onSelectConnected = selectConnected;
   if (!desktopKey) {
     // CLI browser mode: place the pairing form directly inline.
     cliManualHost.hidden = false;

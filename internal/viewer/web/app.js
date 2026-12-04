@@ -1,11 +1,11 @@
 import { initializeDesktop, setViewerActive } from "./host.js";
 import {
   attachClipboard, clipboardMessage, clipboardReading, clipboardShortcut,
-  performClipboard, readyClipboard,
+  detachClipboard, performClipboard, readyClipboard,
 } from "./clipboard.js";
 import { attachFiles, updateFiles } from "./files.js";
 import { attachInbox, updateInbox } from "./file-inbox.js";
-import { attachAudio, audioError, receiveAudio, updateAudio } from "./audio.js";
+import { attachAudio, audioError, detachAudio, receiveAudio, retryActiveAudio, updateAudio } from "./audio.js";
 import { makeFullscreen } from "./fullscreen.js";
 
 const workspace = document.querySelector("#workspace");
@@ -15,18 +15,21 @@ const presetField = document.querySelector("#preset");
 const connectButton = document.querySelector("#connect");
 const disconnectButton = document.querySelector("#disconnect");
 const sessionBar = document.querySelector("#session-bar");
+const sessionTabs = document.querySelector("#session-tabs");
+const hudSwitcher = document.querySelector("#hud-switcher");
+const hudSwitcherSep = document.querySelector("#hud-switcher-sep");
 const errorMessage = document.querySelector("#error");
 const status = document.querySelector("#status");
 const remote = document.querySelector("#remote");
 const screen = document.querySelector("#screen");
-const picture = document.querySelector("#picture");
-const video = document.querySelector("#video");
+const screenStage = document.querySelector("#screen-stage");
 const loading = document.querySelector("#loading");
 const fullscreenButton = document.querySelector("#fullscreen");
 const inputHint = document.querySelector("#input-hint");
 const stats = document.querySelector("#stats");
 
-let active = null;
+const sessions = new Map(); // key -> session
+let active = null; // currently visible remote session (null = home device list)
 let captured = false;
 let moveFrame = 0;
 let pendingMove = null;
@@ -36,6 +39,7 @@ const pressedButtons = new Set();
 const physicalControls = new Set();
 const controlKeys = new Set(["ControlLeft", "ControlRight"]);
 const mouseButtons = [[0, 1], [1, 4], [2, 2]];
+
 const fullscreen = makeFullscreen({
   canCapture,
   capture: captureInput,
@@ -53,17 +57,19 @@ function showError(message = "") {
   errorMessage.hidden = !message;
 }
 
-function updateInputHint() {
-  picture.dataset.captured = String(captured);
-  inputHint.textContent = captured
-    ? "键鼠已连接，按 F8 释放"
-    : "点击画面后即可操作键鼠";
-}
-
 function setNativeKeyboardHook(enabled) {
   if (typeof window.lanremoteKeyboardHook === "function") {
     void Promise.resolve(window.lanremoteKeyboardHook(Boolean(enabled))).catch(() => {});
   }
+}
+
+function updateInputHint() {
+  if (active?.picture) {
+    active.picture.dataset.captured = String(captured);
+  }
+  inputHint.textContent = captured
+    ? "键鼠已连接 · F8 释放"
+    : "点击画面操作键鼠";
 }
 
 function captureInput() {
@@ -71,20 +77,165 @@ function captureInput() {
     screen.focus({ preventScroll: true });
     captured = true;
     setNativeKeyboardHook(true);
+    retryActiveAudio();
     updateInputHint();
   }
 }
 
 function sizePicture() {
-  const { width, height } = screen.getBoundingClientRect();
-  if (!width || !height || !video.videoWidth || !video.videoHeight) {
-    picture.hidden = true;
+  if (!active?.picture || !active?.video) {
     return;
   }
-  const scale = Math.min(width / video.videoWidth, height / video.videoHeight);
-  picture.style.width = video.videoWidth * scale + "px";
-  picture.style.height = video.videoHeight * scale + "px";
-  picture.hidden = false;
+  const { width, height } = screen.getBoundingClientRect();
+  const { videoWidth, videoHeight } = active.video;
+  if (!width || !height || !videoWidth || !videoHeight) {
+    active.picture.hidden = true;
+    return;
+  }
+  const scale = Math.min(width / videoWidth, height / videoHeight);
+  active.picture.style.width = videoWidth * scale + "px";
+  active.picture.style.height = videoHeight * scale + "px";
+  active.picture.hidden = false;
+}
+
+function syncHostViewerState() {
+  const connectedIds = [];
+  for (const session of sessions.values()) {
+    if (session.deviceId) {
+      connectedIds.push(session.deviceId);
+    }
+  }
+  setViewerActive(sessions.size > 0, connectedIds);
+}
+
+function renderSessionTabs() {
+  const list = [...sessions.values()];
+  sessionTabs.hidden = list.length === 0;
+  const tabFrag = new DocumentFragment();
+
+  if (list.length > 0) {
+    const homeBtn = document.createElement("button");
+    homeBtn.type = "button";
+    homeBtn.className = "session-tab";
+    homeBtn.setAttribute("aria-selected", String(active === null));
+    homeBtn.title = "返回设备列表（可同时连接更多电脑）";
+    homeBtn.textContent = "设备";
+    homeBtn.addEventListener("click", () => showHome());
+    tabFrag.append(homeBtn);
+  }
+
+  for (const session of list) {
+    const tab = document.createElement("button");
+    tab.type = "button";
+    tab.className = "session-tab";
+    tab.setAttribute("aria-selected", String(active === session));
+    tab.title = session.name;
+
+    const dot = document.createElement("span");
+    dot.className = "session-tab-dot";
+    dot.dataset.live = String(Boolean(session.hasFrame));
+
+    const label = document.createElement("span");
+    label.className = "session-tab-name";
+    label.textContent = session.name;
+
+    const closeBtn = document.createElement("span");
+    closeBtn.className = "session-tab-close";
+    closeBtn.textContent = "✕";
+    closeBtn.title = `断开 ${session.name}`;
+    closeBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      endSession(session);
+    });
+
+    tab.append(dot, label, closeBtn);
+    tab.addEventListener("click", () => activateSession(session));
+    tabFrag.append(tab);
+  }
+  sessionTabs.replaceChildren(tabFrag);
+
+  // Fullscreen / HUD quick switcher when 2+ PCs are connected
+  const showSwitcher = list.length >= 2;
+  hudSwitcher.hidden = !showSwitcher;
+  hudSwitcherSep.hidden = !showSwitcher;
+  if (showSwitcher) {
+    const hudFrag = new DocumentFragment();
+    for (const session of list) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "hud-switch-btn";
+      btn.setAttribute("aria-current", String(active === session));
+      btn.textContent = session.name;
+      btn.title = `切换到 ${session.name}`;
+      btn.addEventListener("click", () => activateSession(session));
+      hudFrag.append(btn);
+    }
+    hudSwitcher.replaceChildren(hudFrag);
+  } else {
+    hudSwitcher.replaceChildren();
+  }
+}
+
+function showHome(message = "") {
+  if (fullscreen.active) {
+    void fullscreen.leave();
+  }
+  releaseInput();
+  if (active?.picture) {
+    active.picture.hidden = true;
+  }
+  active = null;
+  attachAudio(null);
+  attachClipboard(null);
+  attachFiles(null);
+  attachInbox(null);
+  remote.hidden = true;
+  workspace.hidden = false;
+  delete document.body.dataset.remote;
+  if (message) {
+    showError(message);
+  }
+  renderSessionTabs();
+}
+
+function activateSession(session) {
+  if (!session || !sessions.has(session.key)) {
+    return;
+  }
+  if (active === session && !remote.hidden) {
+    sizePicture();
+    return;
+  }
+  releaseInput();
+  for (const s of sessions.values()) {
+    s.picture.hidden = s !== session || !s.hasFrame;
+  }
+  active = session;
+  workspace.hidden = true;
+  remote.hidden = false;
+  document.body.dataset.remote = "true";
+
+  loading.hidden = session.hasFrame;
+  sessionBar.hidden = false;
+  disconnectButton.hidden = false;
+  disconnectButton.textContent = session.hasFrame ? "断开" : "取消";
+  fullscreenButton.disabled = !session.hasFrame || !fullscreen.available();
+  showStatus(session.statusLabel, session.statusLive);
+  stats.textContent = session.statsText;
+  stats.hidden = !session.statsText;
+
+  attachClipboard(session.control, session);
+  attachFiles(session);
+  updateFiles(session, { supported: session.filesSupported, ready: session.hasFrame && session.control.readyState === "open" });
+  attachInbox(session);
+  updateInbox(session, { supported: session.fileReceiveSupported, ready: session.hasFrame && session.control.readyState === "open" });
+  attachAudio(session);
+
+  sizePicture();
+  renderSessionTabs();
+  if (canCapture() && document.hasFocus()) {
+    captureInput();
+  }
 }
 
 function waitForIce(peer, signal) {
@@ -136,15 +287,20 @@ function postDisconnect(session) {
 }
 
 function endSession(session, message = "", focus = true) {
-  if (active !== session) {
+  if (!session || !sessions.has(session.key)) {
     return;
   }
-  releaseInput();
-  active = null;
-  attachClipboard(null);
-  attachFiles(null);
-  attachInbox(null);
-  attachAudio(null);
+  const wasActive = active === session;
+  if (wasActive) {
+    releaseInput();
+  }
+  sessions.delete(session.key);
+  detachClipboard(session.control);
+  detachAudio(session);
+  if (wasActive) {
+    attachFiles(null);
+    attachInbox(null);
+  }
   clearTimeout(session.setupTimer);
   clearTimeout(session.recoveryTimer);
   clearInterval(session.statsTimer);
@@ -152,48 +308,51 @@ function endSession(session, message = "", focus = true) {
   session.peer.close();
   postDisconnect(session);
 
-  void fullscreen.leave();
-  video.srcObject = null;
-  picture.hidden = true;
-  remote.hidden = true;
-  stats.hidden = true;
-  stats.textContent = "";
-  loading.hidden = false;
-  fullscreenButton.disabled = true;
-  workspace.hidden = false;
-  delete document.body.dataset.remote;
-  setViewerActive(false);
-  sessionBar.hidden = true;
-  disconnectButton.hidden = true;
-  inviteField.disabled = false;
-  presetField.disabled = false;
-  connectButton.disabled = false;
-  showStatus("未连接");
-  showError(message);
-  if (focus) {
-    const next = document.querySelector(".device-card:not(:disabled)") || inviteField;
-    next?.focus();
+  session.video.srcObject = null;
+  session.picture.remove();
+  syncHostViewerState();
+
+  if (wasActive) {
+    active = null;
+    const remaining = sessions.values().next().value;
+    if (remaining) {
+      activateSession(remaining);
+    } else {
+      showHome(message);
+      if (focus) {
+        const next = document.querySelector(".device-card:not(:disabled)") || inviteField;
+        next?.focus();
+      }
+    }
+  } else {
+    renderSessionTabs();
   }
 }
 
 function enableInputWhenReady(session) {
-  if (active !== session || !session.hasFrame || session.control.readyState !== "open") {
+  if (!sessions.has(session.key) || !session.hasFrame || session.control.readyState !== "open") {
     return;
   }
   clearTimeout(session.setupTimer);
-  loading.hidden = true;
-  fullscreenButton.disabled = !fullscreen.available();
-  disconnectButton.textContent = "断开";
-  showStatus("已连接", true);
+  session.statusLabel = "已连接";
+  session.statusLive = true;
   readyClipboard(session.control);
-  updateFiles(session, { ready: true });
-  updateInbox(session, { ready: true });
   updateAudio(session, { ready: true });
   if (!session.statsTimer) {
     session.statsTimer = setInterval(() => void updateStats(session), 1500);
   }
-  if (!captured && document.hasFocus()) {
-    captureInput();
+  renderSessionTabs();
+  if (active === session) {
+    loading.hidden = true;
+    fullscreenButton.disabled = !fullscreen.available();
+    disconnectButton.textContent = "断开";
+    showStatus("已连接", true);
+    updateFiles(session, { supported: session.filesSupported, ready: true });
+    updateInbox(session, { supported: session.fileReceiveSupported, ready: true });
+    sizePicture();
+    if (!captured && document.hasFocus()) {
+      captureInput();
+    }
   }
 }
 
@@ -204,7 +363,7 @@ async function updateStats(session) {
   } catch {
     return;
   }
-  if (active !== session || !session.hasFrame) {
+  if (!sessions.has(session.key) || !session.hasFrame) {
     return;
   }
 
@@ -215,65 +374,78 @@ async function updateStats(session) {
     entry.type === "transport" && entry.selectedCandidatePairId
   );
   const pair = transport ? report.get(transport.selectedCandidatePairId) : undefined;
-  const values = [video.videoWidth + " × " + video.videoHeight];
+  const values = [session.video.videoWidth + " × " + session.video.videoHeight];
   if (Number.isFinite(inbound?.framesPerSecond)) {
-    values.push(Math.round(inbound.framesPerSecond) + " 帧/秒");
+    values.push(Math.round(inbound.framesPerSecond) + " fps");
   }
   if (Number.isFinite(pair?.currentRoundTripTime)) {
-    values.push("往返 " + Math.round(pair.currentRoundTripTime * 1000) + " ms");
+    values.push(Math.round(pair.currentRoundTripTime * 1000) + " ms");
   }
-  stats.textContent = values.join(" · ");
-  stats.hidden = false;
+  session.statsText = values.join(" · ");
+  if (active === session) {
+    stats.textContent = session.statsText;
+    stats.hidden = false;
+  }
 }
 
 function monitorSession(session) {
   session.peer.addEventListener("connectionstatechange", () => {
-    if (active !== session) {
+    if (!sessions.has(session.key)) {
       return;
     }
     clearTimeout(session.recoveryTimer);
     switch (session.peer.connectionState) {
       case "connected":
-        showStatus(session.hasFrame ? "已连接" : "等待画面", session.hasFrame);
+        session.statusLabel = session.hasFrame ? "已连接" : "等待画面";
+        session.statusLive = session.hasFrame;
+        if (active === session) {
+          showStatus(session.statusLabel, session.statusLive);
+        }
         if (session.hasFrame) {
           enableInputWhenReady(session);
         }
         break;
       case "disconnected":
-        releaseInput();
+        if (active === session) {
+          releaseInput();
+          showStatus("连接中断，等待恢复");
+        }
+        session.statusLabel = "连接中断，等待恢复";
+        session.statusLive = false;
         readyClipboard(session.control, false);
-        updateFiles(session, { ready: false });
-        updateInbox(session, { ready: false });
         updateAudio(session, { ready: false });
-        showStatus("连接中断，等待恢复");
-        session.recoveryTimer = setTimeout(() => endSession(session, "连接已中断，请重新连接"), 5000);
+        if (active === session) {
+          updateFiles(session, { ready: false });
+          updateInbox(session, { ready: false });
+        }
+        session.recoveryTimer = setTimeout(() => endSession(session, `${session.name} 连接已中断`), 5000);
         break;
       case "failed":
-        endSession(session, "远程连接未建立。请确认两台电脑在同一局域网，并检查主机防火墙");
+        endSession(session, `${session.name} 远程连接未建立，请确认同一局域网并检查防火墙`);
         break;
       case "closed":
-        endSession(session, "远程连接已关闭");
+        endSession(session, `${session.name} 远程连接已关闭`);
         break;
     }
   });
 
   session.peer.addEventListener("track", (event) => {
-    if (active !== session) {
+    if (!sessions.has(session.key)) {
       return;
     }
     if (event.track.kind === "audio") {
       receiveAudio(session, event.track);
     } else if (event.track.kind === "video") {
       session.stream = new MediaStream([event.track]);
-      video.srcObject = session.stream;
-      void video.play().catch(() => {});
+      session.video.srcObject = session.stream;
+      void session.video.play().catch(() => {});
     }
   });
 
   session.control.addEventListener("open", () => enableInputWhenReady(session));
-  session.control.addEventListener("close", () => endSession(session, "被控电脑已断开连接"));
+  session.control.addEventListener("close", () => endSession(session, `${session.name} 已断开连接`));
   session.control.addEventListener("message", (event) => {
-    if (active !== session || typeof event.data !== "string" || event.data.length > 60 * 1024) {
+    if (!sessions.has(session.key) || typeof event.data !== "string" || event.data.length > 60 * 1024) {
       return;
     }
     try {
@@ -285,50 +457,94 @@ function monitorSession(session) {
       } else if (message.type === "capabilities" || message.type === "clipboard-result") {
         if (message.type === "capabilities") {
           session.positionedWheel = message.positionedWheel === true;
-          updateFiles(session, { supported: message.files === true });
-          updateInbox(session, { supported: message.fileReceive === true });
+          session.filesSupported = message.files === true;
+          session.fileReceiveSupported = message.fileReceive === true;
+          if (active === session) {
+            updateFiles(session, { supported: session.filesSupported });
+            updateInbox(session, { supported: session.fileReceiveSupported });
+          }
           updateAudio(session, { supported: message.audio === true });
         }
         clipboardMessage(session.control, message, event.data);
       }
     } catch {
-      // Unknown control messages are ignored.
+      // Ignore unknown control messages.
     }
   });
 }
 
-async function connect(invite, preset) {
+function deriveName(invite, fallback) {
+  if (fallback) {
+    return fallback;
+  }
+  try {
+    return new URL(invite).hostname || "远程电脑";
+  } catch {
+    return "远程电脑";
+  }
+}
+
+async function connect(invite, preset, meta = {}) {
   if (!globalThis.RTCPeerConnection) {
     throw new Error("此浏览器无法使用 WebRTC，请用最新版 Chrome、Edge 或 Safari 打开");
   }
+  const key = meta.deviceId || invite;
+  if (sessions.has(key)) {
+    activateSession(sessions.get(key));
+    return;
+  }
 
   const peer = new RTCPeerConnection({ iceServers: [], bundlePolicy: "max-bundle" });
+  const picture = document.createElement("div");
+  picture.className = "picture";
+  picture.hidden = true;
+  const video = document.createElement("video");
+  video.autoplay = true;
+  video.muted = true;
+  video.playsInline = true;
+  video.disablePictureInPicture = true;
+  picture.append(video);
+  screenStage.append(picture);
+
   const session = {
+    key,
+    deviceId: meta.deviceId || "",
+    name: deriveName(invite, meta.name),
     peer,
     invite,
+    picture,
+    video,
     abort: new AbortController(),
     control: peer.createDataChannel("control"),
     pointer: peer.createDataChannel("pointer", { ordered: false, maxRetransmits: 0 }),
     sequence: 0,
     lastControlSequence: 0,
+    hasFrame: false,
+    statusLabel: "正在连接",
+    statusLive: false,
+    statsText: "",
+    filesSupported: false,
+    fileReceiveSupported: false,
   };
 
-  active = session;
-  attachClipboard(session.control, session);
-  attachFiles(session);
-  attachInbox(session);
-  attachAudio(session);
+  video.addEventListener("playing", () => {
+    if (sessions.has(session.key) && session.stream && video.srcObject === session.stream) {
+      session.hasFrame = true;
+      enableInputWhenReady(session);
+    }
+  });
+  video.addEventListener("resize", () => {
+    if (active === session) {
+      sizePicture();
+    }
+  });
+
+  sessions.set(key, session);
+  syncHostViewerState();
   monitorSession(session);
-  session.setupTimer = setTimeout(() => endSession(session, "建立连接或等待远程画面超时"), 25000);
+  activateSession(session);
+  session.setupTimer = setTimeout(() => endSession(session, `${session.name} 建立连接或等待远程画面超时`), 25000);
   showError();
-  showStatus("正在连接");
-  setViewerActive(true);
-  sessionBar.hidden = false;
-  disconnectButton.textContent = "取消";
-  disconnectButton.hidden = false;
-  inviteField.disabled = true;
-  presetField.disabled = true;
-  connectButton.disabled = true;
 
   try {
     const transceiver = peer.addTransceiver("video", { direction: "recvonly" });
@@ -356,14 +572,10 @@ async function connect(invite, preset) {
     }
 
     session.id = result.session;
-    if (active !== session) {
+    if (!sessions.has(session.key)) {
       postDisconnect(session);
       return;
     }
-
-    workspace.hidden = true;
-    document.body.dataset.remote = "true";
-    remote.hidden = false;
     await peer.setRemoteDescription(result.answer);
   } catch (error) {
     endSession(session, error instanceof Error ? error.message : "连接失败");
@@ -397,12 +609,15 @@ function releaseInput() {
 }
 
 function canCapture() {
-  return active?.hasFrame && active.peer.connectionState === "connected"
-    && active.control.readyState === "open";
+  return Boolean(active?.hasFrame && active.peer.connectionState === "connected"
+    && active.control.readyState === "open");
 }
 
 function getPosition(event, clamp = false) {
-  const bounds = picture.getBoundingClientRect();
+  if (!active?.picture) {
+    return null;
+  }
+  const bounds = active.picture.getBoundingClientRect();
   if (!bounds.width || !bounds.height) {
     return null;
   }
@@ -418,8 +633,7 @@ function sendPosition(type, position, fields = {}, reliable = false) {
   if (!active || !position) {
     return false;
   }
-  const usePointer = type === "move" && !reliable
-    && active.pointer.readyState === "open";
+  const usePointer = type === "move" && !reliable && active.pointer.readyState === "open";
   const channel = usePointer ? active.pointer : active.control;
   if (type === "move" && channel.bufferedAmount > 8192) {
     return false;
@@ -506,9 +720,7 @@ form.addEventListener("submit", (event) => {
     showError("请粘贴被控电脑显示的完整配对链接");
     return;
   }
-  if (!active) {
-    void connect(invite, presetField.value).catch((error) => showError(error.message));
-  }
+  void connect(invite, presetField.value).catch((error) => showError(error.message));
 });
 
 disconnectButton.addEventListener("click", () => {
@@ -517,16 +729,7 @@ disconnectButton.addEventListener("click", () => {
   }
 });
 
-video.addEventListener("playing", () => {
-  if (active?.stream && video.srcObject === active.stream) {
-    active.hasFrame = true;
-    sizePicture();
-    enableInputWhenReady(active);
-  }
-});
-video.addEventListener("resize", sizePicture);
 new ResizeObserver(sizePicture).observe(screen);
-
 fullscreenButton.addEventListener("click", () => void fullscreen.enter());
 
 screen.addEventListener("pointerdown", (event) => {
@@ -707,9 +910,17 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 window.addEventListener("pagehide", () => {
-  if (active) {
-    endSession(active, "", false);
+  for (const session of [...sessions.values()]) {
+    endSession(session, "", false);
   }
 });
 
-initializeDesktop((invite) => connect(invite, presetField.value));
+initializeDesktop(
+  (invite, meta) => connect(invite, presetField.value, meta),
+  (deviceId) => {
+    const existing = sessions.get(deviceId);
+    if (existing) {
+      activateSession(existing);
+    }
+  },
+);

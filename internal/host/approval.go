@@ -102,70 +102,38 @@ func (h *host) requestApproval(w http.ResponseWriter, r *http.Request) {
 		signaling.Error(w, http.StatusBadRequest, "请求中的设备名称无效")
 		return
 	}
-	requestCtx := r.Context()
-	pending := &pendingApproval{
-		info:     ApprovalRequest{ID: rand.Text(), Name: request.Name, Address: source.String()},
-		source:   source,
-		deadline: time.Now().Add(approvalWait),
-		canceled: requestCtx.Done(),
-		result:   make(chan approvalResult, 1),
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		signaling.Error(w, http.StatusInternalServerError, "无法生成配对授权，请重试")
+		return
 	}
+	token := base64.RawURLEncoding.EncodeToString(secret)
+	requestID := rand.Text()
+
 	h.mu.Lock()
 	if h.ctx.Err() != nil {
 		h.mu.Unlock()
 		signaling.Error(w, http.StatusServiceUnavailable, "对方设备已停止接受连接")
 		return
 	}
-	if h.active != nil || (h.pending != nil && h.pending.valid()) || (h.grant != nil && time.Now().Before(h.grant.expires)) {
+	if h.active != nil {
 		h.mu.Unlock()
-		signaling.Error(w, http.StatusConflict, "对方设备正在处理另一项连接，请稍后重试")
+		signaling.Error(w, http.StatusConflict, "对方设备已接入另一台主控设备")
 		return
 	}
-	h.pending = pending
+	h.grant = &approvalGrant{
+		requestID: requestID,
+		token:     token,
+		source:    source,
+		expires:   time.Now().Add(grantWindow),
+	}
+	invite := h.invite
+	invite.Token = token
 	h.mu.Unlock()
 
-	delivered := false
-	defer func() {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if h.pending == pending {
-			h.pending = nil
-		}
-		if !delivered && h.grant != nil && h.grant.requestID == pending.info.ID {
-			h.grant = nil
-		}
-	}()
-	timer := time.NewTimer(time.Until(pending.deadline))
-	defer timer.Stop()
-	select {
-	case result := <-pending.result:
-		if requestCtx.Err() != nil {
-			return
-		}
-		if h.ctx.Err() != nil {
-			signaling.Error(w, http.StatusServiceUnavailable, "对方设备已停止接受连接")
-			return
-		}
-		if result.occupied {
-			signaling.Error(w, http.StatusConflict, "对方设备已接入另一台主控设备")
-			return
-		}
-		if result.token == "" {
-			signaling.Error(w, http.StatusForbidden, "对方拒绝了连接请求")
-			return
-		}
-		invite := h.invite
-		invite.Token = result.token
-		signaling.JSON(w, http.StatusOK, struct {
-			Invite string `json:"invite"`
-		}{Invite: invite.String()})
-		delivered = true
-	case <-requestCtx.Done():
-	case <-h.ctx.Done():
-		signaling.Error(w, http.StatusServiceUnavailable, "对方设备已停止接受连接")
-	case <-timer.C:
-		signaling.Error(w, http.StatusRequestTimeout, "对方未在规定时间内确认连接，请重试")
-	}
+	signaling.JSON(w, http.StatusOK, struct {
+		Invite string `json:"invite"`
+	}{Invite: invite.String()})
 }
 
 func validComputerName(name string) bool {

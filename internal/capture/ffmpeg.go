@@ -8,6 +8,7 @@ import (
 type encoderSettings struct {
 	name      string
 	gpuFrames bool
+	useGDI    bool
 	options   []string
 }
 
@@ -28,11 +29,13 @@ func encoderCandidates(platform string) map[string][]encoderSettings {
 		}}
 		nvencGPU, amfGPU := nvenc, amf
 		nvencGPU.gpuFrames, amfGPU.gpuFrames = true, true
+		nvencGDI, qsvGDI, amfGDI, softwareGDI := nvenc, qsv, amf, software
+		nvencGDI.useGDI, qsvGDI.useGDI, amfGDI.useGDI, softwareGDI.useGDI = true, true, true, true
 		return map[string][]encoderSettings{
-			nvenc.name:    {nvencGPU, nvenc},
-			qsv.name:      {qsv},
-			amf.name:      {amfGPU, amf},
-			software.name: {software},
+			nvenc.name:    {nvencGPU, nvenc, nvencGDI},
+			qsv.name:      {qsv, qsvGDI},
+			amf.name:      {amfGPU, amf, amfGDI},
+			software.name: {software, softwareGDI},
 		}
 	case "darwin":
 		vt := encoderSettings{name: "h264_videotoolbox", options: []string{"-realtime", "1", "-allow_sw", "0"}}
@@ -64,16 +67,20 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 
 	args := []string{"-hide_banner", "-loglevel", "warning", "-nostdin"}
 	if platform == "windows" {
-		graph := "ddagrab=output_idx=" + config.Display + ":framerate=" + fps + ":draw_mouse=1"
-		if encoder.gpuFrames {
-			if !config.nativeSize {
-				graph += fmt.Sprintf(",scale_d3d11=width='%s':height='%s':format=nv12", width, height)
-			}
-			graph += ",setsar=1"
+		if encoder.useGDI {
+			args = append(args, "-f", "gdigrab", "-framerate", fps, "-draw_mouse", "1", "-i", "desktop", "-vf", scale)
 		} else {
-			graph += ",hwdownload,format=bgra," + scale
+			graph := "ddagrab=output_idx=" + config.Display + ":framerate=" + fps + ":draw_mouse=1"
+			if encoder.gpuFrames {
+				if !config.nativeSize {
+					graph += fmt.Sprintf(",scale_d3d11=width='%s':height='%s':format=nv12", width, height)
+				}
+				graph += ",setsar=1"
+			} else {
+				graph += ",hwdownload,format=bgra," + scale
+			}
+			args = append(args, "-filter_complex", graph+"[screen]", "-map", "[screen]")
 		}
-		args = append(args, "-filter_complex", graph+"[screen]", "-map", "[screen]")
 	} else {
 		args = append(args, "-f", "avfoundation", "-framerate", fps, "-capture_cursor", "1", "-pixel_format", "nv12",
 			"-i", "Capture screen "+config.Display+":none", "-map", "0:v:0", "-vf", scale)

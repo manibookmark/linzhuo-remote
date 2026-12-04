@@ -120,14 +120,83 @@ button, input, select { font: inherit; }
   user-select: none;
 }
 
+.brand-area {
+  display: flex;
+  align-items: center;
+  padding-inline: 14px 10px;
+  flex-shrink: 0;
+}
+
+.session-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-inline: 2px 6px;
+}
+.session-tabs::-webkit-scrollbar { display: none; }
+
+.session-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 27px;
+  max-width: 170px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.session-tab:hover { background: var(--surface-hover); color: var(--ink); }
+.session-tab[aria-selected="true"] {
+  background: var(--panel);
+  border-color: var(--line);
+  color: var(--ink);
+  font-weight: 600;
+}
+.session-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warning);
+  flex: none;
+}
+.session-tab-dot[data-live="true"] { background: var(--success); }
+.session-tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-tab-close {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-right: -3px;
+  border-radius: 4px;
+  font-size: 10px;
+  color: inherit;
+  opacity: 0.65;
+}
+.session-tab-close:hover { background: var(--danger-wash); color: var(--danger); opacity: 1; }
+
+body[data-remote="true"] .session-tab { color: #a7b8d1; }
+body[data-remote="true"] .session-tab:hover { background: #232e42; color: #f0f4fc; }
+body[data-remote="true"] .session-tab[aria-selected="true"] {
+  background: #222e42;
+  border-color: #364764;
+  color: #ffffff;
+}
+
 .title-drag {
   display: flex;
   align-items: center;
   align-self: stretch;
   flex: 1;
-  min-width: 0;
-  padding-inline: 14px;
-  overflow: hidden;
+  min-width: 24px;
 }
 
 .brand-lockup {
@@ -672,9 +741,35 @@ body[data-remote="true"] .topbar-actions { display: none; }
 body[data-fullscreen="native"] .screen { position: fixed; z-index: 20; inset: 0; height: 100dvh; width: 100vw; }
 body[data-fullscreen="native"] .incoming { z-index: 30; }
 
+.screen-stage {
+  grid-area: 1 / 1;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
 .picture { grid-area: 1 / 1; min-width: 0; min-height: 0; }
 .picture[data-captured="true"] { cursor: default; }
 .picture video { display: block; width: 100%; height: 100%; object-fit: fill; user-select: none; pointer-events: none; }
+
+.hud-switcher { gap: 4px; }
+.hud-switch-btn {
+  min-height: 24px;
+  max-width: 130px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #c5d3e8;
+  font-size: 11.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hud-switch-btn:hover { background: rgba(255, 255, 255, 0.18); color: #ffffff; }
+.hud-switch-btn[aria-current="true"] { background: var(--accent); color: #ffffff; font-weight: 600; }
 
 .loading {
   position: absolute;

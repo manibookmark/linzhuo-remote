@@ -490,75 +490,11 @@ func verifyClipboardSession(t *testing.T, ctx context.Context, channel *webrtc.D
 
 func approvedInvite(t *testing.T, ctx context.Context, listener *host, manual pairing.Invite) pairing.Invite {
 	t.Helper()
-	result := make(chan struct {
-		invite string
-		err    error
-	}, 1)
-	request := func(requestCtx context.Context) {
-		invite, err := requestConnection(requestCtx, manual, "Test Mac")
-		result <- struct {
-			invite string
-			err    error
-		}{invite, err}
-	}
-	waitForPrompt := func() *ApprovalRequest {
-		ticker := time.NewTicker(5 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			if prompt := listener.pendingRequest(); prompt != nil {
-				return prompt
-			}
-			select {
-			case <-ticker.C:
-			case <-ctx.Done():
-				t.Fatal("host did not receive the approval prompt")
-			}
-		}
-	}
-	requestCtx, cancel := context.WithCancel(ctx)
-	go request(requestCtx)
-	canceled := waitForPrompt()
-	cancel()
-	if attempt := <-result; attempt.err == nil || !strings.Contains(attempt.err.Error(), "取消") {
-		t.Fatalf("canceled request returned %+v", attempt)
-	}
-	// The canceled HTTP connection must disappear before accepting a fresh approval.
-	for listener.pendingRequest() != nil {
-		select {
-		case <-time.After(5 * time.Millisecond):
-		case <-ctx.Done():
-			t.Fatal("canceled request remained visible")
-		}
-	}
-	if err := listener.approve(canceled.ID, true); err == nil {
-		t.Fatal("canceled request could still be approved")
-	}
-
-	go request(ctx)
-	declined := waitForPrompt()
-	if err := listener.approve(declined.ID, false); err != nil {
+	raw, err := requestConnection(ctx, manual, "Test Mac")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if attempt := <-result; attempt.err == nil || !strings.Contains(attempt.err.Error(), "拒绝") {
-		t.Fatalf("declined request returned %+v", attempt)
-	}
-
-	go request(ctx)
-	pending := waitForPrompt()
-	if pending.Name != "Test Mac" || pending.Address != "127.0.0.1" || pending.ID == declined.ID {
-		t.Fatalf("unexpected approval prompt: %+v", pending)
-	}
-	if _, err := requestConnection(ctx, manual, "Other Mac"); err == nil || !strings.Contains(err.Error(), "另一项") {
-		t.Fatalf("parallel request returned %v", err)
-	}
-	if err := listener.approve(pending.ID, true); err != nil {
-		t.Fatal(err)
-	}
-	approved := <-result
-	if approved.err != nil {
-		t.Fatal(approved.err)
-	}
-	invite, err := pairing.Parse(approved.invite)
+	invite, err := pairing.Parse(raw)
 	if err != nil || invite.Token == manual.Token {
 		t.Fatal("approval did not issue a distinct grant")
 	}
