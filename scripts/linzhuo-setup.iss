@@ -17,8 +17,9 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
-CloseApplications=no
-RestartApplications=no
+CloseApplications=yes
+CloseApplicationsFilter=*.exe
+RestartApplications=yes
 OutputDir=..\dist
 OutputBaseFilename=Linzhuo-{#AppVersion}-windows-x64-setup
 SetupIconFile=..\assets\brand\linzhuo.ico
@@ -52,3 +53,4 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\Linzhuo.exe"; WorkingDir: "{a
 
 [Run]
 Filename: "{app}\Linzhuo.exe"; Description: "{cm:LaunchLinzhuo}"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\Linzhuo.exe"; Flags: nowait skipifnotsilent

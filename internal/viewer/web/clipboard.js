@@ -2,6 +2,8 @@ import { desktopKey } from "./host.js";
 
 const tools = document.querySelector("#clipboard-tools");
 const notice = document.querySelector("#clipboard-notice");
+const menuToggle = document.querySelector("#clipboard-menu-toggle");
+const popover = document.querySelector("#clipboard-popover");
 const feedback = document.querySelector("#clipboard-feedback");
 const pasteButton = document.querySelector("#clipboard-paste");
 const readButton = document.querySelector("#clipboard-read");
@@ -11,9 +13,39 @@ const encoder = new TextEncoder();
 let clipboard = null;
 let messageTimer = 0;
 
+function closePopover() {
+  if (popover) {
+    popover.hidden = true;
+  }
+  if (menuToggle) {
+    menuToggle.setAttribute("aria-expanded", "false");
+  }
+}
+
+menuToggle?.addEventListener("click", () => {
+  if (!popover) {
+    return;
+  }
+  const open = popover.hidden;
+  popover.hidden = !open;
+  menuToggle.setAttribute("aria-expanded", String(open));
+});
+
+document.addEventListener("pointerdown", (event) => {
+  if (popover && !popover.hidden && !event.target.closest("#clipboard-slot")) {
+    closePopover();
+  }
+});
+
 function updateControls() {
   const ready = clipboard?.ready && clipboard.channel.readyState === "open";
   const available = ready && clipboard.supported;
+  if (menuToggle) {
+    menuToggle.hidden = !ready;
+  }
+  if (!ready) {
+    closePopover();
+  }
   tools.hidden = !available;
   notice.hidden = !ready || available;
   pasteButton.disabled = readButton.disabled = Boolean(clipboard?.job);

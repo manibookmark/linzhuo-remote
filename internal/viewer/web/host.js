@@ -3,6 +3,10 @@ import { updateTargetShare } from "./file-inbox.js";
 import { initializeUpdates, setUpdateBusy } from "./updates.js";
 
 export const desktopKey = new URLSearchParams(location.hash.slice(1)).get("desktop");
+const localBar = document.querySelector("#local-bar");
+const workspaceFooter = document.querySelector("#workspace-footer");
+const cliManualHost = document.querySelector("#cli-manual-host");
+const deviceCount = document.querySelector("#device-count");
 const nearby = document.querySelector("#nearby");
 const localName = document.querySelector("#local-name");
 const localState = document.querySelector("#local-state");
@@ -16,14 +20,15 @@ const outgoingState = document.querySelector("#outgoing-state");
 const cancelButton = document.querySelector("#cancel-request");
 const connectError = document.querySelector("#error");
 const discoveryError = document.querySelector("#discovery-error");
-const manual = document.querySelector("#manual");
-const manualSummary = document.querySelector("#manual-summary");
 const connectButton = document.querySelector("#connect");
 const hostSettings = document.querySelector("#host-settings");
 const startButton = document.querySelector("#host-start");
 const stopButton = document.querySelector("#host-stop");
+const hostCopyQuick = document.querySelector("#host-copy-quick");
+const hostQuickFeedback = document.querySelector("#host-quick-feedback");
 const hostError = document.querySelector("#host-error");
 const hostLink = document.querySelector("#host-link");
+const hostLinkEmpty = document.querySelector("#host-link-empty");
 const hostInvite = document.querySelector("#host-invite");
 const copyButton = document.querySelector("#host-copy");
 const copyFeedback = document.querySelector("#copy-feedback");
@@ -36,12 +41,24 @@ const approvalError = document.querySelector("#approval-error");
 const windowControls = document.querySelector("#window-controls");
 const dragRegion = document.querySelector("#title-drag");
 
+const openSettingsBtn = document.querySelector("#open-settings");
+const closeSettingsBtn = document.querySelector("#close-settings");
+const settingsBackdrop = document.querySelector("#settings-backdrop");
+const quitAppBtn = document.querySelector("#app-quit");
+
+const openManualBtn = document.querySelector("#open-manual");
+const openManualEmptyBtn = document.querySelector("#open-manual-empty");
+const closeManualBtn = document.querySelector("#close-manual");
+const manualBackdrop = document.querySelector("#manual-backdrop");
+const manualContent = document.querySelector("#manual-content");
+const inviteInput = document.querySelector("#invite");
+
 const localLabels = {
-  idle: "被控已关闭",
+  idle: "被控已暂停",
   starting: "正在启动",
   waiting: "可接收连接",
   connected: "正在被控制",
-  stopping: "正在停止",
+  stopping: "正在暂停",
 };
 
 let status = { state: "starting", devices: [] };
@@ -58,11 +75,28 @@ let hostActionError = "";
 let initialized = false;
 let pageAvailable = true;
 
+function setSettingsOpen(open) {
+  if (settingsBackdrop) {
+    settingsBackdrop.hidden = !open;
+  }
+}
+
+function setManualOpen(open) {
+  if (manualBackdrop) {
+    manualBackdrop.hidden = !open;
+    if (open) {
+      inviteInput?.focus();
+    }
+  }
+}
+
 function showMessage(element, message = "") {
-  if (element.textContent !== message) {
+  if (element && element.textContent !== message) {
     element.textContent = message;
   }
-  element.hidden = !message;
+  if (element) {
+    element.hidden = !message;
+  }
 }
 
 function errorText(error, fallback) {
@@ -104,6 +138,8 @@ export function setViewerActive(active) {
   viewerActive = active;
   if (active) {
     endOutgoing();
+    setManualOpen(false);
+    setSettingsOpen(false);
   }
   updateButtons();
 }
@@ -167,7 +203,7 @@ function renderIncoming(request) {
 function render() {
   const phase = hostAction === "start" ? "starting" : hostAction === "stop" ? "stopping" : status.state;
   const accepting = phase === "waiting" || phase === "connected";
-  const name = status.name ? "本机 " + status.name : "本机";
+  const name = status.name || "本机";
   if (localName.textContent !== name) {
     localName.textContent = name;
     localName.title = name;
@@ -180,26 +216,38 @@ function render() {
   hostSettings.hidden = !status.available;
   startButton.hidden = phase !== "idle" && phase !== "starting";
   startButton.disabled = phase === "starting";
-  startButton.textContent = phase === "starting" ? "正在开启…" : "开启被控";
+  startButton.textContent = phase === "starting" ? "开启中…" : "开启被控";
   stopButton.hidden = !accepting && phase !== "stopping";
   stopButton.disabled = phase === "stopping";
-  stopButton.textContent = phase === "stopping" ? "正在停止…" : "停止被控";
+  stopButton.textContent = phase === "stopping" ? "暂停中…" : "暂停被控";
+
   const invite = accepting ? status.invite || "" : "";
   if (hostInvite.value !== invite) {
     hostInvite.value = invite;
     showMessage(copyFeedback);
+    showMessage(hostQuickFeedback);
   }
   hostLink.hidden = !invite;
+  if (hostLinkEmpty) {
+    hostLinkEmpty.hidden = Boolean(invite);
+  }
+  if (hostCopyQuick) {
+    hostCopyQuick.hidden = !invite;
+  }
   showMessage(hostError, hostActionError || status.error);
 
   updateDevices(status.devices);
   updateButtons();
+  if (deviceCount) {
+    deviceCount.textContent = String(devices.length);
+    deviceCount.hidden = devices.length === 0;
+  }
   deviceList.hidden = !devices.length;
   emptyDevices.hidden = Boolean(devices.length);
-  const title = phase === "starting" ? "正在查找附近设备…" : "没有发现附近设备";
+  const title = phase === "starting" ? "正在查找附近设备…" : "暂未发现附近设备";
   const detail = status.error || (phase === "starting" ? status.detail : "") || (phase === "idle"
-    ? "开启本机被控以查找设备，或使用手动连接。"
-    : "在同一局域网的另一台电脑打开邻桌 Linzhuo。");
+    ? "点击上方「开启被控」后可自动发现局域网设备。"
+    : "在同一局域网的另一台电脑打开邻桌 Linzhuo 即可自动发现。");
   if (emptyTitle.textContent !== title) {
     emptyTitle.textContent = title;
   }
@@ -249,7 +297,7 @@ async function refresh() {
     }
   } catch (error) {
     if (version === statusVersion) {
-      showMessage(discoveryError, errorText(error, "无法读取附近设备，请尝试手动连接。"));
+      showMessage(discoveryError, errorText(error, "无法读取附近设备，请尝试使用配对链接连接。"));
     }
   } finally {
     refreshing = false;
@@ -355,7 +403,7 @@ async function requestDevice(device, connect) {
   }
 }
 
-async function copyInvite() {
+async function copyInvite(feedbackTarget = copyFeedback) {
   const value = hostInvite.value;
   if (!value) {
     return;
@@ -374,9 +422,12 @@ async function copyInvite() {
       }
     }
   }
-  if (hostInvite.value === value) {
-    copyFeedback.dataset.error = String(!copied);
-    showMessage(copyFeedback, copied ? "配对链接已复制。" : "链接已选中，按 Ctrl+C 复制。");
+  if (hostInvite.value === value && feedbackTarget) {
+    feedbackTarget.dataset.error = String(!copied);
+    showMessage(feedbackTarget, copied ? "已复制本机链接" : "链接已选中，按 Ctrl+C 复制");
+    if (copied && feedbackTarget === hostQuickFeedback) {
+      setTimeout(() => showMessage(hostQuickFeedback), 2400);
+    }
   }
 }
 
@@ -386,13 +437,49 @@ export function initializeDesktop(connect) {
   }
   initialized = true;
   if (!desktopKey) {
-    manual.open = true;
-    manualSummary.hidden = true;
+    // CLI browser mode: place the pairing form directly inline.
+    cliManualHost.hidden = false;
+    cliManualHost.append(...manualContent.children);
     return;
   }
 
+  localBar.hidden = false;
   nearby.hidden = false;
-  initializeUpdates(desktopKey);
+  workspaceFooter.hidden = false;
+  if (openSettingsBtn) {
+    openSettingsBtn.hidden = false;
+  }
+
+  openSettingsBtn?.addEventListener("click", () => setSettingsOpen(true));
+  closeSettingsBtn?.addEventListener("click", () => setSettingsOpen(false));
+  settingsBackdrop?.addEventListener("click", (event) => {
+    if (event.target === settingsBackdrop) {
+      setSettingsOpen(false);
+    }
+  });
+
+  openManualBtn?.addEventListener("click", () => setManualOpen(true));
+  openManualEmptyBtn?.addEventListener("click", () => setManualOpen(true));
+  closeManualBtn?.addEventListener("click", () => setManualOpen(false));
+  manualBackdrop?.addEventListener("click", (event) => {
+    if (event.target === manualBackdrop) {
+      setManualOpen(false);
+    }
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      if (settingsBackdrop && !settingsBackdrop.hidden) {
+        setSettingsOpen(false);
+      }
+      if (manualBackdrop && !manualBackdrop.hidden) {
+        setManualOpen(false);
+      }
+    }
+  });
+  quitAppBtn?.addEventListener("click", () => windowAction("quit"));
+
+  initializeUpdates(desktopKey, () => setSettingsOpen(true));
   installWindowControls();
   window.addEventListener("load", installWindowControls, { once: true });
   deviceList.addEventListener("click", (event) => {
@@ -405,7 +492,8 @@ export function initializeDesktop(connect) {
   cancelButton.addEventListener("click", endOutgoing);
   startButton.addEventListener("click", () => void changeHost("start"));
   stopButton.addEventListener("click", () => void changeHost("stop"));
-  copyButton.addEventListener("click", () => void copyInvite());
+  copyButton.addEventListener("click", () => void copyInvite(copyFeedback));
+  hostCopyQuick?.addEventListener("click", () => void copyInvite(hostQuickFeedback));
   initializeWake((payload) => hostRequest("wake", payload, AbortSignal.timeout(5000)));
   allowButton.addEventListener("click", () => void approve(true));
   rejectButton.addEventListener("click", () => void approve(false));

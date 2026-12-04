@@ -37,10 +37,10 @@
         <h1 id="hero-title">同一个局域网，<br><span>电脑就在邻桌。</span></h1>
         <p class="hero-description">两台电脑打开邻桌，在「附近设备」选择对方，对方同意后就能远程操作。</p>
         <div class="hero-actions">
-          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.2.0-windows-x64-setup.exe">下载 Windows 安装包</a>
+          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.3.0-windows-x64-setup.exe">下载 Windows 安装包</a>
           <a class="button button-secondary" href="https://github.com/manibookmark/linzhuo-remote">查看源代码</a>
         </div>
-        <p class="release-meta">v0.2.0 <span aria-hidden="true">·</span> Windows x64 <span aria-hidden="true">·</span> EXE 安装包</p>
+        <p class="release-meta">v0.3.0 <span aria-hidden="true">·</span> Windows x64 <span aria-hidden="true">·</span> EXE 安装包</p>
       </div>
 
       <figure class="product-preview">
@@ -93,9 +93,9 @@
         <p>画面、键鼠和文件通过局域网传输。有线和 Wi-Fi 可混用，只要设备能互相访问。</p>
       </div>
       <dl class="feature-list">
-        <div><dt>原画与全屏</dt><dd>默认原画优先，支持最高 4K、60 帧。按 <kbd>F11</kbd> 切换全屏，Wi-Fi 波动时可选择更轻的画质档。</dd></div>
-        <div><dt>剪贴板与文件</dt><dd>两边可复制粘贴纯文本，也能互传文件。在会话中开启声音即可收听远端电脑的系统声音。</dd></div>
-        <div><dt>应用内更新</dt><dd>邻桌自动检查新版本。下载时可查看进度，校验完成后可在远控结束时重启安装。</dd></div>
+        <div><dt>原画与全屏</dt><dd>默认原画优先，支持最高 4K、60 帧。按 <kbd>F11</kbd> 切换全屏，顶部悬浮控制栏可一键收起，Wi-Fi 波动时可切换更轻的画质档。</dd></div>
+        <div><dt>剪贴板、文件与唤醒</dt><dd>两边可复制粘贴纯文本、互传文件并共享系统声音；自动记住局域网离线设备，支持免填 MAC 一键远程唤醒。</dd></div>
+        <div><dt>后台托盘与自动更新</dt><dd>关闭窗口自动最小化到系统托盘待命；启动时自动检测并后台下载校验新版安装包，点击即可静默完成升级。</dd></div>
       </dl>
     </section>
 
@@ -105,15 +105,15 @@
         <div class="questions">
           <details>
             <summary>找不到另一台电脑怎么办？</summary>
-            <p>确认两台电脑都打开了邻桌，并连接到能互访的同一局域网。访客 Wi-Fi 可能会隔离设备。Windows 提示防火墙访问时，允许可信的专用网络。你也可以用「手动连接」输入对方的配对链接。</p>
+            <p>确认两台电脑都打开了邻桌，并连接到能互访的同一局域网。访客 Wi-Fi 可能会隔离设备。Windows 提示防火墙访问时，允许可信的专用网络。你也可以点击底栏的「配对链接连接」直接输入对方的配对链接。</p>
           </details>
           <details>
             <summary>第一次打开需要联网吗？</summary>
             <p>Windows 界面需要 Microsoft Edge WebView2。如果本机没有 FFmpeg，邻桌会联网下载并校验该组件。组件就绪后，即使没有互联网也能在局域网内远控。</p>
           </details>
           <details>
-            <summary>以前下载的压缩包还能更新吗？</summary>
-            <p>可以。完整解压后，从具有写入权限的文件夹打开 <code>Linzhuo.exe</code>，即可在应用内更新。想改用安装版时，关闭便携版，再运行新版安装包。</p>
+            <summary>以前下载的旧版本如何升级？</summary>
+            <p>下载并运行新版 <code>setup.exe</code> 安装包即可直接覆盖升级。从 v0.3.0 起，应用内更新已统一采用安装包静默升级，后续有新版本时会自动下载校验，点击顶栏提示即可完成更新。</p>
           </details>
           <details>
             <summary>Mac 现在能用吗？</summary>

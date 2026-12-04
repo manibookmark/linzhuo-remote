@@ -10,9 +10,9 @@
 2. 在操作端的「附近设备」里点另一台电脑的名字，在被控电脑上点击「允许」。
 3. 点击远程画面即可操作，`F8` 释放键鼠焦点，`F11` 切换全屏。默认使用原画优先，Wi‑Fi 抖动时可选 Wi‑Fi 档重新连接。
 
-拖动窗口顶部可移动窗口，右上角可最小化、最大化或关闭。被控电脑上的应用窗口需要保持开启。首次开启时，若 Windows 防火墙询问网络访问，请允许可信的专用网络。Windows 桌面界面使用 Microsoft Edge WebView2。首次运行时，如本机尚无 FFmpeg，邻桌会联网从上游下载并校验视频组件，随后可离线远控。 [FFmpeg 下载与 Windows 构建来源](https://ffmpeg.org/download.html)
+拖动窗口顶部可移动窗口，右上角可最小化、最大化或最小化到系统托盘（右键托盘图标或在「设置与更新」中可完全退出）。首次开启时，若 Windows 防火墙询问网络访问，请允许可信的专用网络。Windows 桌面界面使用 Microsoft Edge WebView2。首次运行时，如本机尚无 FFmpeg，邻桌会联网从上游下载并校验视频组件，随后可离线远控。 [FFmpeg 下载与 Windows 构建来源](https://ffmpeg.org/download.html)
 
-官方 Windows 版打开后会自动检查更新。发现新版本时，主界面可显示已下载体积和进度。更新会核对签名和文件哈希，远控会话结束后可重启安装。早期便携版完整解压后也能更新，程序所在文件夹需要允许写入。
+官方 Windows 版打开后会自动检查更新。发现新版本时，顶栏会显示轻提示，可在「设置与更新」查看更新说明并下载。更新会核对 Ed25519 签名与 SHA-256 哈希，随后调用新版 Inno Setup 安装包静默覆盖安装并自动重启；若遇安全软件拦截，也可直接打开已下载的安装包目录手动双击升级。
 
 自动发现使用同一局域网网段的 IPv4 广播，端口为 UDP `48732`。交换机连线和 Wi‑Fi 可以混用。发现列表一直为空时，可以打开首页的手动连接区，用另一台电脑的配对链接连接。访客网络的设备隔离会阻止直连。
 
@@ -69,14 +69,15 @@ go build ./cmd/lanremote
 ```powershell
 $key = Join-Path $env:LOCALAPPDATA 'LinzhuoRelease/ed25519.pem'
 $publicKey = go run ./cmd/linzhuo-release keygen -key $key
-$version = '0.2.0'
+$version = '0.3.0'
 $manifestURL = 'https://updates.example.org/linzhuo/updates/windows-amd64.json'
-$artifactURL = "https://updates.example.org/linzhuo/downloads/Linzhuo-$version-windows-amd64.exe"
+$artifactURL = "https://updates.example.org/linzhuo/downloads/Linzhuo-$version-windows-x64-setup.exe"
 .\scripts\build-windows.ps1 -Version $version -Output dist/Linzhuo.exe -ManifestURL $manifestURL -PublicKey $publicKey
-go run ./cmd/linzhuo-release sign -key $key -version $version -artifact dist/Linzhuo.exe -url $artifactURL -out dist/windows-amd64.json
+.\scripts\build-installer.ps1 -Version $version -PackageDir dist -OutputDirectory dist
+go run ./cmd/linzhuo-release sign -key $key -version $version -artifact "dist/Linzhuo-$version-windows-x64-setup.exe" -url $artifactURL -notes "全新桌面界面、系统托盘与安装包静默更新" -out dist/windows-amd64.json
 ```
 
-发布下个版本时沿用同一密钥，用 `public-key -key $key` 取回公钥。先上传新版本程序，再发布签名清单。
+发布下个版本时沿用同一密钥，用 `public-key -key $key` 取回公钥。先上传新版安装包 `Linzhuo-$version-windows-x64-setup.exe`，再发布签名清单 `windows-amd64.json`。
 
 构建 Windows 安装包时，先生成同版本的 `Linzhuo.exe`，再用 Inno Setup 编译安装程序。 [Inno Setup 下载](https://jrsoftware.org/inno-setup/downloads)
 

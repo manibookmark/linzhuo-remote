@@ -59,6 +59,7 @@ type manifest struct {
 	URL     string `json:"url"`
 	SHA256  string `json:"sha256"`
 	Size    int64  `json:"size"`
+	Notes   string `json:"notes,omitempty"`
 }
 
 type envelope struct {
@@ -82,6 +83,7 @@ type Release struct {
 	assetURL *url.URL
 	size     int64
 	digest   [sha256.Size]byte
+	notes    string
 	envelope []byte
 }
 
@@ -122,6 +124,15 @@ func (c *Client) Version() string { return c.current.String() }
 func (r *Release) Version() string { return r.version.String() }
 
 func (r *Release) Size() int64 { return r.size }
+
+func (r *Release) Notes() string { return r.notes }
+
+func (r *Release) AssetName() string {
+	if r.assetURL == nil {
+		return ""
+	}
+	return path.Base(r.assetURL.Path)
+}
 
 // Check returns the newest verified release only when it is newer than this build.
 func (c *Client) Check(ctx context.Context) (*Release, error) {
@@ -181,7 +192,14 @@ func (c *Client) verify(data []byte) (*Release, error) {
 	if count, err := hex.Decode(digest[:], []byte(metadata.SHA256)); err != nil || count != len(digest) {
 		return nil, errors.New("invalid signed update executable SHA-256")
 	}
-	return &Release{version: next, assetURL: asset, size: metadata.Size, digest: digest, envelope: bytes.Clone(data)}, nil
+	return &Release{
+		version:  next,
+		assetURL: asset,
+		size:     metadata.Size,
+		digest:   digest,
+		notes:    strings.TrimSpace(metadata.Notes),
+		envelope: bytes.Clone(data),
+	}, nil
 }
 
 func (c *Client) download(ctx context.Context, release *Release, destination io.Writer, progress func(DownloadProgress)) error {

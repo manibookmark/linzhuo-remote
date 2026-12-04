@@ -28,13 +28,6 @@ var user32 = windows.NewLazySystemDLL("user32.dll")
 func main() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if len(os.Args) == 3 && os.Args[1] == update.ApplyArg {
-		if err := update.ApplyWindows(os.Args[2]); err != nil {
-			showError(err.Error())
-			os.Exit(1)
-		}
-		return
-	}
 	if err := run(); err != nil {
 		showError(err.Error())
 		os.Exit(1)
@@ -60,9 +53,7 @@ func run() error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if len(os.Args) == 3 && os.Args[1] == update.CleanupArg {
-		go update.CleanupWindows(ctx, os.Args[2])
-	}
+	go update.CleanupOldStages()
 	launchURL, stop, err := viewer.StartDesktop(ctx)
 	if err != nil {
 		return fmt.Errorf("无法启动本机界面：%w", err)

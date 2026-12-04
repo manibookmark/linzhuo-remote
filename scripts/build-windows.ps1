@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidatePattern('^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')]
     [string]$Version = '0.2.0',
     [string]$Output = 'dist/Linzhuo.exe',
@@ -9,6 +9,13 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 if ($ManifestURL -notmatch '^https://[^\s]+$') { throw 'ManifestURL must be an HTTPS URL without spaces.' }
+if ($PublicKey -eq '') {
+    $defaultKey = Join-Path $env:LOCALAPPDATA 'LinzhuoRelease/ed25519.pem'
+    if (Test-Path -LiteralPath $defaultKey -PathType Leaf) {
+        $PublicKey = (& go run ./cmd/linzhuo-release public-key -key $defaultKey).Trim()
+        if ($LASTEXITCODE -ne 0) { throw 'Could not read public key from local LinzhuoRelease key.' }
+    }
+}
 if ($PublicKey -ne '' -and [Convert]::FromBase64String($PublicKey).Length -ne 32) {
     throw 'PublicKey must encode a 32-byte Ed25519 key.'
 }

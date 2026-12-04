@@ -3,110 +3,98 @@ package update
 import (
 	"bytes"
 	"context"
-	"errors"
-	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 )
 
 const (
-	fixturePath   = "LINZHUO_UPDATE_FIXTURE_PATH"
-	fixtureKey    = "LINZHUO_UPDATE_FIXTURE_KEY"
-	fixtureParent = "--test-linzhuo-update-parent"
-	fixtureStage  = stagePrefix + "1"
+	fixtureMarker = "LINZHUO_INSTALLER_MARKER"
+	fixtureFlag   = "--test-linzhuo-installer-run"
 )
 
 func TestMain(m *testing.M) {
-	directory := os.Getenv(fixturePath)
-	if directory == "" || len(os.Args) < 2 {
-		os.Exit(m.Run())
+	marker := os.Getenv(fixtureMarker)
+	if marker != "" && len(os.Args) >= 2 && os.Args[1] == fixtureFlag {
+		_ = os.WriteFile(marker, []byte("launched"), 0600)
+		os.Exit(0)
 	}
-	PublicKey = os.Getenv(fixtureKey)
-	BuildVersion = "0.2.0"
-	var err error
-	switch os.Args[1] {
-	case fixtureParent:
-		BuildVersion = "0.1.0"
-		stage := &Stage{dir: filepath.Join(directory, fixtureStage), target: filepath.Join(directory, appExeName)}
-		err = stage.Start()
-	case ApplyArg:
-		err = ApplyWindows(os.Args[2])
-	case CleanupArg:
-		CleanupWindows(context.Background(), os.Args[2])
-		err = os.WriteFile(filepath.Join(directory, "restarted"), nil, 0600)
-	default:
-		os.Exit(m.Run())
-	}
-	if err != nil {
-		_ = os.WriteFile(filepath.Join(directory, "failed"), []byte(err.Error()), 0600)
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	os.Exit(0)
+	os.Exit(m.Run())
 }
 
-func TestWindowsUpdateWaitsReplacesAndRelaunches(t *testing.T) {
+func TestWindowsStageVerifiesAndLaunchesSignedInstaller(t *testing.T) {
 	if testing.Short() {
-		t.Skip("launches the packaged Windows helper in a temporary directory")
+		t.Skip("launches a signed test executable in a temporary directory")
 	}
 	root := t.TempDir()
-	// Windows can report the temporary directory using short path names.
 	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
-		t.Fatal(err)
-	}
-	directory := filepath.Join(root, fixtureStage)
-	if err := os.Mkdir(directory, 0700); err != nil {
 		t.Fatal(err)
 	}
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, err := os.ReadFile(binary)
+	installerBytes, err := os.ReadFile(binary)
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := filepath.Join(root, appExeName)
-	if err := os.WriteFile(target, old, 0700); err != nil {
-		t.Fatal(err)
-	}
-	newBytes := append(bytes.Clone(old), []byte("Linzhuo signed update test payload\n")...)
-	if err := os.WriteFile(filepath.Join(directory, updateExeName), newBytes, 0700); err != nil {
-		t.Fatal(err)
-	}
 	key, signer := keyPair(t)
-	metadata := assetManifest("https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-test.exe", newBytes)
-	if err := os.WriteFile(filepath.Join(directory, manifestName), signedEnvelope(t, metadata, signer), 0600); err != nil {
+
+	var manifestData []byte
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/linzhuo/updates/windows-amd64.json":
+			_, _ = w.Write(manifestData)
+		case "/linzhuo/downloads/Linzhuo-0.2.0-windows-x64-setup.exe":
+			_, _ = w.Write(installerBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	metadata := assetManifest(server.URL+"/linzhuo/downloads/Linzhuo-0.2.0-windows-x64-setup.exe", installerBytes)
+	metadata.Notes = "全新桌面界面与静默更新"
+	manifestData = signedEnvelope(t, metadata, signer)
+
+	client, err := newClient("0.1.0", server.URL+"/linzhuo/updates/windows-amd64.json", key, server.Client().Transport)
+	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, target, fixtureParent)
-	cmd.Dir = root
-	cmd.Env = append(os.Environ(), fixturePath+"="+root, fixtureKey+"="+key)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("launch staged helper: %v\n%s", err, output)
+	release, err := client.Check(context.Background())
+	if err != nil || release == nil {
+		t.Fatalf("unexpected release: %+v, %v", release, err)
 	}
-	for ctx.Err() == nil {
-		if message, err := os.ReadFile(filepath.Join(root, "failed")); err == nil {
-			t.Fatalf("update helper reported: %s", message)
+	if release.Notes() != "全新桌面界面与静默更新" {
+		t.Fatalf("unexpected release notes: %q", release.Notes())
+	}
+
+	stage, err := client.stageIn(context.Background(), root, release, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stage.Close()
+
+	if filepath.Base(stage.Path()) != "Linzhuo-0.2.0-windows-x64-setup.exe" {
+		t.Fatalf("unexpected staged installer name: %s", stage.Path())
+	}
+
+	marker := filepath.Join(root, "installer-ran")
+	t.Setenv(fixtureMarker, marker)
+	if err := stage.startWithArgs(fixtureFlag); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(marker); err == nil && bytes.Equal(data, []byte("launched")) {
+			return
 		}
-		if _, err := os.Stat(filepath.Join(root, "restarted")); err == nil {
-			break
-		}
-		time.Sleep(30 * time.Millisecond)
+		time.Sleep(25 * time.Millisecond)
 	}
-	if ctx.Err() != nil {
-		t.Fatal("updated process did not relaunch and clean its helper")
-	}
-	if data, err := os.ReadFile(target); err != nil || !bytes.Equal(data, newBytes) {
-		t.Fatalf("installed update bytes differ: %v", err)
-	}
-	if _, err := os.Stat(directory); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("update temporary directory was not removed: %v", err)
-	}
+	t.Fatal("staged signed installer did not launch")
 }

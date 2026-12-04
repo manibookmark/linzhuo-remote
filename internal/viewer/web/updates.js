@@ -1,11 +1,20 @@
 const panel = document.querySelector("#software-update");
 const version = document.querySelector("#software-version");
 const message = document.querySelector("#update-status");
+const notesBox = document.querySelector("#update-notes");
 const actionButton = document.querySelector("#update-action");
+const revealButton = document.querySelector("#update-reveal");
+const manualDownloadButton = document.querySelector("#update-manual-download");
 const details = document.querySelector("#update-details");
 const progress = document.querySelector("#update-progress");
 const progressLabel = document.querySelector("#update-progress-label");
 const errorText = document.querySelector("#update-error");
+
+const updatePill = document.querySelector("#update-pill");
+const updatePillText = document.querySelector("#update-pill-text");
+const sidebarVersionBtn = document.querySelector("#sidebar-version-btn");
+const sidebarVersion = document.querySelector("#sidebar-version");
+const sidebarUpdateHint = document.querySelector("#sidebar-update-hint");
 
 const downloadStates = new Set(["connecting", "downloading", "verifying"]);
 const busyStates = new Set(["checking", "installing", ...downloadStates]);
@@ -16,7 +25,7 @@ let actionError = "";
 let sessionBusy = true;
 
 function setText(element, text) {
-  if (element.textContent !== text) {
+  if (element && element.textContent !== text) {
     element.textContent = text;
   }
 }
@@ -25,31 +34,104 @@ function render() {
   if (!state) {
     return;
   }
-  panel.hidden = state.state === "unconfigured";
+  const unconfigured = state.state === "unconfigured";
   const phase = pendingAction === "check" ? "checking" : pendingAction === "install"
     ? (state.state === "ready" ? "installing" : "connecting") : state.state;
   const failure = actionError || state.message || "";
   panel.dataset.state = phase;
   panel.dataset.error = String(Boolean(failure));
-  setText(version, state.currentVersion ? "版本 " + state.currentVersion : "");
+
+  const verText = state.currentVersion ? "v" + state.currentVersion : "";
+  setText(version, verText);
+  if (sidebarVersionBtn) {
+    sidebarVersionBtn.hidden = !verText;
+    setText(sidebarVersion, verText);
+  }
 
   let label = "检查更新";
-  let statusText = "";
+  let statusText = unconfigured ? "当前为开发或未签名构建，可前往官网获取新版。" : "";
+  let pillText = "";
+  let sidebarHint = "检查更新";
+
   switch (phase) {
-    case "checking": statusText = "正在检查新版本"; label = "正在检查…"; break;
-    case "current": statusText = "已是最新版本"; break;
-    case "available": statusText = "发现新版本 " + state.version; label = failure ? "重试下载" : "下载更新"; break;
-    case "connecting": statusText = "正在连接下载服务器"; label = "正在连接…"; break;
-    case "downloading": statusText = "正在下载 " + state.version; label = "正在下载…"; break;
-    case "verifying": statusText = "正在校验更新文件"; label = "正在校验…"; break;
-    case "ready": statusText = "已下载 " + state.version; label = failure ? "重试安装" : "重启安装"; break;
-    case "installing": statusText = "正在关闭邻桌并安装新版"; label = "正在重启…"; break;
-    case "error": statusText = "检查更新失败"; label = "重新检查"; break;
+    case "checking":
+      statusText = "正在检查新版本…";
+      label = "正在检查…";
+      sidebarHint = "检查中…";
+      break;
+    case "current":
+      statusText = "当前已是最新版本。";
+      sidebarHint = "已是最新";
+      break;
+    case "available":
+      statusText = "发现新版本 v" + state.version + "，下载后将通过安装程序静默升级。";
+      label = failure ? "重试下载" : "下载更新";
+      pillText = "新版 v" + state.version;
+      sidebarHint = "有新版本";
+      break;
+    case "connecting":
+      statusText = "正在连接更新服务器…";
+      label = "正在连接…";
+      pillText = "正在下载…";
+      sidebarHint = "正在下载";
+      break;
+    case "downloading": {
+      const pct = state.totalBytes > 0 ? Math.floor(100 * state.receivedBytes / state.totalBytes) : 0;
+      statusText = "正在下载 v" + state.version + " 安装包…";
+      label = "正在下载…";
+      pillText = `下载中 ${pct}%`;
+      sidebarHint = `下载 ${pct}%`;
+      break;
+    }
+    case "verifying":
+      statusText = "正在校验安装包签名与哈希…";
+      label = "正在校验…";
+      pillText = "校验中…";
+      sidebarHint = "正在校验";
+      break;
+    case "ready":
+      statusText = "v" + state.version + " 安装包已校验完成，点击后将关闭邻桌并自动安装新版。";
+      label = failure ? "重试安装" : "立即安装更新";
+      pillText = "安装 v" + state.version;
+      sidebarHint = "可安装";
+      break;
+    case "installing":
+      statusText = "正在启动安装程序并退出邻桌…";
+      label = "正在启动…";
+      pillText = "正在安装…";
+      sidebarHint = "正在安装";
+      break;
+    case "error":
+      statusText = "检查更新失败，可重试或前往官网手动下载。";
+      label = "重新检查";
+      sidebarHint = "检查失败";
+      break;
   }
+
   const installBlocked = phase === "ready" && sessionBusy;
-  setText(message, installBlocked ? statusText + "，会话结束后可重启安装" : statusText);
+  setText(message, installBlocked ? statusText + "（请先结束当前远控会话）" : statusText);
   setText(actionButton, label);
+  actionButton.hidden = unconfigured;
   actionButton.disabled = Boolean(pendingAction) || busyStates.has(phase) || installBlocked;
+
+  if (notesBox) {
+    const notes = typeof state.notes === "string" ? state.notes.trim() : "";
+    notesBox.hidden = !notes;
+    setText(notesBox, notes);
+  }
+
+  if (revealButton) {
+    revealButton.hidden = !state.canReveal || (phase !== "ready" && phase !== "installing");
+  }
+
+  if (updatePill) {
+    updatePill.hidden = !pillText;
+    setText(updatePillText, pillText);
+  }
+  if (sidebarUpdateHint) {
+    setText(sidebarUpdateHint, sidebarHint);
+  }
+
   errorText.hidden = !failure;
   setText(errorText, failure);
 
@@ -75,7 +157,7 @@ export function setUpdateBusy(busy) {
   }
 }
 
-export function initializeUpdates(desktopKey) {
+export function initializeUpdates(desktopKey, onOpenSettings) {
   if (!desktopKey || typeof window.linzhuoUpdate !== "function") {
     return;
   }
@@ -129,6 +211,15 @@ export function initializeUpdates(desktopKey) {
       void request(install ? "install" : "check");
     }
   });
+  revealButton?.addEventListener("click", () => {
+    void request("reveal");
+  });
+  manualDownloadButton?.addEventListener("click", () => {
+    void request("open-downloads");
+  });
+  updatePill?.addEventListener("click", () => onOpenSettings?.());
+  sidebarVersionBtn?.addEventListener("click", () => onOpenSettings?.());
+
   function refresh() {
     if (!home.hidden && !document.hidden) {
       void request("status");

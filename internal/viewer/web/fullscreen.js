@@ -1,16 +1,10 @@
 const screen = document.querySelector("#screen");
-const fullscreenTools = document.querySelector("#fullscreen-tools");
+const enterButton = document.querySelector("#fullscreen");
 const exitButton = document.querySelector("#exit-fullscreen");
-const clipboardTools = document.querySelector("#clipboard-tools");
-const clipboardSlot = document.querySelector("#clipboard-slot");
-const fileSlot = document.querySelector("#file-slot");
-const audioButton = document.querySelector("#audio-toggle");
-const downloadButton = document.querySelector("#file-download");
-const targetFileSlot = document.querySelector("#target-file-slot");
+const hud = document.querySelector("#remote-hud");
+const hudCollapse = document.querySelector("#hud-collapse");
+const hudRestore = document.querySelector("#hud-restore");
 const targetFileFeedback = document.querySelector("#target-file-feedback");
-const titlebar = document.querySelector(".topbar");
-const sessionBar = document.querySelector("#session-bar");
-const footer = document.querySelector(".remote-toolbar");
 
 export function makeFullscreen({ canCapture, capture, release, onError }) {
   let requested = false;
@@ -21,19 +15,13 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
   function show(mode) {
     if (mode) {
       document.body.dataset.fullscreen = mode;
-      fullscreenTools.prepend(clipboardTools);
-      fullscreenTools.prepend(fileSlot);
-      fullscreenTools.prepend(audioButton);
-      fullscreenTools.prepend(downloadButton);
-      fullscreenTools.prepend(targetFileSlot);
+      enterButton.hidden = true;
+      exitButton.hidden = false;
       screen.append(targetFileFeedback);
     } else {
       delete document.body.dataset.fullscreen;
-      clipboardSlot.prepend(clipboardTools);
-      footer.insertBefore(fileSlot, document.querySelector("#fullscreen"));
-      footer.insertBefore(audioButton, document.querySelector("#fullscreen"));
-      footer.insertBefore(downloadButton, document.querySelector("#fullscreen"));
-      titlebar.insertBefore(targetFileSlot, sessionBar);
+      enterButton.hidden = false;
+      exitButton.hidden = true;
       document.body.append(targetFileFeedback);
     }
   }
@@ -125,6 +113,15 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
       transitioning = false;
     }
   }
+
+  hudCollapse?.addEventListener("click", () => {
+    hud.hidden = true;
+    hudRestore.hidden = false;
+  });
+  hudRestore?.addEventListener("click", () => {
+    hud.hidden = false;
+    hudRestore.hidden = true;
+  });
 
   document.addEventListener("fullscreenchange", () => {
     const fullscreen = document.fullscreenElement === screen;

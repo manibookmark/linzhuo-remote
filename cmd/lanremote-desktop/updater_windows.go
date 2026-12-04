@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -17,13 +18,17 @@ import (
 	"lanremote/internal/update"
 )
 
+const downloadPageURL = "https://lz.zj-ai.cn/"
+
 type updateStatus struct {
 	State          string `json:"state"`
 	CurrentVersion string `json:"currentVersion"`
 	Version        string `json:"version,omitempty"`
+	Notes          string `json:"notes,omitempty"`
 	Message        string `json:"message,omitempty"`
 	ReceivedBytes  int64  `json:"receivedBytes"`
 	TotalBytes     int64  `json:"totalBytes"`
+	CanReveal      bool   `json:"canReveal,omitempty"`
 }
 
 type desktopUpdater struct {
@@ -88,6 +93,17 @@ func (u *desktopUpdater) action(action, capability string) (updateStatus, error)
 			u.status.State, u.status.Message = "installing", ""
 			go u.restart()
 		}
+	case "reveal":
+		if u.stage == nil {
+			return u.status, errors.New("尚未下载安装包")
+		}
+		if err := u.stage.Reveal(); err != nil {
+			return u.status, err
+		}
+	case "open-downloads":
+		if err := exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", downloadPageURL).Start(); err != nil {
+			return u.status, fmt.Errorf("无法打开下载页面：%w", err)
+		}
 	default:
 		return updateStatus{}, errors.New("更新操作无效")
 	}
@@ -137,10 +153,16 @@ func (u *desktopUpdater) check() {
 	}
 	u.release = release
 	if release == nil {
-		u.status.State, u.status.Version = "current", ""
+		u.status.State, u.status.Version, u.status.Notes = "current", "", ""
 		return
 	}
-	u.status.State, u.status.Version = "available", release.Version()
+	u.status.Version, u.status.Notes = release.Version(), release.Notes()
+	// Automatically download and verify the signed installer in the background
+	// so it is immediately ready for one-click silent installation.
+	u.status.State, u.status.Message = "connecting", ""
+	u.status.ReceivedBytes, u.status.TotalBytes = 0, release.Size()
+	u.downloads.Add(1)
+	go u.download(release)
 }
 
 func (u *desktopUpdater) download(release *update.Release) {
@@ -171,8 +193,12 @@ func (u *desktopUpdater) download(release *update.Release) {
 		}
 		return
 	}
+	if u.stage != nil {
+		_ = u.stage.Close()
+	}
 	u.stage = stage
 	u.status.State = "ready"
+	u.status.CanReveal = true
 }
 
 func (u *desktopUpdater) restart() {
@@ -188,12 +214,13 @@ func (u *desktopUpdater) restart() {
 		err = u.stage.Start()
 	}
 	if err != nil {
-		u.status.State, u.status.Message = "ready", err.Error()
+		u.status.State, u.status.Message = "ready", err.Error()+"。你也可以打开安装包目录手动双击安装。"
+		u.status.CanReveal = true
 		return
 	}
+	// Keep the staged installer on disk until Inno Setup finishes; CleanupOldStages will remove it on next launch.
 	u.stage = nil
-	hwnd := uintptr(u.window.Window())
-	_, _, _ = postWindowMessage.Call(hwnd, wmClose, 0, 0)
+	quitApp(uintptr(u.window.Window()))
 }
 
 func (u *desktopUpdater) canRestart(ctx context.Context) error {
@@ -219,7 +246,7 @@ func (u *desktopUpdater) canRestart(ctx context.Context) error {
 		return errors.New("无法确认当前远控状态，请稍后重试")
 	}
 	if status.Request != nil || (status.State != "idle" && status.State != "waiting") {
-		return errors.New("请先结束当前远控或连接请求，再重启安装更新")
+		return errors.New("请先结束当前远控或连接请求，再安装更新")
 	}
 	return nil
 }

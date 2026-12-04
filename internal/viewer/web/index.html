@@ -13,44 +13,74 @@
 <body>
   <header class="topbar">
     <div id="title-drag" class="title-drag">
-      <h1 class="brand-lockup" aria-label="邻桌 Linzhuo">
-        <img class="brand-icon" src="/brand/linzhuo-app-icon.png" alt="" width="1254" height="1254">
-        <span class="brand-wordmark"><span class="brand-cn">邻桌</span><span class="brand-en" lang="en">Linzhuo</span></span>
-      </h1>
+      <div class="brand-lockup" aria-label="邻桌 Linzhuo">
+        <img class="brand-icon" src="/brand/linzhuo-app-icon.png" alt="" width="22" height="22">
+        <span class="brand-cn">邻桌</span>
+        <span class="brand-en" lang="en">Linzhuo</span>
+      </div>
     </div>
-    <div id="target-file-slot" class="target-file-slot" hidden>
-      <button id="target-file-send" class="subtle session-action" type="button">发送文件给主控</button>
-      <input id="target-file-input" type="file" aria-label="选择发送给主控的文件" hidden>
-    </div>
-    <div id="session-bar" class="session-bar" hidden>
-      <span id="status" role="status" class="status">未连接</span>
-      <button id="disconnect" class="subtle" type="button" hidden>断开</button>
+    <div class="topbar-actions">
+      <button id="update-pill" class="update-pill" type="button" hidden>
+        <span class="pill-dot" aria-hidden="true"></span>
+        <span id="update-pill-text">发现新版本</span>
+      </button>
+      <div id="target-file-slot" class="target-file-slot" hidden>
+        <button id="target-file-send" class="btn-ghost btn-sm" type="button">发送文件给主控</button>
+        <input id="target-file-input" type="file" aria-label="选择发送给主控的文件" hidden>
+      </div>
+      <button id="open-settings" class="icon-btn" type="button" title="设置与更新" aria-label="设置与更新" hidden>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+      </button>
     </div>
     <div id="window-controls" class="window-controls" aria-label="窗口控制" hidden>
       <button type="button" data-window-action="minimize" aria-label="最小化" title="最小化"></button>
       <button type="button" data-window-action="toggleMaximize" aria-label="最大化或还原" title="最大化或还原"></button>
-      <button type="button" data-window-action="close" aria-label="关闭" title="关闭"></button>
+      <button type="button" data-window-action="close" aria-label="最小化到托盘" title="最小化到托盘"></button>
     </div>
   </header>
-  <main>
+
+  <main class="app-main">
     <div id="workspace" class="workspace">
-      <div class="discovery-column">
-        <section id="nearby" class="nearby" aria-labelledby="nearby-title" hidden>
-          <div class="home-heading">
-            <div class="heading-copy">
-              <h2 id="nearby-title">附近设备</h2>
-              <p>选择一台电脑，由对方确认连接。</p>
-            </div>
-            <div class="local-device" aria-label="本机状态">
-              <span class="local-label" id="local-name">本机</span>
-              <span class="local-status" id="local-state" data-state="starting" role="status">
-                <span class="state-dot" aria-hidden="true"></span><span id="local-state-text">正在启动</span>
-              </span>
-            </div>
+      <!-- 顶部本机状态与画质条 -->
+      <div id="local-bar" class="local-bar" hidden>
+        <div class="local-identity">
+          <span class="local-label" id="local-name">本机</span>
+          <span class="local-status" id="local-state" data-state="starting" role="status">
+            <span class="state-dot" aria-hidden="true"></span>
+            <span id="local-state-text">正在启动</span>
+          </span>
+          <button id="host-start" class="btn-subtle btn-xs" type="button">开启被控</button>
+          <button id="host-stop" class="btn-ghost btn-xs" type="button" hidden>暂停被控</button>
+        </div>
+        <div class="quality-control">
+          <label for="preset">画质</label>
+          <select id="preset" name="preset">
+            <option value="quality" selected>原画优先 · 4K60</option>
+            <option value="wired">有线优先 · 1080p60</option>
+            <option value="balanced">均衡 · 1080p30</option>
+            <option value="wifi">Wi-Fi 优先 · 720p30</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- 主内容区：纯设备列表 -->
+      <div class="stage-body">
+        <p id="error" class="alert-banner alert-error" role="alert" hidden></p>
+        <p id="discovery-error" class="alert-banner alert-warn" role="status" hidden></p>
+
+        <!-- 在线附近设备 -->
+        <section id="nearby" class="device-section" aria-labelledby="nearby-heading" hidden>
+          <div class="section-head">
+            <h1 id="nearby-heading">附近设备</h1>
+            <span id="device-count" class="count-badge" hidden>0</span>
           </div>
-          <div id="outgoing" class="outgoing" hidden>
+          <div id="outgoing" class="outgoing-banner" hidden>
+            <span class="spinner" aria-hidden="true"></span>
             <p id="outgoing-state" role="status"></p>
-            <button id="cancel-request" class="subtle" type="button">取消</button>
+            <button id="cancel-request" class="btn-subtle btn-sm" type="button">取消</button>
           </div>
           <ul id="device-list" class="device-list" aria-label="可连接的电脑" hidden></ul>
           <div id="empty-devices" class="empty-devices" role="status">
@@ -60,94 +90,41 @@
               <span class="computer-icon"></span>
             </div>
             <p id="empty-title">正在查找附近设备…</p>
-            <p id="empty-detail" class="muted">正在连接本机的局域网。</p>
+            <p id="empty-detail" class="muted">在同一局域网的另一台电脑打开邻桌 Linzhuo 即可自动发现。</p>
+            <button id="open-manual-empty" class="link-btn" type="button">搜不到设备？用配对链接连接</button>
           </div>
         </section>
-        <p id="error" class="error" role="alert" hidden></p>
-        <p id="discovery-error" class="error" role="status" hidden></p>
+
+        <!-- 离线设备（自动记住，免填 MAC 一键唤醒） -->
+        <section id="offline-section" class="device-section" aria-labelledby="offline-heading" hidden>
+          <div class="section-head">
+            <h2 id="offline-heading">离线设备</h2>
+            <span class="section-hint">曾发现过的电脑，可一键远程开机</span>
+          </div>
+          <ul id="offline-list" class="device-list" aria-label="可唤醒的离线电脑"></ul>
+          <p id="wake-feedback" class="copy-feedback" role="status" hidden></p>
+        </section>
+
+        <!-- CLI 浏览器模式下的直接配对容器 -->
+        <div id="cli-manual-host" class="cli-manual-host" hidden></div>
       </div>
-      <div class="connection-rail">
-        <section class="connection-panel" aria-labelledby="connection-title">
-          <h2 id="connection-title">连接设置</h2>
-          <div class="quality-field">
-            <label for="preset">画质偏好</label>
-            <select id="preset" name="preset">
-              <option value="quality" selected>原画优先 · 最高 4K60</option>
-              <option value="balanced">均衡</option>
-              <option value="wired">有线优先</option>
-              <option value="wifi">Wi-Fi 优先</option>
-            </select>
-          </div>
-          <details id="manual" class="manual">
-            <summary id="manual-summary">手动连接</summary>
-            <div class="manual-body">
-              <form id="connection-form">
-                <label for="invite">对方的配对链接</label>
-                <div class="link-row">
-                  <input id="invite" name="invite" type="password" required
-                         autocomplete="off" autocapitalize="off" spellcheck="false"
-                         placeholder="lanremote://…" aria-describedby="error">
-                  <button id="connect" type="submit">连接</button>
-                </div>
-              </form>
-              <div id="host-settings" class="host-settings" hidden>
-                <div id="host-link" hidden>
-                  <label for="host-invite">本机配对链接</label>
-                  <div class="link-row">
-                    <input id="host-invite" type="text" readonly spellcheck="false"
-                           autocomplete="off" aria-describedby="copy-feedback">
-                    <button id="host-copy" class="subtle" type="button">复制链接</button>
-                  </div>
-                  <p id="copy-feedback" class="copy-feedback" role="status" hidden></p>
-                </div>
-                <div class="host-actions">
-                  <button id="host-start" class="subtle" type="button">开启被控</button>
-                  <button id="host-stop" class="subtle" type="button" hidden>停止被控</button>
-                </div>
-                <p id="host-error" class="error" role="alert" hidden></p>
-              </div>
-              <details id="wake-settings" class="wake-settings" hidden>
-                <summary>网络唤醒</summary>
-                <form id="wake-form">
-                  <p class="muted">用于支持网络唤醒且已开启此功能的电脑。</p>
-                  <div id="wake-recent" hidden>
-                    <label for="wake-device">刚才发现的离线设备</label>
-                    <select id="wake-device"></select>
-                  </div>
-                  <div class="wake-fields">
-                    <div>
-                      <label for="wake-mac">目标 MAC 地址</label>
-                      <input id="wake-mac" type="text" required maxlength="17" placeholder="00:11:22:33:44:55"
-                             autocomplete="off" autocapitalize="off" spellcheck="false">
-                    </div>
-                    <div>
-                      <label for="wake-address">IPv4（可选）</label>
-                      <input id="wake-address" type="text" maxlength="21" placeholder="192.168.1.30"
-                             autocomplete="off" autocapitalize="off" spellcheck="false">
-                    </div>
-                  </div>
-                  <button id="wake-send" type="submit">发送唤醒请求</button>
-                  <p id="wake-feedback" class="copy-feedback" role="status" hidden></p>
-                </form>
-              </details>
-            </div>
-          </details>
-        </section>
-        <section id="software-update" class="software-update" aria-labelledby="update-title" hidden>
-          <div class="update-heading">
-            <h2 id="update-title">软件更新</h2>
-            <span id="software-version"></span>
-          </div>
-          <span id="update-status" role="status"></span>
-          <div id="update-details" hidden>
-            <progress id="update-progress" max="100" aria-label="更新下载进度"></progress>
-            <span id="update-progress-label"></span>
-          </div>
-          <p id="update-error" role="alert" hidden></p>
-          <button id="update-action" class="subtle" type="button">检查更新</button>
-        </section>
-      </div>
+
+      <!-- 极简底栏：兜底入口 + 版本号 -->
+      <footer id="workspace-footer" class="workspace-footer" hidden>
+        <div class="footer-links">
+          <button id="open-manual" class="link-btn" type="button">配对链接连接</button>
+          <span class="footer-dot" aria-hidden="true">·</span>
+          <button id="host-copy-quick" class="link-btn" type="button" hidden>复制本机链接</button>
+          <span id="host-quick-feedback" class="mini-feedback" role="status" hidden></span>
+        </div>
+        <button id="sidebar-version-btn" class="version-btn" type="button" hidden>
+          <span id="sidebar-version">v0.3.0</span>
+          <span id="sidebar-update-hint" class="version-hint">检查更新</span>
+        </button>
+      </footer>
     </div>
+
+    <!-- 远控画布（沉浸式 + 统一悬浮胶囊栏） -->
     <section id="remote" class="remote" aria-label="远程桌面" hidden>
       <div id="screen" class="screen" role="region" tabindex="0"
            aria-label="远程画面" aria-describedby="input-hint">
@@ -155,51 +132,157 @@
           <video id="video" autoplay muted playsinline disablepictureinpicture></video>
         </div>
         <audio id="remote-audio" preload="none" muted></audio>
-        <div id="loading" class="loading">正在等待远程画面</div>
-        <div id="fullscreen-tools" class="fullscreen-tools" data-viewer-ui>
-          <button id="exit-fullscreen" class="subtle" type="button" aria-label="退出全屏（Esc 或 F11）">退出全屏</button>
+        <div id="loading" class="loading">正在等待远程画面…</div>
+
+        <div id="remote-hud" class="remote-hud" data-viewer-ui>
+          <div id="session-bar" class="hud-group hud-status">
+            <span id="status" role="status" class="status">未连接</span>
+            <span id="stats" class="stats" aria-label="串流统计" hidden></span>
+            <span id="input-hint" class="input-hint">点击画面操作键鼠</span>
+          </div>
+          <span class="hud-sep" aria-hidden="true"></span>
+          <div class="hud-group hud-tools">
+            <button id="audio-toggle" class="hud-btn" type="button" aria-pressed="false" hidden>开启声音</button>
+            <div id="file-slot" hidden>
+              <button id="file-send" class="hud-btn" type="button">发送文件</button>
+              <input id="file-input" type="file" aria-label="选择要发送的文件" hidden>
+            </div>
+            <button id="file-download" class="hud-btn file-download" type="button" hidden>
+              <span id="file-download-name"></span><span>下载</span>
+            </button>
+            <div id="clipboard-slot" class="clipboard-slot">
+              <button id="clipboard-menu-toggle" class="hud-btn" type="button" aria-expanded="false" hidden>剪贴板</button>
+              <div id="clipboard-popover" class="hud-popover" hidden>
+                <div id="clipboard-tools" class="clipboard-tools" role="group" aria-label="文本剪贴板" hidden>
+                  <button id="clipboard-paste" class="hud-btn" type="button" title="把本机剪贴板文本粘贴到对方电脑">粘贴到对方</button>
+                  <button id="clipboard-read" class="hud-btn" type="button" title="读取对方剪贴板并复制到本机">取回文本</button>
+                </div>
+                <span id="clipboard-notice" class="clipboard-notice" hidden>对方未启用文本剪贴板</span>
+              </div>
+            </div>
+            <button id="fullscreen" class="hud-btn" type="button" title="全屏（F11）" disabled>全屏</button>
+            <button id="exit-fullscreen" class="hud-btn" type="button" title="退出全屏（Esc 或 F11）" hidden>退出全屏</button>
+            <button id="disconnect" class="hud-btn hud-danger" type="button" hidden>断开</button>
+          </div>
+          <button id="hud-collapse" class="hud-collapse" type="button" title="收起工具栏" aria-label="收起或展开工具栏">▲</button>
         </div>
-        <div id="clipboard-feedback" class="clipboard-feedback" role="status" hidden></div>
-        <div id="audio-feedback" class="audio-feedback" role="status" hidden></div>
-        <div id="file-feedback" class="file-feedback" data-viewer-ui hidden>
+        <button id="hud-restore" class="hud-restore" type="button" data-viewer-ui hidden title="展开控制栏">控制栏 ▼</button>
+
+        <div id="clipboard-feedback" class="toast-feedback" role="status" hidden></div>
+        <div id="audio-feedback" class="toast-feedback toast-top-left" role="status" hidden></div>
+        <div id="file-feedback" class="toast-feedback toast-bottom-left" data-viewer-ui hidden>
           <span id="file-status" role="status"></span>
-          <button id="file-cancel" class="subtle" type="button" hidden>取消</button>
+          <button id="file-cancel" class="btn-subtle btn-sm" type="button" hidden>取消</button>
         </div>
       </div>
-      <footer class="remote-toolbar">
-        <p id="input-hint">点击画面后即可操作键鼠</p>
-        <p id="stats" class="stats" aria-label="串流统计" hidden></p>
-        <div id="clipboard-slot" class="clipboard-slot">
-          <div id="clipboard-tools" class="clipboard-tools" role="group" aria-label="文本剪贴板" hidden>
-            <button id="clipboard-paste" class="subtle" type="button" title="把本机剪贴板文本粘贴到对方电脑">粘贴到对方</button>
-            <button id="clipboard-read" class="subtle" type="button" title="读取对方剪贴板并复制到本机">取回文本</button>
-          </div>
-          <span id="clipboard-notice" title="对方未启用文本剪贴板，快捷键仍在远程电脑内使用" hidden>文本剪贴板不可用</span>
-        </div>
-        <div id="file-slot" hidden>
-          <button id="file-send" class="subtle session-action" type="button">发送文件</button>
-          <input id="file-input" type="file" aria-label="选择要发送的文件" hidden>
-        </div>
-        <button id="audio-toggle" class="subtle session-action" type="button" aria-pressed="false" hidden>开启声音</button>
-        <button id="file-download" class="subtle session-action file-download" type="button" hidden>
-          <span id="file-download-name"></span><span>下载</span>
-        </button>
-        <button id="fullscreen" class="subtle" type="button" title="全屏（F11）" disabled>全屏</button>
-      </footer>
     </section>
   </main>
+
+  <!-- 兜底：配对链接连接弹窗 -->
+  <div id="manual-backdrop" class="modal-backdrop" hidden>
+    <section id="manual-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="manual-title">
+      <div class="modal-header">
+        <h2 id="manual-title">配对链接连接</h2>
+        <button id="close-manual" class="icon-btn" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div id="manual-content" class="modal-body">
+        <div class="settings-block">
+          <div class="settings-block-head">
+            <h3>连接到对方电脑</h3>
+          </div>
+          <p class="section-desc">当跨网段或未搜到附近设备时，粘贴对方的配对链接即可直连。</p>
+          <form id="connection-form">
+            <label class="sr-only" for="invite">对方的配对链接</label>
+            <div class="link-row">
+              <input id="invite" name="invite" type="password" required
+                     autocomplete="off" autocapitalize="off" spellcheck="false"
+                     placeholder="粘贴 lanremote:// 配对链接…" aria-describedby="error">
+              <button id="connect" class="btn-primary" type="submit">连接</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="host-settings" class="settings-block" hidden>
+          <div class="settings-block-head">
+            <h3>本机配对链接</h3>
+          </div>
+          <p class="section-desc">发给局域网内的信任设备后，对方可直接连入本机。</p>
+          <div id="host-link" hidden>
+            <label class="sr-only" for="host-invite">本机配对链接</label>
+            <div class="link-row">
+              <input id="host-invite" type="text" readonly spellcheck="false"
+                     autocomplete="off" aria-describedby="copy-feedback">
+              <button id="host-copy" class="btn-subtle" type="button">复制</button>
+            </div>
+            <p id="copy-feedback" class="copy-feedback" role="status" hidden></p>
+          </div>
+          <p id="host-link-empty" class="muted" hidden>开启本机被控后将自动生成配对链接。</p>
+          <p id="host-error" class="alert-banner alert-error" role="alert" hidden></p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- 设置与软件更新弹窗 -->
+  <div id="settings-backdrop" class="modal-backdrop" hidden>
+    <section id="settings-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="modal-header">
+        <h2 id="settings-title">设置与更新</h2>
+        <button id="close-settings" class="icon-btn" type="button" aria-label="关闭设置">✕</button>
+      </div>
+      <div class="modal-body">
+        <section id="software-update" class="settings-block" aria-labelledby="update-title">
+          <div class="settings-block-head">
+            <h3 id="update-title">软件更新</h3>
+            <span id="software-version" class="version-tag"></span>
+          </div>
+          <p id="update-status" class="update-status" role="status">正在准备更新检查…</p>
+          <div id="update-notes" class="update-notes" hidden></div>
+          <div id="update-details" class="update-details" hidden>
+            <progress id="update-progress" max="100" aria-label="更新下载进度"></progress>
+            <span id="update-progress-label"></span>
+          </div>
+          <p id="update-error" class="alert-banner alert-error" role="alert" hidden></p>
+          <div class="update-actions">
+            <button id="update-action" class="btn-primary" type="button">检查更新</button>
+            <button id="update-reveal" class="btn-subtle" type="button" hidden>打开安装包位置</button>
+            <button id="update-manual-download" class="btn-ghost" type="button">官网手动下载</button>
+          </div>
+        </section>
+
+        <section id="tray-settings" class="settings-block" aria-labelledby="tray-title">
+          <div class="settings-block-head">
+            <h3 id="tray-title">后台运行与退出</h3>
+          </div>
+          <p class="section-desc">点击窗口右上角关闭按钮时，邻桌会最小化到系统托盘继续待命，以便随时接收局域网远控请求。</p>
+          <div class="update-actions">
+            <button id="app-quit" class="btn-danger-subtle" type="button">完全退出邻桌</button>
+          </div>
+        </section>
+      </div>
+    </section>
+  </div>
+
+  <!-- 被控端来电请求提示 -->
   <aside id="incoming" class="incoming" aria-labelledby="incoming-title" data-viewer-ui hidden>
-    <h2 id="incoming-title">远程控制请求</h2>
-    <p class="requester" role="status"><strong id="requester-name"></strong><span id="requester-address"></span></p>
-    <div class="incoming-actions">
-      <button id="reject-request" class="subtle" type="button">拒绝</button>
-      <button id="allow-request" type="button">允许控制</button>
+    <div class="incoming-head">
+      <span class="incoming-pulse" aria-hidden="true"></span>
+      <h2 id="incoming-title">收到远程控制请求</h2>
     </div>
-    <p id="approval-error" class="error" role="alert" hidden></p>
+    <p class="requester" role="status">
+      <strong id="requester-name"></strong>
+      <span id="requester-address"></span>
+    </p>
+    <div class="incoming-actions">
+      <button id="reject-request" class="btn-subtle" type="button">拒绝</button>
+      <button id="allow-request" class="btn-primary" type="button">允许控制</button>
+    </div>
+    <p id="approval-error" class="alert-banner alert-error" role="alert" hidden></p>
   </aside>
+
   <div id="target-file-feedback" class="target-file-feedback" data-viewer-ui hidden>
     <span id="target-file-status" role="status"></span>
-    <button id="target-file-cancel" class="subtle session-action" type="button" hidden>取消</button>
+    <button id="target-file-cancel" class="btn-subtle btn-sm" type="button" hidden>取消</button>
   </div>
 </body>
 </html>

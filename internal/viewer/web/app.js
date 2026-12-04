@@ -164,9 +164,8 @@ function endSession(session, message = "", focus = true) {
   showStatus("未连接");
   showError(message);
   if (focus) {
-    const next = document.querySelector(".device-card:not(:disabled)")
-      || (document.querySelector("#manual").open ? inviteField : document.querySelector("#manual-summary"));
-    next.focus();
+    const next = document.querySelector(".device-card:not(:disabled)") || inviteField;
+    next?.focus();
   }
 }
 

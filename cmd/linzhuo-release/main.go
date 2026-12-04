@@ -28,6 +28,7 @@ type manifest struct {
 	URL     string `json:"url"`
 	SHA256  string `json:"sha256"`
 	Size    int64  `json:"size"`
+	Notes   string `json:"notes,omitempty"`
 }
 
 type envelope struct {
@@ -70,8 +71,10 @@ func run(args []string) error {
 		return nil
 	case "sign":
 		version := flags.String("version", "", "release version (X.Y.Z)")
-		artifact := flags.String("artifact", "", "Windows executable to hash")
-		address := flags.String("url", "", "published HTTPS URL of the executable")
+		artifact := flags.String("artifact", "", "Windows installer or executable to hash")
+		address := flags.String("url", "", "published HTTPS URL of the installer")
+		notes := flags.String("notes", "", "optional release notes shown to users")
+		notesFile := flags.String("notes-file", "", "optional file containing release notes")
 		output := flags.String("out", "", "output manifest JSON file")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
@@ -79,7 +82,15 @@ func run(args []string) error {
 		if *keyFile == "" || *artifact == "" || *output == "" || flags.NArg() != 0 {
 			return errors.New("specify -key, -version, -artifact, -url and -out")
 		}
-		return sign(*keyFile, *version, *artifact, *address, *output)
+		noteText := *notes
+		if *notesFile != "" {
+			data, err := os.ReadFile(*notesFile)
+			if err != nil {
+				return err
+			}
+			noteText = string(data)
+		}
+		return sign(*keyFile, *version, *artifact, *address, noteText, *output)
 	default:
 		return fmt.Errorf("unknown release command %q", args[0])
 	}
@@ -129,7 +140,7 @@ func readKey(path string) (ed25519.PrivateKey, error) {
 	return key, nil
 }
 
-func sign(keyFile, version, artifact, address, output string) error {
+func sign(keyFile, version, artifact, address, notes, output string) error {
 	if !releaseVersion.MatchString(version) {
 		return errors.New("release versions must use X.Y.Z")
 	}
@@ -154,7 +165,7 @@ func sign(keyFile, version, artifact, address, output string) error {
 	if size == 0 {
 		return errors.New("refusing to sign an empty executable")
 	}
-	data, err := json.Marshal(manifest{Version: version, URL: address, SHA256: hex.EncodeToString(hash.Sum(nil)), Size: size})
+	data, err := json.Marshal(manifest{Version: version, URL: address, SHA256: hex.EncodeToString(hash.Sum(nil)), Size: size, Notes: notes})
 	if err != nil {
 		return err
 	}

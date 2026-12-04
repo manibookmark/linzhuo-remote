@@ -1,17 +1,16 @@
-const panel = document.querySelector("#wake-settings");
-const form = document.querySelector("#wake-form");
-const recent = document.querySelector("#wake-recent");
-const picker = document.querySelector("#wake-device");
-const macField = document.querySelector("#wake-mac");
-const addressField = document.querySelector("#wake-address");
-const button = document.querySelector("#wake-send");
+const STORAGE_KEY = "linzhuo.knownDevices.v1";
+const section = document.querySelector("#offline-section");
+const list = document.querySelector("#offline-list");
 const feedback = document.querySelector("#wake-feedback");
-const remembered = new Map();
 
-let choices = "";
+const remembered = new Map();
+let sendWake = null;
+let wakeEnabled = false;
+let renderedKey = "";
+let feedbackTimer = 0;
 
 function macAddress(value) {
-  const address = value.trim().toLowerCase().replaceAll("-", ":");
+  const address = String(value || "").trim().toLowerCase().replaceAll("-", ":");
   const hex = address.replaceAll(":", "");
   if (!/^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$|^[0-9a-f]{12}$/.test(address)
       || hex === "000000000000" || (Number.parseInt(hex.slice(0, 2), 16) & 1)) {
@@ -20,90 +19,174 @@ function macAddress(value) {
   return hex.match(/.{2}/g).join(":");
 }
 
-function validIPv4(value) {
-  const [address, port, extra] = value.split(":");
-  const octets = address.split(".");
-  return extra === undefined && (port === undefined || (/^[0-9]{1,5}$/.test(port) && +port > 0 && +port <= 65535))
-    && octets.length === 4 && octets.every((octet) => /^[0-9]{1,3}$/.test(octet) && +octet <= 255);
+function loadRemembered() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      return;
+    }
+    const items = JSON.parse(raw);
+    if (!Array.isArray(items)) {
+      return;
+    }
+    for (const item of items) {
+      const mac = macAddress(item?.mac);
+      if (mac && typeof item?.name === "string" && item.name) {
+        remembered.set(mac, {
+          name: item.name,
+          address: typeof item.address === "string" ? item.address : "",
+        });
+      }
+    }
+  } catch {
+    // Ignore storage read errors in restricted environments.
+  }
 }
 
-function show(message, failed = false) {
+function saveRemembered() {
+  try {
+    const items = [...remembered].map(([mac, info]) => ({
+      mac,
+      name: info.name,
+      address: info.address,
+    }));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+  } catch {
+    // Ignore storage write errors.
+  }
+}
+
+function showFeedback(message = "", failed = false) {
+  clearTimeout(feedbackTimer);
   feedback.textContent = message;
   feedback.dataset.error = String(failed);
   feedback.hidden = !message;
+  if (message) {
+    feedbackTimer = setTimeout(() => showFeedback(), failed ? 6000 : 4000);
+  }
 }
 
-export function updateWake(status) {
-  panel.hidden = status.wake !== true;
-  if (panel.hidden) {
+function renderOffline(offline) {
+  const nextKey = JSON.stringify(offline);
+  section.hidden = !wakeEnabled || offline.length === 0;
+  if (nextKey === renderedKey) {
     return;
   }
+  renderedKey = nextKey;
+  const fragment = new DocumentFragment();
+  for (const [mac, device] of offline) {
+    const item = document.createElement("li");
+    item.className = "offline-card";
+    item.dataset.mac = mac;
+
+    const icon = document.createElement("span");
+    icon.className = "computer-icon";
+    icon.setAttribute("aria-hidden", "true");
+
+    const info = document.createElement("div");
+    info.className = "offline-info";
+    const name = document.createElement("span");
+    name.className = "device-name";
+    name.textContent = device.name;
+    const address = document.createElement("span");
+    address.className = "device-address";
+    address.textContent = device.address ? `${device.address} · 离线` : "离线";
+    info.append(name, address);
+
+    const actions = document.createElement("div");
+    actions.className = "offline-actions";
+
+    const wakeBtn = document.createElement("button");
+    wakeBtn.type = "button";
+    wakeBtn.className = "btn-subtle btn-sm";
+    wakeBtn.dataset.wakeAction = "wake";
+    wakeBtn.textContent = "唤醒";
+
+    const forgetBtn = document.createElement("button");
+    forgetBtn.type = "button";
+    forgetBtn.className = "offline-forget";
+    forgetBtn.dataset.wakeAction = "forget";
+    forgetBtn.title = "移除此记录";
+    forgetBtn.setAttribute("aria-label", `移除离线设备 ${device.name}`);
+    forgetBtn.textContent = "✕";
+
+    actions.append(wakeBtn, forgetBtn);
+    item.append(icon, info, actions);
+    fragment.append(item);
+  }
+  list.replaceChildren(fragment);
+}
+
+let lastOnline = new Set();
+
+export function updateWake(status) {
+  wakeEnabled = status.wake === true;
   const online = new Set();
+  let changed = false;
   for (const device of status.devices) {
     const mac = macAddress(typeof device.mac === "string" ? device.mac : "");
     if (mac) {
       online.add(mac);
+      const prev = remembered.get(mac);
+      const nextAddress = device.address || "";
+      if (!prev || prev.name !== device.name || prev.address !== nextAddress) {
+        changed = true;
+      }
       remembered.delete(mac);
-      remembered.set(mac, { name: device.name, address: device.address || "" });
+      remembered.set(mac, { name: device.name, address: nextAddress });
     }
   }
-  while (remembered.size > 32) {
+  while (remembered.size > 24) {
     remembered.delete(remembered.keys().next().value);
+    changed = true;
   }
-  const offline = [...remembered].filter(([mac]) => !online.has(mac));
-  const next = JSON.stringify(offline);
-  if (next !== choices) {
-    choices = next;
-    const current = picker.value;
-    picker.replaceChildren(new Option("选择设备", ""));
-    for (const [mac, device] of offline) {
-      picker.add(new Option(device.name, mac));
-    }
-    if (offline.some(([mac]) => mac === current)) {
-      picker.value = current;
-    }
-    recent.hidden = !offline.length;
+  if (changed) {
+    saveRemembered();
   }
+  lastOnline = online;
+  const offline = [...remembered].filter(([mac]) => !online.has(mac)).reverse();
+  renderOffline(offline);
 }
 
 export function initializeWake(send) {
-  picker.addEventListener("change", () => {
-    const device = remembered.get(picker.value);
-    if (device) {
-      macField.value = picker.value;
-      addressField.value = device.address;
-      show("");
-    }
-  });
+  sendWake = send;
+  loadRemembered();
 
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (button.disabled || panel.hidden) {
+  list.addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-wake-action]");
+    const card = button?.closest(".offline-card");
+    const mac = card?.dataset.mac;
+    if (!button || !mac) {
       return;
     }
-    const mac = macAddress(macField.value);
-    const address = addressField.value.trim();
-    if (!mac) {
-      show("请输入目标电脑的有线网卡 MAC 地址。", true);
-      macField.focus();
+    const device = remembered.get(mac);
+    if (!device) {
       return;
     }
-    if (address && !validIPv4(address)) {
-      show("请输入有效的 IPv4 地址，或留空。", true);
-      addressField.focus();
+    if (button.dataset.wakeAction === "forget") {
+      remembered.delete(mac);
+      saveRemembered();
+      const offline = [...remembered].filter(([key]) => !lastOnline.has(key)).reverse();
+      renderOffline(offline);
+      return;
+    }
+    if (button.disabled || !sendWake) {
       return;
     }
     button.disabled = true;
+    button.textContent = "唤醒中…";
     try {
-      const result = await send(address ? { mac, address } : { mac });
+      const payload = device.address ? { mac, address: device.address } : { mac };
+      const result = await sendWake(payload);
       if (result?.sent !== true) {
         throw new Error("未能发送唤醒请求。");
       }
-      show("已发送唤醒请求。电脑上线后会出现在附近设备中。");
+      showFeedback(`已向「${device.name}」发送开机指令，上线后会自动出现在上方。`);
     } catch (error) {
-      show(error instanceof Error && error.name === "Error" ? error.message : "未能发送唤醒请求，请重试。", true);
+      showFeedback(error instanceof Error && error.name === "Error" ? error.message : "未能发送唤醒请求，请重试。", true);
     } finally {
       button.disabled = false;
+      button.textContent = "唤醒";
     }
   });
 }

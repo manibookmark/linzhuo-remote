@@ -79,14 +79,14 @@ func windowSizes() (width, height uint, minWidth, minHeight int) {
 			dpi = value
 		}
 	}
-	width, height = uint(880*dpi/96), uint(620*dpi/96)
+	width, height = uint(780*dpi/96), uint(560*dpi/96)
 	var work windowRect
 	const getWorkArea = 0x0030
 	if ok, _, _ := user32.NewProc("SystemParametersInfoW").Call(getWorkArea, 0, uintptr(unsafe.Pointer(&work)), 0); ok != 0 {
 		width = min(width, uint(max(1, work.right-work.left-32)))
 		height = min(height, uint(max(1, work.bottom-work.top-32)))
 	}
-	return width, height, int(min(width, uint(520*dpi/96))), int(min(height, uint(440*dpi/96)))
+	return width, height, int(min(width, uint(540*dpi/96))), int(min(height, uint(420*dpi/96)))
 }
 
 func installWindowFrame(window webview.WebView) error {
@@ -105,6 +105,7 @@ func installWindowFrame(window webview.WebView) error {
 		colorNone := uint32(0xfffffffe)
 		_, _, _ = setBorderColor.Call(hwnd, borderColor, uintptr(unsafe.Pointer(&colorNone)), unsafe.Sizeof(colorNone))
 	}
+	installTrayIcon(hwnd)
 	return window.Bind("lanremoteWindow", func(action string) bool {
 		switch action {
 		case "minimize":
@@ -118,7 +119,9 @@ func installWindowFrame(window webview.WebView) error {
 				_, _, _ = showNativeWindow.Call(hwnd, maximize)
 			}
 		case "close":
-			_, _, _ = postWindowMessage.Call(hwnd, wmClose, 0, 0)
+			hideToTray(hwnd)
+		case "quit":
+			quitApp(hwnd)
 		case "drag":
 			var point struct{ x, y int32 }
 			if success, _, _ := getCursorPos.Call(uintptr(unsafe.Pointer(&point))); success != 0 {
@@ -127,6 +130,7 @@ func installWindowFrame(window webview.WebView) error {
 				_, _, _ = postWindowMessage.Call(hwnd, wmNCLButtonDown, htCaption, position)
 			}
 		case "attention":
+			restoreFromTray(hwnd)
 			const flashTaskbar = 2
 			info := flashInfo{window: hwnd, flags: flashTaskbar, count: 3}
 			info.size = uint32(unsafe.Sizeof(info))
@@ -162,7 +166,13 @@ func frameProc(hwnd, message, wParam, lParam, _, _ uintptr) uintptr {
 				return hit
 			}
 		}
+	case wmTrayIcon:
+		handleTrayMessage(hwnd, lParam)
+		return 0
+	case wmDestroy:
+		removeTrayIcon(hwnd)
 	case wmNCDestroy:
+		removeTrayIcon(hwnd)
 		_, _, _ = removeWindowSubclass.Call(hwnd, frameCallback, frameSubclass)
 	}
 	result, _, _ := defSubclassProc.Call(hwnd, message, wParam, lParam)
