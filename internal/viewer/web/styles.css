@@ -884,6 +884,29 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
 #update-progress-label { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .update-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  cursor: pointer;
+}
+.toggle-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.toggle-copy strong { font-size: 13px; font-weight: 600; color: var(--ink); }
+.toggle-copy span { font-size: 12px; color: var(--muted); }
+.toggle-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 /* ===== Incoming Request Card ===== */
 .incoming {
   position: fixed;

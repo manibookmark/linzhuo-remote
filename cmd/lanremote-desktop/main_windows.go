@@ -88,11 +88,17 @@ func run() error {
 	if err := bindClipboard(window, launchURL); err != nil {
 		return err
 	}
+	if err := bindAutoStart(window, launchURL); err != nil {
+		return err
+	}
 	stopUpdate, err := bindUpdate(ctx, window, launchURL)
 	if err != nil {
 		return err
 	}
 	defer stopUpdate()
+	if hasMinimizedArg(os.Args[1:]) {
+		hideToTray(uintptr(window.Window()))
+	}
 	window.Navigate(launchURL)
 	window.Run()
 	return nil

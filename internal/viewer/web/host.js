@@ -49,6 +49,9 @@ const openSettingsBtn = document.querySelector("#open-settings");
 const closeSettingsBtn = document.querySelector("#close-settings");
 const settingsBackdrop = document.querySelector("#settings-backdrop");
 const quitAppBtn = document.querySelector("#app-quit");
+const autoStartRow = document.querySelector("#autostart-row");
+const autoStartToggle = document.querySelector("#autostart-toggle");
+const autoStartError = document.querySelector("#autostart-error");
 
 const openManualBtn = document.querySelector("#open-manual");
 const openManualEmptyBtn = document.querySelector("#open-manual-empty");
@@ -82,6 +85,22 @@ let pageAvailable = true;
 function setSettingsOpen(open) {
   if (settingsBackdrop) {
     settingsBackdrop.hidden = !open;
+    if (open) {
+      void syncAutoStart();
+    }
+  }
+}
+
+async function syncAutoStart() {
+  if (!desktopKey || typeof window.linzhuoAutoStart !== "function" || !autoStartRow || !autoStartToggle) {
+    return;
+  }
+  autoStartRow.hidden = false;
+  showMessage(autoStartError);
+  try {
+    autoStartToggle.checked = Boolean(await window.linzhuoAutoStart("status", desktopKey));
+  } catch (error) {
+    showMessage(autoStartError, errorText(error, "无法读取开机自启状态"));
   }
 }
 
@@ -503,6 +522,22 @@ export function initializeDesktop(connect) {
     }
   });
   quitAppBtn?.addEventListener("click", () => windowAction("quit"));
+  autoStartToggle?.addEventListener("change", async () => {
+    if (!desktopKey || typeof window.linzhuoAutoStart !== "function") {
+      return;
+    }
+    const want = autoStartToggle.checked;
+    autoStartToggle.disabled = true;
+    showMessage(autoStartError);
+    try {
+      autoStartToggle.checked = Boolean(await window.linzhuoAutoStart(want ? "enable" : "disable", desktopKey));
+    } catch (error) {
+      autoStartToggle.checked = !want;
+      showMessage(autoStartError, errorText(error, "无法修改开机自启设置"));
+    } finally {
+      autoStartToggle.disabled = false;
+    }
+  });
 
   initializeUpdates(desktopKey, () => setSettingsOpen(true));
   installWindowControls();
