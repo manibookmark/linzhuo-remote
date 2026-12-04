@@ -284,7 +284,20 @@ func (s *session) run(config capture.Config) {
 		s.host.options.onSession(true, "")
 	}
 	s.host.logger.Printf("远控已连接，画质上限 %d×%d %d fps，码率 %d kbps", config.Width, config.Height, config.FPS, config.BitrateKbps)
+	lastLog := time.Now()
+	var winPkts, winBytes, winFrames uint64
 	err := s.host.capture(s.ctx, config, func(packet []byte) error {
+		winPkts++
+		winBytes += uint64(len(packet))
+		if len(packet) >= 2 && packet[1]&0x80 != 0 {
+			winFrames++
+		}
+		if now := time.Now(); now.Sub(lastLog) >= 3*time.Second {
+			dt := now.Sub(lastLog).Seconds()
+			s.host.logger.Printf("[video-tx] fps=%.1f pkts/s=%.0f kbps=%.0f", float64(winFrames)/dt, float64(winPkts)/dt, float64(winBytes*8)/dt/1000)
+			lastLog = now
+			winPkts, winBytes, winFrames = 0, 0, 0
+		}
 		_, err := s.track.Write(packet)
 		return err
 	})

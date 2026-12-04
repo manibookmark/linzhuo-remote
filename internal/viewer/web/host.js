@@ -49,6 +49,7 @@ const openSettingsBtn = document.querySelector("#open-settings");
 const closeSettingsBtn = document.querySelector("#close-settings");
 const settingsBackdrop = document.querySelector("#settings-backdrop");
 const quitAppBtn = document.querySelector("#app-quit");
+const openLogsBtn = document.querySelector("#open-logs");
 const autoStartRow = document.querySelector("#autostart-row");
 const autoStartToggle = document.querySelector("#autostart-toggle");
 const autoStartError = document.querySelector("#autostart-error");
@@ -535,6 +536,7 @@ export function initializeDesktop(connect, selectConnected = null) {
     }
   });
   quitAppBtn?.addEventListener("click", () => windowAction("quit"));
+  openLogsBtn?.addEventListener("click", () => windowAction("open-logs"));
   autoStartToggle?.addEventListener("change", async () => {
     if (!desktopKey || typeof window.linzhuoAutoStart !== "function") {
       return;

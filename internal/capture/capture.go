@@ -189,7 +189,9 @@ func stream(ctx context.Context, config Config, encoder encoderSettings, write f
 	processCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var stderr diagnosticTail
-	cmd := ffmpegCommand(processCtx, config.FFmpeg, ffmpegArgs(runtime.GOOS, config, encoder, conn.LocalAddr().String())...)
+	args := ffmpegArgs(runtime.GOOS, config, encoder, conn.LocalAddr().String())
+	slog.Info("starting FFmpeg capture", "bin", config.FFmpeg, "encoder", encoder.name, "gdi", encoder.useGDI, "native", config.nativeSize, "args", strings.Join(args, " "))
+	cmd := ffmpegCommand(processCtx, config.FFmpeg, args...)
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		return false, fmt.Errorf("start FFmpeg (%s): %w", encoder.name, err)

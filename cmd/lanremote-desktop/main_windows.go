@@ -5,6 +5,8 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -44,6 +46,8 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("无法打开本机应用目录：%w", err)
 	}
+	closeLog := initDesktopLog(cache)
+	defer closeLog()
 	profile := filepath.Join(cache, "Linzhuo", "WebView2")
 	if err := os.MkdirAll(profile, 0700); err != nil {
 		return fmt.Errorf("无法准备本机应用目录：%w", err)
@@ -140,4 +144,31 @@ func showError(message string) {
 	title, _ := windows.UTF16PtrFromString(appTitle)
 	text, _ := windows.UTF16PtrFromString(message)
 	_, _, _ = user32.NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), errorIcon)
+}
+
+func desktopLogPath(cache string) string {
+	return filepath.Join(cache, "Linzhuo", "logs", "linzhuo.log")
+}
+
+func initDesktopLog(cache string) func() {
+	logPath := desktopLogPath(cache)
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+		return func() {}
+	}
+	if info, err := os.Stat(logPath); err == nil && info.Size() > 2<<20 {
+		_ = os.Remove(logPath + ".old")
+		_ = os.Rename(logPath, logPath+".old")
+	}
+	file, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	log.SetOutput(file)
+	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+	slog.SetDefault(slog.New(slog.NewTextHandler(file, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	log.Printf("=== Linzhuo %s 启动 (pid=%d) ===", update.BuildVersion, os.Getpid())
+	return func() {
+		log.Printf("=== Linzhuo 退出 (pid=%d) ===", os.Getpid())
+		_ = file.Close()
+	}
 }

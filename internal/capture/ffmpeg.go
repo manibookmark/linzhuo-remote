@@ -19,7 +19,7 @@ func encoderCandidates(platform string) map[string][]encoderSettings {
 	switch platform {
 	case "windows":
 		nvenc := encoderSettings{name: "h264_nvenc", options: []string{
-			"-preset", "p3", "-tune", "ull", "-zerolatency", "1", "-delay", "0", "-rc-lookahead", "0",
+			"-preset", "p3", "-tune", "ull", "-zerolatency", "1", "-delay", "0", "-rc-lookahead", "0", "-forced-idr", "1",
 		}}
 		qsv := encoderSettings{name: "h264_qsv", options: []string{
 			"-preset", "veryfast", "-async_depth", "1", "-look_ahead", "0",
@@ -27,14 +27,15 @@ func encoderCandidates(platform string) map[string][]encoderSettings {
 		amf := encoderSettings{name: "h264_amf", options: []string{
 			"-usage", "ultralowlatency", "-quality", "speed", "-async_depth", "1",
 		}}
-		nvencGPU, amfGPU := nvenc, amf
-		nvencGPU.gpuFrames, amfGPU.gpuFrames = true, true
 		nvencGDI, qsvGDI, amfGDI, softwareGDI := nvenc, qsv, amf, software
 		nvencGDI.useGDI, qsvGDI.useGDI, amfGDI.useGDI, softwareGDI.useGDI = true, true, true, true
+		// Always normalize BGRA desktop frames to standard nv12/yuv420p (tv range)
+		// instead of passing raw d3d11(pc, gbr) directly into NVENC/AMF, which can
+		// stall Chromium/WebView2 hardware H.264 decoders.
 		return map[string][]encoderSettings{
-			nvenc.name:    {nvencGPU, nvenc, nvencGDI},
+			nvenc.name:    {nvenc, nvencGDI},
 			qsv.name:      {qsv, qsvGDI},
-			amf.name:      {amfGPU, amf, amfGDI},
+			amf.name:      {amf, amfGDI},
 			software.name: {software, softwareGDI},
 		}
 	case "darwin":
@@ -58,12 +59,16 @@ func encoderOrder(platform, requested string) []string {
 func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr string) []string {
 	fps := strconv.Itoa(config.FPS)
 	bitrate := strconv.Itoa(config.BitrateKbps) + "k"
+	bufsize := strconv.Itoa(max(config.BitrateKbps/2, 500)) + "k"
 	width, height := scaleDimensions(config.Width, config.Height)
 	format := "nv12"
 	if encoder.name == "libx264" {
 		format = "yuv420p"
 	}
 	scale := fmt.Sprintf("scale=w='%s':h='%s':flags=fast_bilinear,format=%s,setsar=1", width, height, format)
+	if config.nativeSize {
+		scale = fmt.Sprintf("format=%s,setsar=1", format)
+	}
 
 	args := []string{"-hide_banner", "-loglevel", "warning", "-nostdin"}
 	if platform == "windows" {
@@ -91,7 +96,7 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 	}
 	args = append(args,
 		"-an", "-c:v", encoder.name, "-profile:v", profile,
-		"-bf", "0", "-g", fps, "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate,
+		"-bf", "0", "-g", fps, "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bufsize,
 		"-fps_mode", "passthrough",
 	)
 	if config.H264Level != 0 {

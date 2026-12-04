@@ -27,6 +27,7 @@ const loading = document.querySelector("#loading");
 const fullscreenButton = document.querySelector("#fullscreen");
 const inputHint = document.querySelector("#input-hint");
 const stats = document.querySelector("#stats");
+const streamTelemetry = document.querySelector("#stream-telemetry");
 
 const sessions = new Map(); // key -> session
 let active = null; // currently visible remote session (null = home device list)
@@ -223,6 +224,11 @@ function activateSession(session) {
   showStatus(session.statusLabel, session.statusLive);
   stats.textContent = session.statsText;
   stats.hidden = !session.statsText;
+  if (streamTelemetry) {
+    streamTelemetry.textContent = session.telemetryText || "";
+    streamTelemetry.dataset.warn = String(Boolean(session.telemetryWarn));
+    streamTelemetry.hidden = !session.telemetryText;
+  }
 
   attachClipboard(session.control, session);
   attachFiles(session);
@@ -363,7 +369,7 @@ async function updateStats(session) {
   } catch {
     return;
   }
-  if (!sessions.has(session.key) || !session.hasFrame) {
+  if (!sessions.has(session.key)) {
     return;
   }
 
@@ -374,17 +380,73 @@ async function updateStats(session) {
     entry.type === "transport" && entry.selectedCandidatePairId
   );
   const pair = transport ? report.get(transport.selectedCandidatePairId) : undefined;
-  const values = [session.video.videoWidth + " × " + session.video.videoHeight];
-  if (Number.isFinite(inbound?.framesPerSecond)) {
-    values.push(Math.round(inbound.framesPerSecond) + " fps");
+  const localCand = pair?.localCandidateId ? report.get(pair.localCandidateId) : undefined;
+
+  const now = performance.now();
+  const prev = session.prevStats;
+  const dt = prev ? Math.max(0.2, (now - prev.time) / 1000) : 0;
+  const bytesRx = inbound?.bytesReceived ?? 0;
+  const pktsRx = inbound?.packetsReceived ?? 0;
+  const pktsLost = inbound?.packetsLost ?? 0;
+  const decoded = inbound?.framesDecoded ?? 0;
+  const keyframes = inbound?.keyFramesDecoded ?? 0;
+
+  let fps = Number.isFinite(inbound?.framesPerSecond) ? Math.round(inbound.framesPerSecond) : null;
+  let mbps = null;
+  let dDecoded = 0;
+  let dPkts = 0;
+  if (prev && dt > 0) {
+    dDecoded = Math.max(0, decoded - prev.decoded);
+    dPkts = Math.max(0, pktsRx - prev.pktsRx);
+    if (fps === null || (dDecoded === 0 && fps > 0)) {
+      fps = Math.round(dDecoded / dt);
+    }
+    mbps = ((Math.max(0, bytesRx - prev.bytesRx) * 8) / dt / 1_000_000);
+  }
+  session.prevStats = { time: now, bytesRx, pktsRx, decoded };
+
+  const proto = (localCand?.protocol || "udp").toUpperCase();
+  const res = session.video.videoWidth && session.video.videoHeight
+    ? `${session.video.videoWidth}×${session.video.videoHeight}`
+    : "等待画面";
+  const parts = [`${proto} LAN`, res];
+  if (fps !== null) {
+    parts.push(`${fps} FPS`);
   }
   if (Number.isFinite(pair?.currentRoundTripTime)) {
-    values.push(Math.round(pair.currentRoundTripTime * 1000) + " ms");
+    parts.push(`${Math.round(pair.currentRoundTripTime * 1000)} ms`);
   }
-  session.statsText = values.join(" · ");
+  if (mbps !== null) {
+    parts.push(`${mbps.toFixed(1)} Mbps`);
+  }
+  parts.push(`丢包 ${pktsLost}`);
+  const stalled = prev && ((dPkts > 20 && dDecoded === 0) || (decoded === 0 && pktsRx > 0));
+  if (stalled) {
+    parts.push(`解码卡住(收包${pktsRx}/解${decoded}/关键帧${keyframes})`);
+  }
+
+  const shortValues = [];
+  if (session.video.videoWidth && session.video.videoHeight) {
+    shortValues.push(`${session.video.videoWidth}×${session.video.videoHeight}`);
+  }
+  if (fps !== null) {
+    shortValues.push(`${fps} FPS`);
+  }
+  if (Number.isFinite(pair?.currentRoundTripTime)) {
+    shortValues.push(`${Math.round(pair.currentRoundTripTime * 1000)} ms`);
+  }
+  session.statsText = shortValues.join(" · ");
+  session.telemetryText = parts.join(" · ");
+  session.telemetryWarn = Boolean(stalled);
+
   if (active === session) {
     stats.textContent = session.statsText;
-    stats.hidden = false;
+    stats.hidden = !session.statsText;
+    if (streamTelemetry) {
+      streamTelemetry.textContent = session.telemetryText;
+      streamTelemetry.dataset.warn = String(session.telemetryWarn);
+      streamTelemetry.hidden = false;
+    }
   }
 }
 
@@ -398,6 +460,9 @@ function monitorSession(session) {
       case "connected":
         session.statusLabel = session.hasFrame ? "已连接" : "等待画面";
         session.statusLive = session.hasFrame;
+        if (!session.statsTimer) {
+          session.statsTimer = setInterval(() => void updateStats(session), 1200);
+        }
         if (active === session) {
           showStatus(session.statusLabel, session.statusLive);
         }

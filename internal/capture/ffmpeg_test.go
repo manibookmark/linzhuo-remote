@@ -9,7 +9,7 @@ func TestNativeHardwareCaptureKeepsFullDisplay(t *testing.T) {
 	config := Config{Display: "0", Width: 3840, Height: 2160, FPS: 60, BitrateKbps: 32000, H264Level: 52, nativeSize: true}
 	nvenc := encoderSettings{name: "h264_nvenc", gpuFrames: true}
 	native := strings.Join(ffmpegArgs("windows", config, nvenc, "127.0.0.1:50000"), " ")
-	for _, option := range []string{"ddagrab=output_idx=0:framerate=60:draw_mouse=1,setsar=1", "-profile:v baseline", "-bf 0", "-b:v 32000k", "-level:v 52"} {
+	for _, option := range []string{"ddagrab=output_idx=0:framerate=60:draw_mouse=1,setsar=1", "-profile:v baseline", "-bf 0", "-b:v 32000k", "-bufsize 16000k", "-level:v 52"} {
 		if !strings.Contains(native, option) {
 			t.Errorf("native 4K capture is missing %q", option)
 		}

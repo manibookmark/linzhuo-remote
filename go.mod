@@ -7,6 +7,7 @@ require (
 	github.com/go-ole/go-ole v1.2.6
 	github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808
 	github.com/moutend/go-wca v0.3.0
+	github.com/pion/interceptor v0.1.51
 	github.com/pion/rtp v1.10.6
 	github.com/pion/webrtc/v4 v4.2.29
 	golang.org/x/sys v0.41.0
@@ -18,7 +19,6 @@ require (
 	github.com/pion/datachannel v1.6.4 // indirect
 	github.com/pion/dtls/v3 v3.1.16 // indirect
 	github.com/pion/ice/v4 v4.4.9 // indirect
-	github.com/pion/interceptor v0.1.51 // indirect
 	github.com/pion/logging v0.2.4 // indirect
 	github.com/pion/mdns/v2 v2.2.2 // indirect
 	github.com/pion/randutil v0.1.0 // indirect

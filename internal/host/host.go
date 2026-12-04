@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pion/interceptor"
 	"github.com/pion/webrtc/v4"
 
 	"lanremote/internal/capture"
@@ -103,10 +104,25 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 	})
 	settings.SetICETimeouts(8*time.Second, 8*time.Second, 2*time.Second)
 	settings.SetSCTPMaxMessageSize(64 << 10)
+	mediaEngine := &webrtc.MediaEngine{}
+	if err := mediaEngine.RegisterDefaultCodecs(); err != nil {
+		return err
+	}
+	interceptorRegistry := &interceptor.Registry{}
+	if err := webrtc.RegisterDefaultInterceptors(mediaEngine, interceptorRegistry); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	h := &host{ctx: ctx, api: webrtc.NewAPI(webrtc.WithSettingEngine(settings)), invite: invite,
-		options: options, input: device, capture: runCapture, logger: logger}
+	h := &host{
+		ctx: ctx,
+		api: webrtc.NewAPI(
+			webrtc.WithMediaEngine(mediaEngine),
+			webrtc.WithInterceptorRegistry(interceptorRegistry),
+			webrtc.WithSettingEngine(settings),
+		),
+		invite: invite, options: options, input: device, capture: runCapture, logger: logger,
+	}
 	h.audio = options.audio
 	if h.audio == nil && capture.AudioAvailable() {
 		h.audio = capture.StreamAudio
@@ -299,7 +315,7 @@ func (h *host) profile(preset string) (capture.Config, error) {
 	config := capture.Config{FFmpeg: h.options.FFmpeg, Encoder: h.options.Encoder}
 	switch preset {
 	case "quality":
-		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 3840, 2160, 60, 32000, 52
+		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 3840, 2160, 60, 16000, 52
 	case "balanced":
 		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 1920, 1080, 30, 6000, 40
 	case "wired":

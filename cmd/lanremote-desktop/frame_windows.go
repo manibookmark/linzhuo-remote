@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
 	"unsafe"
 
 	webview "github.com/jchv/go-webview2"
@@ -122,6 +124,11 @@ func installWindowFrame(window webview.WebView) error {
 			hideToTray(hwnd)
 		case "quit":
 			quitApp(hwnd)
+		case "open-logs":
+			if cache, err := os.UserCacheDir(); err == nil {
+				logPath := desktopLogPath(cache)
+				_ = exec.Command("explorer.exe", "/select,"+logPath).Start()
+			}
 		case "drag":
 			var point struct{ x, y int32 }
 			if success, _, _ := getCursorPos.Call(uintptr(unsafe.Pointer(&point))); success != 0 {
