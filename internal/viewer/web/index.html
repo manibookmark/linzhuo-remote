@@ -291,10 +291,38 @@
           <p id="autostart-error" class="alert-banner alert-error" role="alert" hidden></p>
           <p class="section-desc">点击窗口右上角关闭按钮时，邻桌会最小化到系统托盘继续待命，以便随时接收局域网远控请求。</p>
           <div class="update-actions">
-            <button id="open-logs" class="btn-subtle" type="button">查看运行日志</button>
+            <button id="open-lan-logs" class="btn-subtle" type="button">全网诊断日志</button>
+            <button id="open-logs" class="btn-subtle" type="button">打开本机日志</button>
             <button id="app-quit" class="btn-danger-subtle" type="button">完全退出邻桌</button>
           </div>
         </section>
+      </div>
+    </section>
+  </div>
+
+  <!-- 全网局域网诊断日志弹窗 -->
+  <div id="logs-backdrop" class="modal-backdrop" hidden>
+    <section id="logs-modal" class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="logs-title">
+      <div class="modal-header">
+        <h2 id="logs-title">局域网全设备诊断日志</h2>
+        <button id="close-logs" class="icon-btn" type="button" aria-label="关闭日志">✕</button>
+      </div>
+      <div class="modal-body logs-modal-body">
+        <div class="logs-toolbar">
+          <div id="logs-tabs" class="logs-tabs" role="tablist" aria-label="局域网设备列表"></div>
+          <div class="logs-controls">
+            <select id="logs-mode" aria-label="日志模式">
+              <option value="summary" selected>关键事件摘要</option>
+              <option value="raw">完整原始日志</option>
+            </select>
+            <button id="logs-refresh" class="btn-subtle btn-sm" type="button">刷新全部</button>
+            <button id="logs-copy" class="btn-subtle btn-sm" type="button">复制全部</button>
+            <button id="logs-download" class="btn-primary btn-sm" type="button">导出报告</button>
+          </div>
+        </div>
+        <p id="logs-feedback" class="copy-feedback" role="status" hidden></p>
+        <p id="logs-meta" class="logs-meta"></p>
+        <pre id="logs-content" class="logs-pre"></pre>
       </div>
     </section>
   </div>

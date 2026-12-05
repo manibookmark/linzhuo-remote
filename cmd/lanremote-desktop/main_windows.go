@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"lanremote/internal/capture"
+	"lanremote/internal/diag"
 	"lanremote/internal/host"
 	"lanremote/internal/input"
 	"lanremote/internal/update"
@@ -197,9 +198,11 @@ func initDesktopLog(cache string) func() {
 	if err != nil {
 		return func() {}
 	}
-	log.SetOutput(file)
+	diag.SetLogFile(logPath)
+	sink := diag.CaptureWriter(file)
+	log.SetOutput(sink)
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
-	slog.SetDefault(slog.New(slog.NewTextHandler(file, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	slog.SetDefault(slog.New(slog.NewTextHandler(sink, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	log.Printf("=== Linzhuo %s 启动 (pid=%d) ===", update.BuildVersion, os.Getpid())
 	return func() {
 		log.Printf("=== Linzhuo 退出 (pid=%d) ===", os.Getpid())

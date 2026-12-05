@@ -6,8 +6,10 @@ import (
 	"crypto/subtle"
 	"log"
 	"net/http"
+	"strconv"
 	"time"
 
+	"lanremote/internal/diag"
 	"lanremote/internal/host"
 	"lanremote/internal/signaling"
 )
@@ -61,6 +63,28 @@ func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
 	routes.HandleFunc("POST /api/host/files/share", d.authorized(origin, d.host.ShareFile))
 	routes.HandleFunc("POST /api/host/clipboard/paste-files", d.authorized(origin, d.clipboardPasteFiles))
 	routes.HandleFunc("POST /api/host/clipboard/pull-files", d.authorized(origin, d.clipboardPullFiles))
+	routes.HandleFunc("GET /api/host/logs", d.authorized(origin, d.logs))
+}
+
+func (d *desktopEndpoints) logs(w http.ResponseWriter, r *http.Request) {
+	target := r.URL.Query().Get("target")
+	mode := diag.NormalizeMode(r.URL.Query().Get("mode"))
+	lines := diag.DefaultLines
+	if raw := r.URL.Query().Get("lines"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			lines = diag.NormalizeLimit(n)
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	reports := d.host.CollectLogs(ctx, target, mode, lines)
+	signaling.JSON(w, http.StatusOK, struct {
+		Reports   []diag.NodeReport `json:"reports"`
+		Formatted string            `json:"formatted"`
+	}{
+		Reports:   reports,
+		Formatted: diag.FormatBundle(reports),
+	})
 }
 
 func (d *desktopEndpoints) request(w http.ResponseWriter, r *http.Request) {

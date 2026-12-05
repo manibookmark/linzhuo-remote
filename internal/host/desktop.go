@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"lanremote/internal/capture"
+	"lanremote/internal/diag"
 	"lanremote/internal/discovery"
 	"lanremote/internal/input"
 	"lanremote/internal/netinfo"
@@ -202,10 +203,20 @@ func (d *Desktop) runHost(run *desktopRun) string {
 		return ""
 	}
 	options := Options{
-		Listen:    netip.AddrPortFrom(ip, 0),
-		FFmpeg:    ffmpeg,
-		Encoder:   "auto",
-		approvals: true,
+		Listen:     netip.AddrPortFrom(ip, 0),
+		FFmpeg:     ffmpeg,
+		Encoder:    "auto",
+		approvals:  true,
+		deviceName: d.name,
+		peers: func() []diag.PeerInfo {
+			d.mu.Lock()
+			var search *discovery.Service
+			if d.run != nil && d.run.ctx.Err() == nil {
+				search = d.run.search
+			}
+			d.mu.Unlock()
+			return discoveryPeers(search)
+		},
 		onSession: func(connected bool, problem string) {
 			d.mu.Lock()
 			defer d.mu.Unlock()
@@ -233,6 +244,9 @@ func (d *Desktop) runHost(run *desktopRun) string {
 			if searchErr != nil {
 				log.Printf("局域网自动发现启动失败: %v", searchErr)
 				d.status.DiscoveryError = "无法开启自动发现，可通过配对链接手动连接。"
+			} else {
+				self := selfPeerInfo(d.name, invite.Address.String(), invite.Fingerprint)
+				go d.syncPeersSnapshot(ctx, self, search)
 			}
 		}
 	})

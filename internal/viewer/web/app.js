@@ -1,4 +1,5 @@
 import { initializeDesktop, setViewerActive } from "./host.js";
+import { logClient } from "./logs.js";
 import {
   attachClipboard, clipboardMessage, clipboardReading, clipboardShortcut,
   detachClipboard, performClipboard, readyClipboard,
@@ -406,12 +407,17 @@ function endSession(session, message = "", focus = true) {
   session.video.srcObject = null;
   session.picture.remove();
   syncHostViewerState();
+  logClient("session", `ended reason=${message || "manual"} remaining=${sessions.size}`, session.name, message ? "warn" : "info");
 
   if (wasActive) {
     active = null;
     const remaining = sessions.values().next().value;
     if (remaining) {
       activateSession(remaining);
+      if (message) {
+        showError(message);
+        showSwitchToast(message, true);
+      }
     } else {
       showHome(message);
       if (focus) {
@@ -421,6 +427,12 @@ function endSession(session, message = "", focus = true) {
     }
   } else {
     renderSessionTabs();
+    if (message) {
+      showError(message);
+      if (active) {
+        showSwitchToast(message, true);
+      }
+    }
   }
 }
 
@@ -599,10 +611,20 @@ async function updateStats(session) {
 }
 
 function monitorSession(session) {
+  session.peer.addEventListener("iceconnectionstatechange", () => {
+    if (!sessions.has(session.key)) {
+      return;
+    }
+    const state = session.peer.iceConnectionState;
+    if (state === "failed" || state === "disconnected" || state === "closed") {
+      logClient("webrtc", `iceConnectionState=${state}`, session.name, state === "failed" ? "error" : "warn");
+    }
+  });
   session.peer.addEventListener("connectionstatechange", () => {
     if (!sessions.has(session.key)) {
       return;
     }
+    logClient("webrtc", `connectionState=${session.peer.connectionState} ice=${session.peer.iceConnectionState}`, session.name);
     clearTimeout(session.recoveryTimer);
     switch (session.peer.connectionState) {
       case "connected":
@@ -670,8 +692,14 @@ function monitorSession(session) {
     }
   });
 
-  session.control.addEventListener("open", () => enableInputWhenReady(session));
-  session.control.addEventListener("close", () => endSession(session, `${session.name} 已断开连接`));
+  session.control.addEventListener("open", () => {
+    logClient("webrtc", "control DataChannel open", session.name);
+    enableInputWhenReady(session);
+  });
+  session.control.addEventListener("close", () => {
+    logClient("webrtc", "control DataChannel closed", session.name, "warn");
+    endSession(session, `${session.name} 已断开连接`);
+  });
   session.control.addEventListener("message", (event) => {
     if (!sessions.has(session.key) || typeof event.data !== "string" || event.data.length > 60 * 1024) {
       return;
@@ -826,6 +854,7 @@ async function connect(invite, preset, meta = {}) {
   }
 
   sessions.set(key, session);
+  logClient("connect", `start preset=${preset} sessions=${sessions.size}`, session.name);
   syncHostViewerState();
   monitorSession(session);
   activateSession(session);
@@ -886,10 +915,12 @@ async function connect(invite, preset, meta = {}) {
     let result = await response.json();
     if (response.status === 400 && (requestedPreset === "auto" || requestedPreset === "auto-wifi")) {
       // Backwards compatibility with <= v0.5.4 hosts that do not know "auto".
+      logClient("connect", `host rejected preset=${requestedPreset} (400), retrying legacy preset`, session.name, "warn");
       response = await postOffer(session.viewerLink === "wifi" ? "balanced" : "wired");
       result = await response.json();
     }
     if (!response.ok) {
+      logClient("connect", `/api/connect failed status=${response.status} err=${result?.error || ""}`, session.name, "error");
       throw new Error(result.error || "被控电脑拒绝了连接");
     }
 
@@ -903,7 +934,9 @@ async function connect(invite, preset, meta = {}) {
     }
     await peer.setRemoteDescription(result.answer);
   } catch (error) {
-    endSession(session, error instanceof Error ? error.message : "连接失败");
+    const errMsg = error instanceof Error ? error.message : "连接失败";
+    logClient("connect", `failed: ${errMsg}`, session.name, "error");
+    endSession(session, `${session.name}：${errMsg}`);
   }
 }
 
@@ -1167,17 +1200,19 @@ screen.addEventListener("wheel", (event) => {
   }
 }, { passive: false });
 
-function showSwitchToast(message) {
+function showSwitchToast(message, isError = false) {
   if (!switchFeedback) {
     return;
   }
   clearTimeout(switchToastTimer);
   switchFeedback.textContent = message;
+  switchFeedback.dataset.error = String(Boolean(isError));
   switchFeedback.hidden = !message;
   if (message) {
     switchToastTimer = setTimeout(() => {
       switchFeedback.hidden = true;
-    }, 1800);
+      delete switchFeedback.dataset.error;
+    }, isError ? 7000 : 1800);
   }
 }
 
@@ -1347,6 +1382,14 @@ presetField.addEventListener("change", () => {
   } catch {
     // Ignore unavailable storage.
   }
+});
+
+window.addEventListener("error", (event) => {
+  logClient("js-error", `${event.message || "unknown"} at ${event.filename || ""}:${event.lineno || 0}`, active?.name || "", "error");
+});
+window.addEventListener("unhandledrejection", (event) => {
+  const reason = event.reason instanceof Error ? (event.reason.stack || event.reason.message) : String(event.reason || "rejected");
+  logClient("js-reject", reason, active?.name || "", "error");
 });
 
 initializeDesktop(

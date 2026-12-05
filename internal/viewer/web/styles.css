@@ -964,6 +964,7 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
   top: 56px;
   left: 50%;
   transform: translateX(-50%);
+  max-width: min(560px, calc(100% - 32px));
   padding: 7px 16px;
   border: 1px solid rgba(154, 178, 218, 0.28);
   border-radius: 999px;
@@ -973,8 +974,18 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   pointer-events: none;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+}
+.switch-toast[data-error="true"] {
+  border-color: rgba(244, 92, 108, 0.65);
+  border-radius: 10px;
+  background: rgba(48, 16, 22, 0.94);
+  color: #ffd3d8;
+  white-space: normal;
+  text-align: center;
 }
 
 .stream-telemetry {
@@ -1140,6 +1151,96 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
   font-family: inherit;
 }
 #shortcut-error { margin-top: 8px; }
+
+/* ===== LAN Diagnostic Logs Modal ===== */
+.modal-wide {
+  width: min(860px, calc(100vw - 32px));
+  max-height: min(84vh, 720px);
+}
+.logs-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 380px;
+}
+.logs-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.logs-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.logs-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+}
+.logs-tab:hover { background: var(--surface-hover); }
+.logs-tab[aria-selected="true"] {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.logs-tab-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+}
+.logs-tab-dot[data-state="error"] { background: var(--danger); }
+.logs-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.logs-controls select {
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+}
+.logs-meta {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.logs-pre {
+  flex: 1;
+  min-height: 280px;
+  max-height: 52vh;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #0e141f;
+  color: #dbe6f7;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}
 
 /* ===== Incoming Request Card ===== */
 .incoming {

@@ -117,7 +117,11 @@ func (h *host) requestApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.active != nil {
+		existing := h.active.source
 		h.mu.Unlock()
+		if h.logger != nil {
+			h.logger.Printf("[host] /request 冲突: 来自 %s(%s) 的请求被拒，当前已被 %s 占用", request.Name, source, existing)
+		}
 		signaling.Error(w, http.StatusConflict, "对方设备已接入另一台主控设备")
 		return
 	}
@@ -130,6 +134,9 @@ func (h *host) requestApproval(w http.ResponseWriter, r *http.Request) {
 	invite := h.invite
 	invite.Token = token
 	h.mu.Unlock()
+	if h.logger != nil {
+		h.logger.Printf("[host] /request 已签发一次性连接授权: 来自 %s(%s)", request.Name, source)
+	}
 
 	signaling.JSON(w, http.StatusOK, struct {
 		Invite string `json:"invite"`

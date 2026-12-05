@@ -1,3 +1,5 @@
+import { logClient } from "./logs.js";
+
 const button = document.querySelector("#audio-toggle");
 const feedback = document.querySelector("#audio-feedback");
 
@@ -265,7 +267,9 @@ async function syncMicOnce() {
     track = await openSourceMic();
   } catch (error) {
     voiceEnabled = false;
-    show(error instanceof Error && error.message ? error.message : "无法打开本机麦克风");
+    const msg = error instanceof Error && error.message ? error.message : "无法打开本机麦克风";
+    logClient("mic", `openSourceMic failed: ${msg}`, target.session?.name || "", "error");
+    show(msg);
     notify();
     return;
   }
@@ -457,6 +461,7 @@ export function audioError(session, message) {
   ctx.manualMute = true;
   ctx.revision++;
   pausePlayer(ctx);
+  logClient("audio", `audio-error: ${typeof message === "string" ? message : "unknown"}`, session?.name || "", "error");
   if (activeAudio === ctx) {
     render();
     show(typeof message === "string" && message ? message : "对方电脑未能共享声音");
@@ -469,6 +474,7 @@ export function micError(session, message, reason = "") {
     return;
   }
   ctx.micEnabled = false;
+  logClient("mic", `mic-error reason=${reason || "none"}: ${typeof message === "string" ? message : "unknown"}`, session?.name || "", "error");
   if (reason === "feedback") {
     // Howling was detected on the host: switch voice input off for this run
     // so the loop stops; the user can turn it back on with Ctrl+Alt+M.

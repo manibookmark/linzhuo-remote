@@ -23,6 +23,7 @@ import (
 	"github.com/pion/webrtc/v4"
 
 	"lanremote/internal/capture"
+	"lanremote/internal/diag"
 	"lanremote/internal/input"
 	"lanremote/internal/netinfo"
 	"lanremote/internal/pairing"
@@ -35,12 +36,14 @@ type Options struct {
 	FFmpeg  string
 	Encoder string
 
-	approvals bool
-	downloads string
-	audio     audioCaptureFunc
-	mic       micStartFunc
-	routing   func() func()
-	onSession func(connected bool, problem string)
+	approvals  bool
+	downloads  string
+	deviceName string
+	peers      func() []diag.PeerInfo
+	audio      audioCaptureFunc
+	mic        micStartFunc
+	routing    func() func()
+	onSession  func(connected bool, problem string)
 }
 
 type inputDevice interface {
@@ -172,6 +175,7 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 	routes := http.NewServeMux()
 	routes.HandleFunc("POST /connect", h.connect)
 	routes.HandleFunc("POST /disconnect", h.disconnect)
+	routes.HandleFunc("GET /logs", h.logs)
 	if options.approvals {
 		routes.HandleFunc("POST /request", h.requestApproval)
 		routes.HandleFunc("POST "+transfer.UploadPath, h.upload)
@@ -270,17 +274,26 @@ func (h *host) connect(w http.ResponseWriter, r *http.Request) {
 		granted := h.validGrant(source, token)
 		h.mu.Unlock()
 		if !granted {
+			if h.logger != nil {
+				h.logger.Printf("[host] /connect 拒绝 (%s): 配对授权已失效或无效", source)
+			}
 			pairingExpired(w)
 			return
 		}
 	}
 	var request signaling.Offer
 	if err := signaling.ReadJSON(w, r, &request); err != nil {
+		if h.logger != nil {
+			h.logger.Printf("[host] /connect 解析失败 (%s): %v", source, err)
+		}
 		signaling.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	config, err := h.profile(request.Preset)
 	if err != nil || request.Offer.Type != webrtc.SDPTypeOffer || request.Offer.SDP == "" {
+		if h.logger != nil {
+			h.logger.Printf("[host] /connect 参数无效 (%s): preset=%q sdpType=%q err=%v", source, request.Preset, request.Offer.Type, err)
+		}
 		signaling.Error(w, http.StatusBadRequest, "画质选项或连接描述无效")
 		return
 	}
@@ -295,8 +308,12 @@ func (h *host) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.active != nil {
+		existing := h.active.source
 		h.mu.Unlock()
 		cancel()
+		if h.logger != nil {
+			h.logger.Printf("[host] /connect 冲突 (%s): 当前已有来自 %s 的活跃会话", source, existing)
+		}
 		signaling.Error(w, http.StatusConflict, "被控端已有连接，请先断开该连接")
 		return
 	}
@@ -304,6 +321,9 @@ func (h *host) connect(w http.ResponseWriter, r *http.Request) {
 		if !h.validGrant(source, token) {
 			h.mu.Unlock()
 			cancel()
+			if h.logger != nil {
+				h.logger.Printf("[host] /connect 拒绝 (%s): 授权在加锁后失效", source)
+			}
 			pairingExpired(w)
 			return
 		}
@@ -347,6 +367,9 @@ func (h *host) disconnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s != nil && s.id == request.Session {
+		if h.logger != nil {
+			h.logger.Printf("[host] 收到主控端主动断开请求 (%s)", source)
+		}
 		s.cancel()
 		select {
 		case <-s.done:

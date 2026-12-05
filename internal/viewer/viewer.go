@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	brand "lanremote/assets"
+	"lanremote/internal/diag"
 	"lanremote/internal/netinfo"
 	"lanremote/internal/pairing"
 	"lanremote/internal/signaling"
@@ -88,6 +90,7 @@ func localServer(port uint16, desktop *desktopEndpoints) (*http.Server, *net.TCP
 	routes.HandleFunc("POST /api/files/upload", uploadFile)
 	routes.HandleFunc("POST /api/files/inbox", fileInbox)
 	routes.HandleFunc("POST /api/files/download", downloadFile)
+	routes.HandleFunc("POST /api/logs/client", recordClientLog)
 	if desktop != nil {
 		desktop.register(routes, origin)
 	}
@@ -142,6 +145,7 @@ func forward(w http.ResponseWriter, r *http.Request, rawInvite string, path stri
 	request.Header.Set("Content-Type", "application/json")
 	response, err := peerClient(invite, 14*time.Second).Do(request)
 	if err != nil {
+		log.Printf("[viewer] POST https://%s%s 网络错误: %v", invite.Address, path, err)
 		if errors.Is(err, pairing.ErrFingerprint) {
 			signaling.Error(w, http.StatusBadGateway, pairing.ErrFingerprint.Error())
 			return
@@ -150,6 +154,41 @@ func forward(w http.ResponseWriter, r *http.Request, rawInvite string, path stri
 		return
 	}
 	writePeerResponse(w, response)
+}
+
+func recordClientLog(w http.ResponseWriter, r *http.Request) {
+	var entry struct {
+		Level   string `json:"level"`
+		Tag     string `json:"tag"`
+		Session string `json:"session"`
+		Message string `json:"message"`
+	}
+	if err := signaling.ReadJSON(w, r, &entry); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	msg := strings.TrimSpace(diag.Sanitize(entry.Message))
+	if msg == "" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if len(msg) > 1500 {
+		msg = msg[:1500] + "…"
+	}
+	tag := strings.TrimSpace(entry.Tag)
+	if tag == "" {
+		tag = "ui"
+	}
+	level := strings.ToUpper(strings.TrimSpace(entry.Level))
+	if level == "" {
+		level = "INFO"
+	}
+	if sess := strings.TrimSpace(entry.Session); sess != "" {
+		log.Printf("[viewer-%s] %s (%s): %s", tag, level, sess, msg)
+	} else {
+		log.Printf("[viewer-%s] %s: %s", tag, level, msg)
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func peerClient(invite pairing.Invite, timeout time.Duration) *http.Client {
@@ -164,11 +203,19 @@ func peerClient(invite pairing.Invite, timeout time.Duration) *http.Client {
 
 func writePeerResponse(w http.ResponseWriter, response *http.Response) {
 	defer response.Body.Close()
+	target := ""
+	if response.Request != nil && response.Request.URL != nil {
+		target = response.Request.URL.String()
+	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, signaling.MaxBody+1))
 	if err != nil || len(data) > signaling.MaxBody || (response.StatusCode != http.StatusNoContent && !json.Valid(data)) ||
 		(response.StatusCode != http.StatusOK && response.StatusCode != http.StatusNoContent && response.StatusCode/100 < 4) {
+		log.Printf("[viewer] %s 返回无效响应 HTTP %d err=%v len=%d", target, response.StatusCode, err, len(data))
 		signaling.Error(w, http.StatusBadGateway, "被控端返回了无效的连接响应")
 		return
+	}
+	if response.StatusCode >= 400 {
+		log.Printf("[viewer] %s 返回 HTTP %d: %s", target, response.StatusCode, strings.TrimSpace(diag.Sanitize(string(data))))
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(response.StatusCode)

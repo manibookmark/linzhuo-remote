@@ -80,6 +80,53 @@ func Start(ctx context.Context, local Device) (*Service, error) {
 	return start(ctx, local, Port)
 }
 
+// Scan passively listens for LAN discovery announcements for duration without
+// broadcasting its own presence. Used by CLI diagnostics when no desktop app
+// is holding UDP port 48732.
+func Scan(ctx context.Context, duration time.Duration) ([]Device, error) {
+	if duration <= 0 {
+		duration = 3 * time.Second
+	}
+	scanCtx, cancel := context.WithTimeout(ctx, duration)
+	defer cancel()
+	conn, err := (&net.ListenConfig{}).ListenPacket(scanCtx, "udp4", ":"+strconv.Itoa(Port))
+	if err != nil {
+		return nil, fmt.Errorf("listen for LAN discovery on UDP port %d: %w", Port, err)
+	}
+	udpConn := conn.(*net.UDPConn)
+	defer udpConn.Close()
+	stop := context.AfterFunc(scanCtx, func() { _ = udpConn.Close() })
+	defer stop()
+
+	subnets := localSubnets()
+	found := make(map[string]Device)
+	buf := make([]byte, 65536)
+	for {
+		n, sender, err := udpConn.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			break
+		}
+		addr := sender.Addr().Unmap()
+		if !onSubnet(addr, subnets) {
+			continue
+		}
+		if peer, ok := decode(buf[:n], addr, ""); ok {
+			found[peer.ID] = peer
+		}
+	}
+	devices := make([]Device, 0, len(found))
+	for _, d := range found {
+		devices = append(devices, d)
+	}
+	sort.Slice(devices, func(i, j int) bool {
+		if devices[i].Name == devices[j].Name {
+			return devices[i].ID < devices[j].ID
+		}
+		return devices[i].Name < devices[j].Name
+	})
+	return devices, nil
+}
+
 func start(ctx context.Context, local Device, port int) (*Service, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

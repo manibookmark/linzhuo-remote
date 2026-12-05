@@ -23,6 +23,7 @@ import (
 	"github.com/pion/webrtc/v4"
 
 	"lanremote/internal/capture"
+	"lanremote/internal/diag"
 	"lanremote/internal/input"
 	"lanremote/internal/pairing"
 	"lanremote/internal/signaling"
@@ -1393,4 +1394,79 @@ func TestAudioAndMicAutoRecovery(t *testing.T) {
 	_ = disconnected.Body.Close()
 	cancel()
 	<-sendDone
+}
+
+// TestRemoteDiagnosticLogsEndpoint verifies that any LAN peer can fetch
+// sanitized diagnostic logs over fingerprint-pinned TLS 1.3 via GET /logs,
+// while mismatched TLS fingerprints are rejected.
+func TestRemoteDiagnosticLogsEndpoint(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	logFile := filepath.Join(t.TempDir(), "linzhuo.log")
+	content := strings.Join([]string{
+		`time=2026-12-05T18:00:00+08:00 level=INFO msg="=== Linzhuo 0.5.7 启动 ==="`,
+		`time=2026-12-05T18:00:01+08:00 level=WARN msg="[viewer] failed lanremote://192.168.10.2:50000/#t=SECRET_TOKEN&f=abcd"`,
+		`time=2026-12-05T18:00:02+08:00 level=INFO msg="[video-tx] fps=60 kbps=1200"`,
+		`time=2026-12-05T18:00:03+08:00 level=INFO msg="[host] /request 冲突: 已被占用"`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(logFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prevLog := diag.LogFile()
+	diag.SetLogFile(logFile)
+	t.Cleanup(func() { diag.SetLogFile(prevLog) })
+
+	ready := make(chan pairing.Invite, 1)
+	stopped := make(chan error, 1)
+	device := &testInput{events: make(chan input.Event, 4), released: make(chan struct{}, 1)}
+	options := Options{
+		Listen:     netip.MustParseAddrPort("127.0.0.1:0"),
+		deviceName: "TestNode-B",
+		routing:    func() func() { return func() {} },
+		peers: func() []diag.PeerInfo {
+			return []diag.PeerInfo{{ID: "peer1", Name: "PeerA", Address: "192.168.10.47:50000"}}
+		},
+	}
+	go func() {
+		stopped <- serve(ctx, options, device, testVideo, log.New(io.Discard, "", 0), func(invite pairing.Invite, _ *host) {
+			ready <- invite
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-stopped:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(4 * time.Second):
+			t.Error("host did not shut down")
+		}
+	})
+
+	invite := <-ready
+
+	// Wrong certificate fingerprint must be rejected.
+	wrong := invite
+	wrong.Fingerprint[0] ^= 0xff
+	if _, err := diag.FetchPeerLogs(ctx, wrong, "summary", 50); err == nil {
+		t.Fatal("FetchPeerLogs accepted a mismatched TLS certificate fingerprint")
+	}
+
+	// Valid pinned fingerprint must return sanitized node report with peers.
+	report, err := diag.FetchPeerLogs(ctx, invite, "summary", 50)
+	if err != nil {
+		t.Fatalf("FetchPeerLogs failed: %v", err)
+	}
+	if report.Device != "TestNode-B" || report.State != "waiting" || len(report.Peers) != 1 {
+		t.Fatalf("unexpected node report metadata: %+v", report)
+	}
+	joined := strings.Join(report.Lines, "\n")
+	if strings.Contains(joined, "SECRET_TOKEN") {
+		t.Fatalf("diagnostic logs leaked invite secret: %s", joined)
+	}
+	if !strings.Contains(joined, "lanremote://[REDACTED]") || !strings.Contains(joined, "/request 冲突") {
+		t.Fatalf("expected sanitized error lines in report, got: %s", joined)
+	}
 }

@@ -1,6 +1,7 @@
 import { initializeWake, updateWake } from "./wake.js";
 import { updateTargetShare } from "./file-inbox.js";
 import { initializeUpdates, setUpdateBusy } from "./updates.js";
+import { initializeLanLogs, logClient } from "./logs.js";
 import {
   formatShortcut, loadSwitchShortcuts, resetSwitchShortcuts,
   sameShortcut, saveSwitchShortcuts, setShortcutRecording, shortcutFromEvent,
@@ -221,8 +222,10 @@ function updateButtons() {
 export function setViewerActive(active, deviceIds = []) {
   viewerActive = active;
   connectedDeviceIds = new Set(deviceIds);
-  if (active) {
+  if (connectionRequest && connectedDeviceIds.has(connectionRequest.deviceId)) {
     endOutgoing();
+  }
+  if (active) {
     setManualOpen(false);
     setSettingsOpen(false);
   }
@@ -495,12 +498,13 @@ async function requestDevice(device, connect) {
   if (connectionRequest) {
     return;
   }
-  const current = { abort: new AbortController() };
+  const current = { deviceId: device.id, abort: new AbortController() };
   connectionRequest = current;
   showMessage(connectError);
   outgoingState.textContent = "正在连接 " + device.name + "…";
   outgoing.hidden = false;
   updateButtons();
+  logClient("request", `requestDevice start address=${device.address}`, device.name);
   const timeout = setTimeout(() => current.abort.abort(new Error("连接对方设备超时。")), 15000);
   let invite;
   try {
@@ -513,8 +517,10 @@ async function requestDevice(device, connect) {
     }
     invite = result.invite;
   } catch (error) {
+    const msg = errorText(error, "连接请求失败，请重试。");
+    logClient("request", `requestDevice failed: ${msg}`, device.name, "error");
     if (connectionRequest === current) {
-      showMessage(connectError, errorText(error, "连接请求失败，请重试。"));
+      showMessage(connectError, msg);
     }
   } finally {
     clearTimeout(timeout);
@@ -526,7 +532,9 @@ async function requestDevice(device, connect) {
     try {
       await connect(invite, { deviceId: device.id, name: device.name });
     } catch (error) {
-      showMessage(connectError, errorText(error, "无法开启远程桌面。"));
+      const msg = errorText(error, "无法开启远程桌面。");
+      logClient("request", `connect threw: ${msg}`, device.name, "error");
+      showMessage(connectError, msg);
     }
   }
 }
@@ -661,6 +669,7 @@ export function initializeDesktop(connect, selectConnected = null) {
   });
 
   initializeUpdates(desktopKey, () => setSettingsOpen(true));
+  initializeLanLogs(desktopKey);
   installWindowControls();
   window.addEventListener("load", installWindowControls, { once: true });
   deviceList.addEventListener("click", (event) => {

@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"time"
 
 	"lanremote/internal/pairing"
@@ -25,7 +27,8 @@ func (d *Desktop) RequestConnection(ctx context.Context, id string) (string, err
 	search := run.search
 	d.mu.Unlock()
 
-	for _, device := range search.Devices() {
+	devices := search.Devices()
+	for _, device := range devices {
 		if device.ID != id {
 			continue
 		}
@@ -33,16 +36,25 @@ func (d *Desktop) RequestConnection(ctx context.Context, id string) (string, err
 		fingerprint, fingerprintErr := hex.DecodeString(device.Fingerprint)
 		var peer pairing.Invite
 		if err != nil || !pairing.IsLocal(address.Addr()) || address.Port() == 0 || fingerprintErr != nil || len(fingerprint) != len(peer.Fingerprint) {
+			log.Printf("[viewer] 请求连接 %s(%s) 失败: 设备地址或证书指纹无效", device.Name, device.Address)
 			break
 		}
 		peer.Address = address
 		copy(peer.Fingerprint[:], fingerprint)
+		log.Printf("[viewer] 发起连接请求 -> %s (%s)", device.Name, device.Address)
 		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
 		stop := context.AfterFunc(run.ctx, cancel)
 		defer stop()
-		return requestConnection(ctx, peer, d.name)
+		invite, reqErr := requestConnection(ctx, peer, d.name)
+		if reqErr != nil {
+			log.Printf("[viewer] 请求连接 %s (%s) 失败: %v", device.Name, device.Address, reqErr)
+		} else {
+			log.Printf("[viewer] 已获得 %s (%s) 连接授权", device.Name, device.Address)
+		}
+		return invite, reqErr
 	}
+	log.Printf("[viewer] 找不到待连接设备 id=%s（当前已发现 %d 台设备）", id, len(devices))
 	return "", errors.New("找不到该设备，请确认对方仍在同一局域网内开启应用")
 }
 
@@ -65,6 +77,7 @@ func requestConnection(ctx context.Context, peer pairing.Invite, name string) (s
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := client.Do(request)
 	if err != nil {
+		log.Printf("[viewer] POST https://%s/request 网络错误: %v", peer.Address, err)
 		if errors.Is(err, context.DeadlineExceeded) {
 			return "", errors.New("对方未在规定时间内确认连接，请重试")
 		}
@@ -77,6 +90,10 @@ func requestConnection(ctx context.Context, peer pairing.Invite, name string) (s
 		return "", errors.New("无法请求连接。请确认两台设备在同一局域网，并允许应用通过专用网络防火墙。")
 	}
 	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		rawBody, _ := io.ReadAll(io.LimitReader(response.Body, 512))
+		log.Printf("[viewer] POST https://%s/request 返回 HTTP %d: %s", peer.Address, response.StatusCode, strings.TrimSpace(string(rawBody)))
+	}
 	switch response.StatusCode {
 	case http.StatusOK:
 		var reply struct {
