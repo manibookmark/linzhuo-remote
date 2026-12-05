@@ -1360,6 +1360,16 @@ function viewerControl(target) {
   return target instanceof Element && target.closest("[data-viewer-ui]");
 }
 
+function sendRemotePasteChord(channel) {
+  if (channel?.readyState !== "open") {
+    return false;
+  }
+  return send(channel, { type: "key", code: "ControlLeft", down: true }) &&
+    send(channel, { type: "key", code: "KeyV", down: true }) &&
+    send(channel, { type: "key", code: "KeyV", down: false }) &&
+    send(channel, { type: "key", code: "ControlLeft", down: false });
+}
+
 function changeKey(code, down) {
   if (send(active?.control, { type: "key", code, down })) {
     if (down) {
@@ -1645,7 +1655,7 @@ window.addEventListener("keydown", (event) => {
           changeKey(control, false);
         }
       }
-      void performClipboard(shortcut);
+      void performClipboard(shortcut, sendRemotePasteChord);
     }
     return;
   }

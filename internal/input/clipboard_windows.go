@@ -20,7 +20,7 @@ const (
 	gmemMoveable      = 0x0002
 	hwndMessage       = ^uintptr(2) // HWND(-3)
 	clipboardRetry    = 15 * time.Millisecond
-	clipboardWait     = 350 * time.Millisecond
+	clipboardWait     = 700 * time.Millisecond
 	clipboardCopyWait = time.Second
 	vkControl         = 0x11
 	vkLeftControl     = 0xa2
@@ -76,12 +76,17 @@ var (
 func (*Controller) ClipboardAvailable() bool { return true }
 
 // ClipboardRead reads the current plain text once.
+// Returns "", nil when the clipboard is empty or holds non-text formats (such as images).
 func (*Controller) ClipboardRead(ctx context.Context) (string, error) {
 	if err := acquireWinClipboard(ctx); err != nil {
 		return "", err
 	}
 	defer releaseWinClipboard()
-	return readWinClipboard(ctx)
+	text, err := readWinClipboard(ctx)
+	if errors.Is(err, errClipboardNoText) {
+		return "", nil
+	}
+	return text, err
 }
 
 // ClipboardWrite replaces the clipboard with the supplied plain text.
@@ -212,6 +217,10 @@ func (c *Controller) ClipboardCopyAny(ctx context.Context) (string, []string, er
 				return "", nil, ferr
 			}
 			text, terr := readWinClipboard(ctx)
+			if errors.Is(terr, errClipboardNoText) {
+				// Remote Ctrl+C succeeded with a non-text format (e.g. screenshot/image).
+				return "", nil, nil
+			}
 			return text, nil, terr
 		}
 		select {

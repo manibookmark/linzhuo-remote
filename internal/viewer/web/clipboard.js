@@ -1,4 +1,5 @@
 import { desktopKey } from "./host.js";
+import { logClient } from "./logs.js";
 
 const feedback = document.querySelector("#clipboard-feedback");
 const sizeLimit = 60 * 1024;
@@ -46,6 +47,8 @@ function receiveResult(context, message) {
     void pullRemoteFiles(context, job, message.files);
   } else if (typeof message.text === "string" && message.text) {
     void writeLocal(context, job, message.text);
+  } else if (job.kind === "copy" && typeof message.text === "string") {
+    finish(context, job, "已在对方电脑复制（非文本/文件保留在对方剪贴板）");
   } else {
     finish(context, job, "对方剪贴板没有可复制的文本或文件", true);
   }
@@ -80,6 +83,24 @@ async function pullRemoteFiles(context, job, files) {
   }
 }
 
+function describeLocalClipboardError(error, op) {
+  const detail = error instanceof Error ? error.message : String(error || "");
+  const low = detail.toLowerCase();
+  if (low.includes("busy") || detail.includes("占用")) {
+    return "本机剪贴板正被其他程序占用，请稍后重试";
+  }
+  if (low.includes("no plain text")) {
+    return "";
+  }
+  if (low.includes("notallowederror") || low.includes("permission")) {
+    return op === "write" ? "浏览器或系统拒绝写入本机剪贴板，请重试" : "浏览器或系统拒绝读取本机剪贴板，请重试";
+  }
+  if (detail) {
+    return (op === "write" ? "无法写入本机剪贴板：" : "无法读取本机剪贴板：") + detail;
+  }
+  return op === "write" ? "无法写入本机剪贴板，请重试" : "无法读取本机剪贴板，请重试";
+}
+
 async function writeLocal(context, job, text) {
   try {
     if (desktopKey && typeof window.lanremoteClipboard === "function") {
@@ -88,8 +109,10 @@ async function writeLocal(context, job, text) {
       await navigator.clipboard.writeText(text);
     }
     finish(context, job, "已复制到本机");
-  } catch {
-    finish(context, job, "无法写入本机剪贴板，请检查剪贴板权限后重试", true);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error || "unknown");
+    logClient("clipboard", `writeLocal failed: ${detail}`, context.session?.name || "", "warn");
+    finish(context, job, describeLocalClipboardError(error, "write"), true);
   }
 }
 
@@ -169,7 +192,7 @@ export function clipboardShortcut(event) {
   return event.code === "KeyV" ? "paste" : "";
 }
 
-export async function performClipboard(kind) {
+export async function performClipboard(kind, onRemotePasteFallback = null) {
   const context = clipboard;
   if (!context?.supported || !context.ready || context.job || context.channel.readyState !== "open") {
     return;
@@ -198,6 +221,7 @@ export async function performClipboard(kind) {
         });
         const filePayload = await fileRes.json();
         if (!fileRes.ok) {
+          logClient("clipboard", `paste-files failed status=${fileRes.status} err=${filePayload?.error || ""}`, context.session?.name || "", "warn");
           finish(context, job, filePayload?.error || "跨设备粘贴文件失败", true);
           return;
         }
@@ -212,7 +236,9 @@ export async function performClipboard(kind) {
           clearTimeout(job.timer);
           job.timer = setTimeout(() => finish(context, job, "等待对方粘贴文件超时，请重试", true), 6000);
         }
-      } catch {
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error || "unknown");
+        logClient("clipboard", `paste-files exception: ${detail}`, context.session?.name || "", "warn");
         finish(context, job, "跨设备粘贴文件失败，请重试", true);
         return;
       }
@@ -222,11 +248,21 @@ export async function performClipboard(kind) {
       job.timer = setTimeout(() => finish(context, job, "剪贴板操作超时，请重试", true), 6000);
       try {
         request.text = await readLocal();
-      } catch {
-        finish(context, job, "无法读取本机剪贴板，请检查权限后重试", true);
-        return;
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error || "unknown");
+        const friendly = describeLocalClipboardError(error, "read");
+        if (friendly) {
+          logClient("clipboard", `readLocal failed: ${detail}`, context.session?.name || "", "warn");
+          finish(context, job, friendly, true);
+          return;
+        }
+        request.text = "";
       }
       if (typeof request.text !== "string" || !request.text) {
+        if (typeof onRemotePasteFallback === "function" && onRemotePasteFallback(context.channel)) {
+          finish(context, job, "已在对方电脑粘贴（跨设备仅同步文本与文件）");
+          return;
+        }
         finish(context, job, "本机剪贴板没有可粘贴的文本或文件", true);
         return;
       }

@@ -582,7 +582,11 @@ async function copyInvite(feedbackTarget = copyFeedback) {
   }
   let copied = false;
   try {
-    await navigator.clipboard.writeText(value);
+    if (desktopKey && typeof window.lanremoteClipboard === "function") {
+      await window.lanremoteClipboard("write", value, desktopKey);
+    } else {
+      await navigator.clipboard.writeText(value);
+    }
     copied = true;
   } catch {
     if (hostInvite.value === value) {

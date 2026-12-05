@@ -130,6 +130,9 @@ func (s *session) runClipboard(device clipboardDevice, action string, raw []byte
 		}
 	}
 	if err != nil {
+		if s.host != nil && s.host.logger != nil {
+			s.host.logger.Printf("[clipboard] 远端 %s 失败: %v", action, err)
+		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			result.Error = "等待剪贴板操作超时，请重试。"
 		} else if errors.Is(err, context.Canceled) {

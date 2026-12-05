@@ -147,13 +147,21 @@ func bindClipboard(window webview.WebView, launchURL string) error {
 		if subtle.ConstantTimeCompare([]byte(key), []byte(capability)) != 1 {
 			return "", errors.New("请在当前远控窗口操作剪贴板")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer cancel()
 		switch action {
 		case "read":
-			return device.ClipboardRead(ctx)
+			got, err := device.ClipboardRead(ctx)
+			if err != nil {
+				log.Printf("[clipboard] 本机读取失败: %v", err)
+			}
+			return got, err
 		case "write":
-			return "", device.ClipboardWrite(ctx, text)
+			err := device.ClipboardWrite(ctx, text)
+			if err != nil {
+				log.Printf("[clipboard] 本机写入失败: %v", err)
+			}
+			return "", err
 		default:
 			return "", errors.New("剪贴板操作无效")
 		}
