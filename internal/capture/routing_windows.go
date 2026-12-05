@@ -20,6 +20,7 @@ import (
 // audioRoutingState records every change made for a remote session so it can
 // be undone at disconnect, or on the next start if Linzhuo was killed.
 type audioRoutingState struct {
+	OwnerPID       int    `json:"ownerPid,omitempty"`
 	PrevConsole    string `json:"prevConsole,omitempty"`
 	PrevMultimedia string `json:"prevMultimedia,omitempty"`
 	PrevComm       string `json:"prevComm,omitempty"`
@@ -27,7 +28,18 @@ type audioRoutingState struct {
 	MutedID        string `json:"mutedId,omitempty"`
 }
 
-var routingMu sync.Mutex
+var (
+	routingMu          sync.Mutex
+	activeRoutingState *audioRoutingState
+	sessionAudioCount  int
+)
+
+// SessionAudioActive reports whether a remote session currently owns audio routing.
+func SessionAudioActive() bool {
+	routingMu.Lock()
+	defer routingMu.Unlock()
+	return sessionAudioCount > 0
+}
 
 func routingStatePath() string {
 	cache, err := os.UserCacheDir()
@@ -68,25 +80,104 @@ func onCOMThread(fn func(*wca.IMMDeviceEnumerator)) {
 func PrepareSessionAudio() func() {
 	routingMu.Lock()
 	defer routingMu.Unlock()
-	restorePendingLocked()
-	var state audioRoutingState
-	onCOMThread(func(en *wca.IMMDeviceEnumerator) {
-		state = applySessionRouting(en)
-	})
-	if state.SinkID == "" && state.MutedID == "" {
-		return func() {}
+	if sessionAudioCount == 0 {
+		restorePendingLocked()
+		var state audioRoutingState
+		onCOMThread(func(en *wca.IMMDeviceEnumerator) {
+			state = applySessionRouting(en)
+		})
+		stateCopy := state
+		activeRoutingState = &stateCopy
 	}
+	sessionAudioCount++
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			routingMu.Lock()
 			defer routingMu.Unlock()
-			onCOMThread(func(en *wca.IMMDeviceEnumerator) { undoRouting(en, state) })
-			if path := routingStatePath(); path != "" {
-				_ = os.Remove(path)
+			if sessionAudioCount > 0 {
+				sessionAudioCount--
+			}
+			if sessionAudioCount > 0 {
+				return
+			}
+			statePtr := activeRoutingState
+			activeRoutingState = nil
+			if statePtr != nil && (statePtr.SinkID != "" || statePtr.MutedID != "") {
+				state := *statePtr
+				onCOMThread(func(en *wca.IMMDeviceEnumerator) { undoRouting(en, state) })
+				if path := routingStatePath(); path != "" {
+					_ = os.Remove(path)
+				}
 			}
 		})
 	}
+}
+
+// EnsurePlaybackOffCable re-applies session playback routing if Windows or
+// another application switched the default playback device back to the virtual
+// mic cable during an active session.
+func EnsurePlaybackOffCable() bool {
+	routingMu.Lock()
+	defer routingMu.Unlock()
+	moved := false
+	onCOMThread(func(en *wca.IMMDeviceEnumerator) {
+		renders := listEndpoints(en, wca.ERender)
+		info, ok := matchVirtualMicPair(renders, listEndpoints(en, wca.ECapture))
+		if !ok || !cableIsDefaultPlayback(en, info) {
+			return
+		}
+		sink := pickSessionSink(renders, info.RenderID)
+		if sink == "" {
+			return
+		}
+		prevConsole := defaultEndpointID(en, wca.ERender, wca.EConsole)
+		prevMultimedia := defaultEndpointID(en, wca.ERender, wca.EMultimedia)
+		prevComm := defaultEndpointID(en, wca.ERender, wca.ECommunications)
+		if err := setDefaultEndpointRoles(sink, wca.EConsole, wca.EMultimedia, wca.ECommunications); err != nil {
+			slog.Warn("could not move system sound back off the virtual mic cable", "err", err)
+			return
+		}
+		moved = true
+		if activeRoutingState != nil {
+			if activeRoutingState.SinkID == "" {
+				activeRoutingState.OwnerPID = os.Getpid()
+				activeRoutingState.PrevConsole = prevConsole
+				activeRoutingState.PrevMultimedia = prevMultimedia
+				activeRoutingState.PrevComm = prevComm
+			}
+			activeRoutingState.SinkID = sink
+			if !endpointMuted(en, sink) {
+				if setEndpointMute(en, sink, true) == nil {
+					activeRoutingState.MutedID = sink
+				}
+			}
+			saveRoutingState(*activeRoutingState)
+		}
+		slog.Info("session audio: moved system sound back off the virtual mic cable", "sink", endpointName(renders, sink))
+	})
+	return moved
+}
+
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	if pid == os.Getpid() {
+		return true
+	}
+	const queryLimitedInfo = 0x1000
+	h, err := syscall.OpenProcess(queryLimitedInfo, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer syscall.CloseHandle(h)
+	var code uint32
+	if err := syscall.GetExitCodeProcess(h, &code); err != nil {
+		return false
+	}
+	const stillActive = 259
+	return code == stillActive
 }
 
 // RestorePendingAudioRouting undoes routing left behind by a crashed session.
@@ -107,6 +198,10 @@ func restorePendingLocked() {
 	}
 	var state audioRoutingState
 	if json.Unmarshal(data, &state) == nil {
+		// Never undo routing that belongs to another live Linzhuo process.
+		if state.OwnerPID != 0 && state.OwnerPID != os.Getpid() && processAlive(state.OwnerPID) {
+			return
+		}
 		onCOMThread(func(en *wca.IMMDeviceEnumerator) { undoRouting(en, state) })
 		slog.Info("restored audio routing from an interrupted session")
 	}
@@ -126,6 +221,7 @@ func saveRoutingState(state audioRoutingState) {
 
 func applySessionRouting(en *wca.IMMDeviceEnumerator) audioRoutingState {
 	state := audioRoutingState{
+		OwnerPID:       os.Getpid(),
 		PrevConsole:    defaultEndpointID(en, wca.ERender, wca.EConsole),
 		PrevMultimedia: defaultEndpointID(en, wca.ERender, wca.EMultimedia),
 		PrevComm:       defaultEndpointID(en, wca.ERender, wca.ECommunications),

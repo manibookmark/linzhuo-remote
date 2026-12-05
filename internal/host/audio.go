@@ -3,11 +3,14 @@ package host
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
+
+	"lanremote/internal/capture"
 )
 
 type audioCaptureFunc func(context.Context, string, func([]byte) error) error
@@ -90,17 +93,44 @@ func (s *session) startAudio(channel *webrtc.DataChannel) {
 	s.audioRun = run
 	go func() {
 		defer cancel()
-		clock := audioSourceClock{}
-		_ = s.host.audio(ctx, s.host.options.FFmpeg, func(packet []byte) error {
-			var audio rtp.Packet
-			if err := audio.Unmarshal(packet); err != nil {
-				return err
+		quickRetries := 0
+		for ctx.Err() == nil {
+			started := time.Now()
+			clock := audioSourceClock{}
+			err := s.host.audio(ctx, s.host.options.FFmpeg, func(packet []byte) error {
+				var audio rtp.Packet
+				if err := audio.Unmarshal(packet); err != nil {
+					return err
+				}
+				s.audioClock.retime(&clock, &audio, time.Now())
+				return s.audioTrack.WriteRTP(&audio)
+			})
+			if ctx.Err() != nil {
+				break
 			}
-			s.audioClock.retime(&clock, &audio, time.Now())
-			return s.audioTrack.WriteRTP(&audio)
-		})
-		if ctx.Err() == nil {
+			if errors.Is(err, capture.ErrAudioDeviceChanged) {
+				if time.Since(started) >= time.Second {
+					quickRetries = 0
+				} else {
+					quickRetries++
+				}
+				if quickRetries < 8 {
+					if s.host.logger != nil {
+						s.host.logger.Printf("[audio] 默认播放设备变更或重置，正在自动重新采集")
+					}
+					select {
+					case <-ctx.Done():
+					case <-time.After(150 * time.Millisecond):
+						continue
+					}
+					break
+				}
+			}
+			if s.host.logger != nil && err != nil {
+				s.host.logger.Printf("[audio] 系统声音采集停止: %v", err)
+			}
 			sendAudioError(channel, "系统声音采集已停止。请检查被控设备的播放设备后重试。")
+			break
 		}
 		s.audioMu.Lock()
 		s.audioRun = nil

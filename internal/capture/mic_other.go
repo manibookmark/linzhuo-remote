@@ -24,6 +24,7 @@ func MicRenderDeviceID() string              { return "" }
 func FindVirtualMic() (VirtualMicInfo, bool) { return VirtualMicInfo{}, false }
 func (*MicSink) WriteRTP([]byte) error       { return nil }
 func (*MicSink) Info() VirtualMicInfo        { return VirtualMicInfo{} }
+func (*MicSink) Done() <-chan struct{}       { return nil }
 func (*MicSink) Close()                      {}
 
 func StartMicSink(context.Context, string, func()) (*MicSink, error) {

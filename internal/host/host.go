@@ -165,7 +165,9 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 	h.routeAudio = options.routing
 	if h.audio == nil && capture.AudioAvailable() {
 		h.audio = capture.StreamAudio
-		h.routeAudio = capture.PrepareSessionAudio
+		if h.routeAudio == nil {
+			h.routeAudio = capture.PrepareSessionAudio
+		}
 	}
 	routes := http.NewServeMux()
 	routes.HandleFunc("POST /connect", h.connect)

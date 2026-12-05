@@ -1,6 +1,11 @@
 package capture
 
-import "testing"
+import (
+	"encoding/binary"
+	"os"
+	"testing"
+	"time"
+)
 
 func TestMatchVirtualMicPairSupportsDefaultAndRenamedVBCable(t *testing.T) {
 	renders := []wasapiEndpointDesc{
@@ -34,4 +39,59 @@ func TestFindVirtualMicProbe(t *testing.T) {
 	t.Logf("FindVirtualMic: ok=%v info=%+v", ok, info)
 	name, problem := MicStatus()
 	t.Logf("MicStatus: name=%q problem=%q", name, problem)
+}
+
+func TestMicNormalizeRTPOnSSRCChange(t *testing.T) {
+	sink := &MicSink{}
+	makePkt := func(seq uint16, ts, ssrc uint32) []byte {
+		buf := make([]byte, 15)
+		buf[0] = 0x80
+		buf[1] = audioPayloadType
+		binary.BigEndian.PutUint16(buf[2:4], seq)
+		binary.BigEndian.PutUint32(buf[4:8], ts)
+		binary.BigEndian.PutUint32(buf[8:12], ssrc)
+		return buf
+	}
+
+	t0 := time.Date(2026, 12, 5, 17, 0, 0, 0, time.UTC)
+	p1 := makePkt(100, 48000, 0x11112222)
+	sink.normalizeRTP(p1, t0)
+	if seq := binary.BigEndian.Uint16(p1[2:4]); seq != 100 {
+		t.Fatalf("p1 seq = %d, want 100", seq)
+	}
+	if ssrc := binary.BigEndian.Uint32(p1[8:12]); ssrc != 0x11112222 {
+		t.Fatalf("p1 ssrc = %x, want 11112222", ssrc)
+	}
+
+	// Simulate controller mic restarting with a brand-new SSRC, seq=1, ts=960 after 100ms.
+	p2 := makePkt(1, 960, 0x99998888)
+	sink.normalizeRTP(p2, t0.Add(100*time.Millisecond))
+	if seq := binary.BigEndian.Uint16(p2[2:4]); seq != 101 {
+		t.Fatalf("p2 seq = %d, want 101", seq)
+	}
+	if ts := binary.BigEndian.Uint32(p2[4:8]); ts != 48000+4800 {
+		t.Fatalf("p2 ts = %d, want %d", ts, 48000+4800)
+	}
+	if ssrc := binary.BigEndian.Uint32(p2[8:12]); ssrc != 0x11112222 {
+		t.Fatalf("p2 ssrc = %x, want original 11112222", ssrc)
+	}
+
+	// Next packet on new SSRC continues smoothly.
+	p3 := makePkt(2, 1920, 0x99998888)
+	sink.normalizeRTP(p3, t0.Add(120*time.Millisecond))
+	if seq := binary.BigEndian.Uint16(p3[2:4]); seq != 102 {
+		t.Fatalf("p3 seq = %d, want 102", seq)
+	}
+	if ts := binary.BigEndian.Uint32(p3[4:8]); ts != 48000+4800+960 {
+		t.Fatalf("p3 ts = %d, want %d", ts, 48000+4800+960)
+	}
+}
+
+func TestProcessAlive(t *testing.T) {
+	if !processAlive(os.Getpid()) {
+		t.Fatal("current process must be reported alive")
+	}
+	if processAlive(0) || processAlive(-1) {
+		t.Fatal("invalid PID must not be reported alive")
+	}
 }

@@ -2,6 +2,7 @@ package capture
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -96,12 +97,15 @@ func MicStatus() (name, problem string) {
 		return "", ""
 	}
 	if cableIsDefaultPlayback && !hasSink {
-		return info.Name, cableDefaultProblem(info)
+		return info.Name, cableDefaultProblem(info, false)
 	}
 	return info.Name, ""
 }
 
-func cableDefaultProblem(info VirtualMicInfo) string {
+func cableDefaultProblem(info VirtualMicInfo, hasSink bool) string {
+	if hasSink {
+		return fmt.Sprintf("本机的默认播放设备是「%s」，与虚拟麦克风是同一条线，且自动切换默认播放设备未生效，请在 Windows 声音设置中将默认播放设备改为扬声器或耳机后重试。", info.RenderName)
+	}
 	return fmt.Sprintf("本机的默认播放设备是「%s」，与虚拟麦克风是同一条线，且没有其他可用的播放设备来转发本机声音，暂无法同时使用语音输入。", info.RenderName)
 }
 
@@ -359,6 +363,16 @@ type MicSink struct {
 	done       chan struct{}
 	closeOnce  sync.Once
 	onFeedback func()
+
+	rtpMu      sync.Mutex
+	rtpInit    bool
+	fixedSSRC  uint32
+	lastInSSRC uint32
+	seqOffset  uint16
+	tsOffset   uint32
+	lastOutSeq uint16
+	lastOutTS  uint32
+	lastPkt    time.Time
 }
 
 // StartMicSink switches the host's default Windows recording endpoint to the
@@ -370,13 +384,21 @@ func StartMicSink(parent context.Context, ffmpeg string, onFeedback func()) (*Mi
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
-	info, ok, cableDefault, _ := probeVirtualMic()
+	info, ok, cableDefault, hasSink := probeVirtualMic()
+	if !ok {
+		return nil, errors.New("未检测到虚拟麦克风驱动（如 VB-Audio Virtual Cable）")
+	}
+	if cableDefault && hasSink {
+		// Re-apply playback routing in case Windows or another app switched
+		// default playback back to the virtual cable mid-session.
+		EnsurePlaybackOffCable()
+		info, ok, cableDefault, hasSink = probeVirtualMic()
+	}
 	if !ok {
 		return nil, errors.New("未检测到虚拟麦克风驱动（如 VB-Audio Virtual Cable）")
 	}
 	if cableDefault {
-		// Session routing should already have moved system sound elsewhere.
-		return nil, errors.New(cableDefaultProblem(info))
+		return nil, errors.New(cableDefaultProblem(info, hasSink))
 	}
 
 	// Reserve a free loopback UDP port for FFmpeg's SDP/RTP input.
@@ -418,16 +440,52 @@ func (m *MicSink) WriteRTP(packet []byte) error {
 	if len(packet) < 12 || packet[0]>>6 != 2 {
 		return nil
 	}
+	select {
+	case <-m.done:
+		return io.ErrClosedPipe
+	default:
+	}
 	buf := make([]byte, len(packet))
 	copy(buf, packet)
-	// Normalize dynamic Opus payload type to 111 to match the decoder SDP.
+	// Normalize dynamic Opus payload type to 111 to match the decoder SDP, and
+	// bridge sequence/timestamp cleanly if the controller's mic changes SSRC.
 	buf[1] = (buf[1] & 0x80) | audioPayloadType
+	m.normalizeRTP(buf, time.Now())
 	_, err := m.udp.WriteToUDP(buf, m.target)
 	return err
 }
 
+func (m *MicSink) normalizeRTP(buf []byte, now time.Time) {
+	seq := binary.BigEndian.Uint16(buf[2:4])
+	ts := binary.BigEndian.Uint32(buf[4:8])
+	ssrc := binary.BigEndian.Uint32(buf[8:12])
+	m.rtpMu.Lock()
+	defer m.rtpMu.Unlock()
+	if !m.rtpInit {
+		m.rtpInit = true
+		m.fixedSSRC = ssrc
+		m.lastInSSRC = ssrc
+	} else if ssrc != m.lastInSSRC {
+		const frameTicks = 960 // Opus 20 ms at 48 kHz.
+		elapsedTicks := max(int64(frameTicks), now.Sub(m.lastPkt).Milliseconds()*48)
+		m.lastInSSRC = ssrc
+		m.seqOffset = m.lastOutSeq + 1 - seq
+		m.tsOffset = m.lastOutTS + uint32(elapsedTicks) - ts
+	}
+	outSeq := seq + m.seqOffset
+	outTS := ts + m.tsOffset
+	binary.BigEndian.PutUint16(buf[2:4], outSeq)
+	binary.BigEndian.PutUint32(buf[4:8], outTS)
+	binary.BigEndian.PutUint32(buf[8:12], m.fixedSSRC)
+	m.lastOutSeq, m.lastOutTS, m.lastPkt = outSeq, outTS, now
+}
+
 // Info returns the virtual audio cable being used.
 func (m *MicSink) Info() VirtualMicInfo { return m.info }
+
+// Done closes when the virtual microphone pipeline stops (either via Close or
+// an unexpected decoder/WASAPI exit).
+func (m *MicSink) Done() <-chan struct{} { return m.done }
 
 // Close stops microphone forwarding and restores the host's previous default mic.
 func (m *MicSink) Close() {
@@ -605,6 +663,9 @@ func (m *MicSink) run(ctx context.Context, ffmpeg string, decPort int, started c
 						go m.onFeedback()
 					}
 				} else if err := writeWASAPIFrames(ctx, client, renderClient, bufferFrames, frameBytes, data[:usable]); err != nil {
+					if ctx.Err() == nil {
+						slog.Warn("virtual mic WASAPI render failed", "err", err)
+					}
 					break
 				}
 			}
@@ -616,11 +677,11 @@ func (m *MicSink) run(ctx context.Context, ffmpeg string, decPort int, started c
 			}
 		}
 		if readErr != nil {
+			if ctx.Err() == nil {
+				slog.Warn("virtual mic decoder stream ended", "err", readErr, "stderr", strings.TrimSpace(string(diagnostics)))
+			}
 			break
 		}
-	}
-	if ctx.Err() == nil && len(diagnostics) > 0 {
-		slog.Warn("virtual mic decoder exited", "stderr", strings.TrimSpace(string(diagnostics)))
 	}
 }
 

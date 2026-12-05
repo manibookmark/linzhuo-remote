@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/pion/webrtc/v4"
 
@@ -12,6 +13,7 @@ import (
 
 type micSink interface {
 	WriteRTP([]byte) error
+	Done() <-chan struct{}
 	Close()
 }
 
@@ -79,6 +81,9 @@ func (s *session) handleMic(channel *webrtc.DataChannel, action string, length i
 	s.micWantMu.Lock()
 	s.micWant = want
 	s.micChannel = channel
+	if want {
+		s.micQuickExits = 0
+	}
 	s.micWantMu.Unlock()
 	go s.reconcileMic()
 	return true
@@ -144,7 +149,64 @@ func (s *session) reconcileMic() {
 		if s.host.logger != nil {
 			s.host.logger.Printf("[mic] 已开启远端语音输入")
 		}
+		if sink.Done() != nil {
+			go s.watchMicSink(sink)
+		}
 	}
+}
+
+// watchMicSink automatically restarts virtual microphone forwarding if the
+// underlying WASAPI render client or Opus decoder exits unexpectedly mid-session.
+func (s *session) watchMicSink(sink micSink) {
+	started := time.Now()
+	select {
+	case <-s.ctx.Done():
+		return
+	case <-sink.Done():
+	}
+	s.micSinkMu.Lock()
+	stillCurrent := s.micSink == sink
+	if stillCurrent {
+		s.micSink = nil
+	}
+	s.micSinkMu.Unlock()
+	if !stillCurrent || s.ctx.Err() != nil {
+		return
+	}
+	s.micWantMu.Lock()
+	want := s.micWant
+	ch := s.micChannel
+	if time.Since(started) >= 2*time.Second {
+		s.micQuickExits = 0
+	} else {
+		s.micQuickExits++
+	}
+	tooMany := s.micQuickExits >= 5
+	if tooMany {
+		s.micWant = false
+	}
+	s.micWantMu.Unlock()
+	if !want {
+		return
+	}
+	if tooMany {
+		if s.host.logger != nil {
+			s.host.logger.Printf("[mic] 远端语音输入连续异常中断，已停止自动重试")
+		}
+		if ch != nil && s.ctx.Err() == nil {
+			sendMicError(ch, "", "远端语音输入异常中断，请按 Ctrl+Alt+M 重新开启。")
+		}
+		return
+	}
+	if s.host.logger != nil {
+		s.host.logger.Printf("[mic] 远端语音输入意外中断，正在自动恢复")
+	}
+	select {
+	case <-s.ctx.Done():
+		return
+	case <-time.After(300 * time.Millisecond):
+	}
+	s.reconcileMic()
 }
 
 // micFeedback stops voice input after the sink detects a howling loop and

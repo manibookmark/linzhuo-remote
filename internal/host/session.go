@@ -33,13 +33,14 @@ type session struct {
 	audioMu     sync.Mutex
 	audioRun    *sessionAudio
 	audioClock  audioRTPClock
-	micOpMu     sync.Mutex
-	micWantMu   sync.Mutex
-	micWant     bool
-	micChannel  *webrtc.DataChannel
-	micSinkMu   sync.RWMutex
-	micSink     micSink
-	micPkts     atomic.Uint64
+	micOpMu       sync.Mutex
+	micWantMu     sync.Mutex
+	micWant       bool
+	micChannel    *webrtc.DataChannel
+	micQuickExits int
+	micSinkMu     sync.RWMutex
+	micSink       micSink
+	micPkts       atomic.Uint64
 	routingMu   sync.Mutex
 	routingDone bool
 	unroute     func()

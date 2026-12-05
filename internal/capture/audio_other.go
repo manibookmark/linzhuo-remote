@@ -7,6 +7,8 @@ import (
 	"errors"
 )
 
+var ErrAudioDeviceChanged = errors.New("audio playback device changed")
+
 func AudioAvailable() bool { return false }
 
 func StreamAudio(context.Context, string, func([]byte) error) error {

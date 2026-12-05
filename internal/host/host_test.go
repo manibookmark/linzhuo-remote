@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,6 +54,7 @@ func testLoopbackSession(t *testing.T, approvals bool) {
 	options := Options{
 		Listen:    netip.MustParseAddrPort("127.0.0.1:0"),
 		approvals: approvals,
+		routing:   func() func() { return func() {} },
 		onSession: func(active bool, _ string) { connected <- active },
 	}
 	if approvals {
@@ -606,7 +608,18 @@ func (d *testInput) ReleaseAll() {
 type testMicSink struct {
 	packets    chan []byte
 	closed     chan struct{}
+	done       chan struct{}
+	doneOnce   sync.Once
 	onFeedback func()
+}
+
+func newTestMicSink(onFeedback func()) *testMicSink {
+	return &testMicSink{
+		packets:    make(chan []byte, 8),
+		closed:     make(chan struct{}, 1),
+		done:       make(chan struct{}),
+		onFeedback: onFeedback,
+	}
 }
 
 func (m *testMicSink) WriteRTP(pkt []byte) error {
@@ -619,7 +632,16 @@ func (m *testMicSink) WriteRTP(pkt []byte) error {
 	return nil
 }
 
+func (m *testMicSink) Done() <-chan struct{} {
+	return m.done
+}
+
+func (m *testMicSink) crash() {
+	m.doneOnce.Do(func() { close(m.done) })
+}
+
 func (m *testMicSink) Close() {
+	m.doneOnce.Do(func() { close(m.done) })
 	select {
 	case m.closed <- struct{}{}:
 	default:
@@ -650,7 +672,7 @@ func TestLoopbackMicForwarding(t *testing.T) {
 			return func() { unrouted <- struct{}{} }
 		},
 		mic: func(_ context.Context, _ string, onFeedback func()) (micSink, error) {
-			sink := &testMicSink{packets: make(chan []byte, 8), closed: make(chan struct{}, 1), onFeedback: onFeedback}
+			sink := newTestMicSink(onFeedback)
 			micStarted <- sink
 			return sink, nil
 		},
@@ -924,10 +946,11 @@ func TestLoopbackTracklessReplaceTrackAndPlayoutDelay(t *testing.T) {
 	micStarted := make(chan *testMicSink, 4)
 
 	options := Options{
-		Listen: netip.MustParseAddrPort("127.0.0.1:0"),
-		audio:  audio.capture,
+		Listen:  netip.MustParseAddrPort("127.0.0.1:0"),
+		audio:   audio.capture,
+		routing: func() func() { return func() {} },
 		mic: func(_ context.Context, _ string, onFeedback func()) (micSink, error) {
-			sink := &testMicSink{packets: make(chan []byte, 8), closed: make(chan struct{}, 1), onFeedback: onFeedback}
+			sink := newTestMicSink(onFeedback)
 			micStarted <- sink
 			return sink, nil
 		},
@@ -1133,6 +1156,234 @@ func TestLoopbackTracklessReplaceTrackAndPlayoutDelay(t *testing.T) {
 	case <-sink2.packets:
 	case <-ctx.Done():
 		t.Fatal("host did not receive mic RTP after switching back")
+	}
+
+	disconnected, err := post(ctx, invite, "/disconnect", signaling.Disconnect{Session: answer.Session})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = disconnected.Body.Close()
+	cancel()
+	<-sendDone
+}
+
+// TestAudioAndMicAutoRecovery verifies that:
+//  1. When host system audio returns capture.ErrAudioDeviceChanged (e.g., Windows
+//     switched default playback device mid-session), the host seamlessly reopens
+//     capture and keeps streaming Opus RTP without sending audio-error.
+//  2. When the host's virtual microphone sink exits unexpectedly (e.g., WASAPI
+//     invalidation or FFmpeg restart), the host automatically reopens a new sink
+//     and resumes forwarding controller microphone RTP packets.
+func TestAudioAndMicAutoRecovery(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	ready := make(chan pairing.Invite, 1)
+	stopped := make(chan error, 1)
+	device := &testInput{events: make(chan input.Event, 4), released: make(chan struct{}, 1)}
+	micStarted := make(chan *testMicSink, 4)
+
+	var audioRuns int
+	audioCapture := func(actx context.Context, _ string, write func([]byte) error) error {
+		audioRuns++
+		if audioRuns == 1 {
+			// Emit first packet then simulate a Windows default playback device change.
+			if err := write([]byte{0x80, 111, 0, 1, 0, 0, 3, 0xc0, 0, 0, 0, 2, 0xf8, 0x11}); err != nil {
+				return err
+			}
+			return capture.ErrAudioDeviceChanged
+		}
+		// Second run resumes after device change with a fresh RTP clock.
+		if err := write([]byte{0x80, 111, 0, 1, 0, 0, 3, 0xc0, 0, 0, 0, 5, 0xf8, 0x22}); err != nil {
+			return err
+		}
+		<-actx.Done()
+		return actx.Err()
+	}
+
+	options := Options{
+		Listen:  netip.MustParseAddrPort("127.0.0.1:0"),
+		audio:   audioCapture,
+		routing: func() func() { return func() {} },
+		mic: func(_ context.Context, _ string, onFeedback func()) (micSink, error) {
+			sink := newTestMicSink(onFeedback)
+			micStarted <- sink
+			return sink, nil
+		},
+	}
+	go func() {
+		stopped <- serve(ctx, options, device, testVideo, log.New(io.Discard, "", 0), func(invite pairing.Invite, _ *host) {
+			ready <- invite
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-stopped:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(4 * time.Second):
+			t.Error("host did not shut down")
+		}
+	})
+
+	invite := <-ready
+
+	settings := webrtc.SettingEngine{}
+	settings.SetIncludeLoopbackCandidate(true)
+	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	settings.SetIPFilter(func(ip net.IP) bool { return ip.IsLoopback() })
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
+	peer, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+
+	audioPayloads := make(chan byte, 4)
+	peer.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		if track.Kind() != webrtc.RTPCodecTypeAudio {
+			return
+		}
+		for {
+			pkt, _, err := track.ReadRTP()
+			if err != nil {
+				return
+			}
+			if len(pkt.Payload) >= 2 {
+				audioPayloads <- pkt.Payload[1]
+			}
+		}
+	})
+
+	if _, err := peer.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
+		t.Fatal(err)
+	}
+	micCodec := webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2, SDPFmtpLine: "minptime=10;useinbandfec=1"}
+	micTrack, err := webrtc.NewTrackLocalStaticRTP(micCodec, "controller-mic", "lanremote-mic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.AddTransceiverFromTrack(micTrack, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionSendrecv}); err != nil {
+		t.Fatal(err)
+	}
+
+	control, err := peer.CreateDataChannel("control", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies := make(chan []byte, 8)
+	control.OnMessage(func(msg webrtc.DataChannelMessage) { replies <- msg.Data })
+
+	offer, err := peer.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gathered := webrtc.GatheringCompletePromise(peer)
+	if err := peer.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	<-gathered
+
+	response, err := post(ctx, invite, "/connect", signaling.Offer{Preset: "wifi", Offer: *peer.LocalDescription()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer signaling.Answer
+	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+		_ = response.Body.Close()
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if err := peer.SetRemoteDescription(answer.Answer); err != nil {
+		t.Fatal(err)
+	}
+
+	// Drain capabilities message.
+	select {
+	case <-replies:
+	case <-ctx.Done():
+		t.Fatal("capabilities not received")
+	}
+
+	// 1. Verify system audio recovers transparently across ErrAudioDeviceChanged.
+	if err := control.SendText(`{"type":"audio-start"}`); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []byte{0x11, 0x22} {
+		select {
+		case got := <-audioPayloads:
+			if got != want {
+				t.Fatalf("audio payload = %#x, want %#x", got, want)
+			}
+		case msg := <-replies:
+			t.Fatalf("unexpected control message during audio device recovery: %s", msg)
+		case <-ctx.Done():
+			t.Fatalf("did not receive audio payload %#x after device change", want)
+		}
+	}
+
+	// 2. Verify virtual mic sink auto-recovers after an unexpected crash.
+	sendDone := make(chan struct{})
+	go func() {
+		defer close(sendDone)
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		var seq uint16 = 1
+		var ts uint32 = 960
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				pkt := []byte{
+					0x80, 111, byte(seq >> 8), byte(seq),
+					byte(ts >> 24), byte(ts >> 16), byte(ts >> 8), byte(ts),
+					0, 0, 0, 7,
+					0xfc, 0x77, 0x88,
+				}
+				seq++
+				ts += 960
+				_, _ = micTrack.Write(pkt)
+			}
+		}
+	}()
+
+	if err := control.SendText(`{"type":"mic-start"}`); err != nil {
+		t.Fatal(err)
+	}
+	var sink1 *testMicSink
+	select {
+	case sink1 = <-micStarted:
+	case <-ctx.Done():
+		t.Fatal("initial mic sink did not start")
+	}
+	select {
+	case <-sink1.packets:
+	case <-ctx.Done():
+		t.Fatal("initial mic sink did not receive packets")
+	}
+
+	// Simulate an unexpected WASAPI/FFmpeg crash on the active mic sink.
+	sink1.crash()
+	var sink2 *testMicSink
+	select {
+	case sink2 = <-micStarted:
+	case <-ctx.Done():
+		t.Fatal("mic sink did not auto-restart after unexpected exit")
+	}
+	select {
+	case <-sink2.packets:
+	case <-ctx.Done():
+		t.Fatal("recovered mic sink did not receive packets")
+	}
+
+	// Ensure no audio-error or mic-error was emitted during seamless recovery.
+	select {
+	case msg := <-replies:
+		t.Fatalf("unexpected error emitted during seamless recovery: %s", msg)
+	default:
 	}
 
 	disconnected, err := post(ctx, invite, "/disconnect", signaling.Disconnect{Session: answer.Session})

@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -19,12 +21,19 @@ import (
 
 const audioPayloadType = 111
 
+// ErrAudioDeviceChanged indicates Windows' default playback device changed or
+// the WASAPI endpoint was invalidated so callers can reopen capture seamlessly.
+var ErrAudioDeviceChanged = errors.New("audio playback device changed")
+
 func AudioAvailable() bool { return true }
 
 // StreamAudio captures the default Windows playback endpoint and emits Opus RTP.
 func StreamAudio(parent context.Context, ffmpeg string, write func([]byte) error) error {
 	if err := parent.Err(); err != nil {
 		return err
+	}
+	if SessionAudioActive() {
+		EnsurePlaybackOffCable()
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -39,6 +48,7 @@ func StreamAudio(parent context.Context, ffmpeg string, write func([]byte) error
 	if err != nil {
 		return err
 	}
+	defer endpoint.enumerator.Release()
 	defer endpoint.client.Release()
 	defer endpoint.capture.Release()
 	listener := net.ListenConfig{Control: configureLoopbackSocket}
@@ -91,6 +101,9 @@ func StreamAudio(parent context.Context, ffmpeg string, write func([]byte) error
 	if parent.Err() != nil {
 		return parent.Err()
 	}
+	if errors.Is(readErr, ErrAudioDeviceChanged) {
+		return readErr
+	}
 	if transmitErr != nil && !errors.Is(transmitErr, context.Canceled) {
 		return transmitErr
 	}
@@ -104,10 +117,29 @@ func StreamAudio(parent context.Context, ffmpeg string, write func([]byte) error
 }
 
 type audioEndpoint struct {
+	enumerator                 *wca.IMMDeviceEnumerator
 	client                     *wca.IAudioClient
 	capture                    *wca.IAudioCaptureClient
+	deviceID                   string
+	deviceName                 string
+	cableRenderID              string
 	format                     string
 	rate, channels, frameBytes int
+}
+
+func isAudioDeviceInvalidated(err error) bool {
+	var oleErr *ole.OleError
+	if !errors.As(err, &oleErr) {
+		return false
+	}
+	switch uint32(oleErr.Code()) {
+	case 0x88890004, // AUDCLNT_E_DEVICE_INVALIDATED
+		0x8889000f, // AUDCLNT_E_ENDPOINT_CREATE_FAILED
+		0x88890010, // AUDCLNT_E_SERVICE_NOT_RUNNING
+		0x88890017: // AUDCLNT_E_RESOURCES_INVALIDATED
+		return true
+	}
+	return false
 }
 
 func openAudioEndpoint() (*audioEndpoint, error) {
@@ -116,17 +148,30 @@ func openAudioEndpoint() (*audioEndpoint, error) {
 	if err := wca.CoCreateInstance(wca.CLSID_MMDeviceEnumerator, 0, inprocServer, wca.IID_IMMDeviceEnumerator, &enumerator); err != nil {
 		return nil, fmt.Errorf("open Windows audio devices: %w", err)
 	}
-	defer enumerator.Release()
+	var endpoint *audioEndpoint
+	defer func() {
+		if endpoint == nil {
+			enumerator.Release()
+		}
+	}()
 	var device *wca.IMMDevice
 	if err := enumerator.GetDefaultAudioEndpoint(wca.ERender, wca.EConsole, &device); err != nil {
+		if isAudioDeviceInvalidated(err) {
+			return nil, fmt.Errorf("%w: %v", ErrAudioDeviceChanged, err)
+		}
 		return nil, fmt.Errorf("open the default playback device: %w", err)
 	}
+	var deviceID string
+	_ = device.GetId(&deviceID)
+	deviceName := endpointFriendlyName(device)
 	defer device.Release()
 	var client *wca.IAudioClient
 	if err := device.Activate(wca.IID_IAudioClient, inprocServer, nil, &client); err != nil {
+		if isAudioDeviceInvalidated(err) {
+			return nil, fmt.Errorf("%w: %v", ErrAudioDeviceChanged, err)
+		}
 		return nil, fmt.Errorf("activate the playback device: %w", err)
 	}
-	var endpoint *audioEndpoint
 	defer func() {
 		if endpoint == nil {
 			client.Release()
@@ -134,6 +179,9 @@ func openAudioEndpoint() (*audioEndpoint, error) {
 	}()
 	var wave *wca.WAVEFORMATEX
 	if err := client.GetMixFormat(&wave); err != nil {
+		if isAudioDeviceInvalidated(err) {
+			return nil, fmt.Errorf("%w: %v", ErrAudioDeviceChanged, err)
+		}
 		return nil, fmt.Errorf("get the playback format: %w", err)
 	}
 	if wave == nil {
@@ -146,14 +194,35 @@ func openAudioEndpoint() (*audioEndpoint, error) {
 	}
 	const sharedMode = 0
 	if err := client.Initialize(sharedMode, wca.AUDCLNT_STREAMFLAGS_LOOPBACK|wca.AUDCLNT_STREAMFLAGS_NOPERSIST, 1_000_000, 0, wave, nil); err != nil {
+		if isAudioDeviceInvalidated(err) {
+			return nil, fmt.Errorf("%w: %v", ErrAudioDeviceChanged, err)
+		}
 		return nil, fmt.Errorf("initialize playback loopback: %w", err)
 	}
 	var capture *wca.IAudioCaptureClient
 	if err := client.GetService(wca.IID_IAudioCaptureClient, &capture); err != nil {
+		if isAudioDeviceInvalidated(err) {
+			return nil, fmt.Errorf("%w: %v", ErrAudioDeviceChanged, err)
+		}
 		return nil, fmt.Errorf("open the playback loopback buffer: %w", err)
 	}
-	endpoint = &audioEndpoint{client: client, capture: capture, format: format, rate: int(wave.NSamplesPerSec),
-		channels: int(wave.NChannels), frameBytes: int(wave.NBlockAlign)}
+	cableRenderID := ""
+	if info, ok := matchVirtualMicPair(listEndpoints(enumerator, wca.ERender), listEndpoints(enumerator, wca.ECapture)); ok {
+		cableRenderID = info.RenderID
+	}
+	slog.Info("system audio playback capture opened", "device", deviceName, "rate", wave.NSamplesPerSec, "channels", wave.NChannels, "format", format)
+	endpoint = &audioEndpoint{
+		enumerator:    enumerator,
+		client:        client,
+		capture:       capture,
+		deviceID:      deviceID,
+		deviceName:    deviceName,
+		cableRenderID: cableRenderID,
+		format:        format,
+		rate:          int(wave.NSamplesPerSec),
+		channels:      int(wave.NChannels),
+		frameBytes:    int(wave.NBlockAlign),
+	}
 	return endpoint, nil
 }
 
@@ -181,12 +250,53 @@ func (a *audioEndpoint) copyPCM(ctx context.Context, output io.Writer) error {
 	ticker := time.NewTicker(8 * time.Millisecond)
 	defer ticker.Stop()
 	var pcm []byte
+	// WASAPI loopback emits zero packets when no host app plays sound. Feed
+	// real-time 20 ms silence frames after brief idle periods so Opus and
+	// WebRTC NetEq keep a continuous RTP clock across long quiet stretches.
+	silenceChunk := make([]byte, max(a.rate/50, 1)*a.frameBytes)
+	lastPCM := time.Now()
+	nextSilence := lastPCM
+	idle := false
+	lastDeviceCheck := lastPCM
+
 	for ctx.Err() == nil {
+		now := time.Now()
+		if a.enumerator != nil && a.deviceID != "" && now.Sub(lastDeviceCheck) >= time.Second {
+			lastDeviceCheck = now
+			if cur := defaultEndpointID(a.enumerator, wca.ERender, wca.EConsole); cur != "" && !strings.EqualFold(cur, a.deviceID) {
+				slog.Info("system audio default playback device changed; reopening capture", "from", a.deviceName)
+				return ErrAudioDeviceChanged
+			}
+			if SessionAudioActive() && a.cableRenderID != "" {
+				for _, role := range []uint32{wca.EConsole, wca.EMultimedia, wca.ECommunications} {
+					if strings.EqualFold(defaultEndpointID(a.enumerator, wca.ERender, role), a.cableRenderID) {
+						slog.Info("system audio default playback reverted to virtual mic cable; restoring routing")
+						return ErrAudioDeviceChanged
+					}
+				}
+			}
+		}
 		var frames uint32
 		if err := a.capture.GetNextPacketSize(&frames); err != nil {
+			if isAudioDeviceInvalidated(err) {
+				return fmt.Errorf("%w: %v", ErrAudioDeviceChanged, err)
+			}
 			return err
 		}
 		if frames == 0 {
+			if !idle && now.Sub(lastPCM) >= 50*time.Millisecond {
+				idle = true
+				nextSilence = now
+			}
+			if idle && !now.Before(nextSilence) {
+				if _, err := output.Write(silenceChunk); err != nil {
+					return err
+				}
+				nextSilence = nextSilence.Add(20 * time.Millisecond)
+				if now.Sub(nextSilence) > 100*time.Millisecond {
+					nextSilence = now
+				}
+			}
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -194,10 +304,16 @@ func (a *audioEndpoint) copyPCM(ctx context.Context, output io.Writer) error {
 				continue
 			}
 		}
+		idle = false
+		lastPCM = now
+
 		var data *byte
 		var flags uint32
 		var position, clock uint64
 		if err := a.capture.GetBuffer(&data, &frames, &flags, &position, &clock); err != nil {
+			if isAudioDeviceInvalidated(err) {
+				return fmt.Errorf("%w: %v", ErrAudioDeviceChanged, err)
+			}
 			return err
 		}
 		if frames > uint32(a.rate) {
@@ -215,6 +331,9 @@ func (a *audioEndpoint) copyPCM(ctx context.Context, output io.Writer) error {
 			copy(pcm, unsafe.Slice(data, size))
 		}
 		if err := a.capture.ReleaseBuffer(frames); err != nil {
+			if isAudioDeviceInvalidated(err) {
+				return fmt.Errorf("%w: %v", ErrAudioDeviceChanged, err)
+			}
 			return err
 		}
 		if _, err := output.Write(pcm); err != nil {

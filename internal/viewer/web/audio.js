@@ -146,7 +146,7 @@ function micTarget() {
   if (!voiceEnabled || !ctx || document.hidden) {
     return null;
   }
-  if (!ctx.ready || !ctx.micSupported || !ctx.micSender || !contexts.has(ctx.session)) {
+  if (!ctx.ready || !ctx.micSupported || ctx.micPausedError || !ctx.micSender || !contexts.has(ctx.session)) {
     return null;
   }
   return ctx;
@@ -300,6 +300,9 @@ export function voiceInputEnabled() {
 export function setVoiceInput(enabled) {
   voiceEnabled = Boolean(enabled);
   saveVoicePreference(voiceEnabled);
+  if (voiceEnabled && activeAudio) {
+    activeAudio.micPausedError = false;
+  }
   if (voiceEnabled && activeAudio?.ready && !activeAudio.micSupported) {
     show(activeAudio.micProblem || "对方电脑暂不支持语音输入：需要在对方电脑安装 VB-Audio Virtual Cable（设置中可下载）");
   } else if (activeAudio?.ready) {
@@ -312,6 +315,10 @@ export function setVoiceInput(enabled) {
 }
 
 export function toggleVoiceInput() {
+  if (voiceEnabled && activeAudio?.micPausedError) {
+    setVoiceInput(true);
+    return;
+  }
   setVoiceInput(!voiceEnabled);
 }
 
@@ -351,6 +358,7 @@ export function attachAudio(session) {
       manualMute: false,
       revision: 0,
       micSupported: false,
+      micPausedError: false,
       micDevice: "",
       micProblem: "",
       micSender: null,
@@ -361,6 +369,7 @@ export function attachAudio(session) {
   if (activeAudio && activeAudio !== ctx) {
     setSessionAudio(activeAudio, false, false);
   }
+  ctx.micPausedError = false;
   activeAudio = ctx;
   show();
   if (ctx.ready && ctx.supported && !ctx.manualMute) {
@@ -420,6 +429,11 @@ export function receiveAudio(session, track) {
     return;
   }
   ctx.player.srcObject = new MediaStream([track]);
+  track.addEventListener?.("unmute", () => {
+    if (activeAudio === ctx && ctx.enabled && ctx.player.paused) {
+      playPlayer(ctx);
+    }
+  });
   if (activeAudio === ctx && ctx.enabled) {
     playPlayer(ctx);
   }
@@ -439,8 +453,12 @@ export function audioError(session, message) {
   if (!ctx) {
     return;
   }
-  updateAudio(session, { supported: false });
+  ctx.enabled = false;
+  ctx.manualMute = true;
+  ctx.revision++;
+  pausePlayer(ctx);
   if (activeAudio === ctx) {
+    render();
     show(typeof message === "string" && message ? message : "对方电脑未能共享声音");
   }
 }
@@ -456,7 +474,9 @@ export function micError(session, message, reason = "") {
     // so the loop stops; the user can turn it back on with Ctrl+Alt+M.
     voiceEnabled = false;
   } else {
-    ctx.micSupported = false;
+    // Pause voice input for this session without permanently locking out retries
+    // via Ctrl+Alt+M or switching sessions if the host error was transient.
+    ctx.micPausedError = true;
   }
   if (activeAudio === ctx || reason === "feedback") {
     show(typeof message === "string" && message ? message : "对方电脑未能开启远端语音输入");
@@ -466,6 +486,10 @@ export function micError(session, message, reason = "") {
 }
 
 document.addEventListener("visibilitychange", () => {
+  void requestMicSync();
+});
+
+navigator.mediaDevices?.addEventListener?.("devicechange", () => {
   void requestMicSync();
 });
 
