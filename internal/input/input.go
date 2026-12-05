@@ -90,6 +90,8 @@ func (c *Controller) Apply(event Event) error {
 		return c.native.wheel(event)
 	case "release":
 		return c.releaseAll()
+	case "sas":
+		return c.native.sas()
 	default:
 		return fmt.Errorf("unknown input type %q", event.Type)
 	}

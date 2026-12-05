@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/netip"
@@ -24,35 +25,67 @@ import (
 	"lanremote/internal/pairing"
 )
 
+// ServiceBridge connects the Windows desktop shell's LinzhuoService SCM
+// lifecycle and elevated setup helper into host.Desktop.
+type ServiceBridge interface {
+	ServiceStatus() (installed, running bool)
+	SetupHeadless(ctx context.Context, installVDD, installService bool, ffmpegPath string) error
+	UninstallService(ctx context.Context) error
+}
+
+// ServiceStatusSnapshot is persisted to ProgramData\Linzhuo\service-status.json
+// by the LocalSystem LinzhuoService agent so a normal user GUI on the same PC
+// can inspect host state and nearby LAN peers without colliding on UDP 48732.
+type ServiceStatusSnapshot struct {
+	OwnerPID  int                `json:"ownerPid"`
+	UpdatedAt time.Time          `json:"updatedAt"`
+	State     string             `json:"state"`
+	Address   string             `json:"address,omitempty"`
+	Invite    string             `json:"invite,omitempty"`
+	Name      string             `json:"name"`
+	Devices   []discovery.Device `json:"devices"`
+}
+
 type DesktopStatus struct {
-	Available       bool                     `json:"available"`
-	State           string                   `json:"state"`
-	Invite          string                   `json:"invite,omitempty"`
-	Error           string                   `json:"error,omitempty"`
-	Detail          string                   `json:"detail,omitempty"`
-	RuntimeProgress *capture.RuntimeProgress `json:"runtimeProgress,omitempty"`
-	Address         string                   `json:"address,omitempty"`
-	Name            string                   `json:"name"`
-	Devices         []discovery.Device       `json:"devices"`
-	Request         *ApprovalRequest         `json:"request,omitempty"`
-	DiscoveryError  string                   `json:"discoveryError,omitempty"`
-	MicDevice       string                   `json:"micDevice,omitempty"`
-	MicProblem      string                   `json:"micProblem,omitempty"`
+	Available        bool                     `json:"available"`
+	State            string                   `json:"state"`
+	Invite           string                   `json:"invite,omitempty"`
+	Error            string                   `json:"error,omitempty"`
+	Detail           string                   `json:"detail,omitempty"`
+	RuntimeProgress  *capture.RuntimeProgress `json:"runtimeProgress,omitempty"`
+	Address          string                   `json:"address,omitempty"`
+	Name             string                   `json:"name"`
+	Devices          []discovery.Device       `json:"devices"`
+	Request          *ApprovalRequest         `json:"request,omitempty"`
+	DiscoveryError   string                   `json:"discoveryError,omitempty"`
+	MicDevice        string                   `json:"micDevice,omitempty"`
+	MicProblem       string                   `json:"micProblem,omitempty"`
+	VDDInstalled     bool                     `json:"vddInstalled"`
+	VDDDetail        string                   `json:"vddDetail,omitempty"`
+	ServiceInstalled bool                     `json:"serviceInstalled"`
+	ServiceRunning   bool                     `json:"serviceRunning"`
+	ServiceManaged   bool                     `json:"serviceManaged"`
 }
 
 // Desktop manages the discoverable host listener and its current session.
 type Desktop struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	name       string
-	mu            sync.Mutex
-	run           *desktopRun
-	status        DesktopStatus
-	updater       UpdateController
-	micInstalling bool
-	micChecked    time.Time
-	micDevice     string
-	micProblem    string
+	ctx            context.Context
+	cancel         context.CancelFunc
+	name           string
+	mu             sync.Mutex
+	run            *desktopRun
+	status         DesktopStatus
+	updater        UpdateController
+	serviceBridge  ServiceBridge
+	serviceMode    bool
+	micInstalling  bool
+	micChecked     time.Time
+	micDevice      string
+	micProblem     string
+	vddChecked     time.Time
+	vddInstalled   bool
+	vddDetail      string
+	headlessBusy   bool
 }
 
 type desktopRun struct {
@@ -72,6 +105,35 @@ func NewDesktop(ctx context.Context) *Desktop {
 	return d
 }
 
+// SetServiceBridge attaches the Windows SCM / headless setup bridge.
+func (d *Desktop) SetServiceBridge(b ServiceBridge) {
+	d.mu.Lock()
+	d.serviceBridge = b
+	d.mu.Unlock()
+}
+
+// SetServiceMode marks this Desktop instance as the LocalSystem service agent
+// itself so it persists shared status and peers snapshots to ProgramData.
+func (d *Desktop) SetServiceMode(enabled bool) {
+	d.mu.Lock()
+	d.serviceMode = enabled
+	d.mu.Unlock()
+}
+
+func (d *Desktop) serviceState() (installed, running bool) {
+	d.mu.Lock()
+	bridge := d.serviceBridge
+	svcMode := d.serviceMode
+	d.mu.Unlock()
+	if svcMode {
+		return true, true
+	}
+	if bridge == nil {
+		return false, false
+	}
+	return bridge.ServiceStatus()
+}
+
 func (d *Desktop) Status() DesktopStatus {
 	d.mu.Lock()
 	status := d.status
@@ -82,6 +144,9 @@ func (d *Desktop) Status() DesktopStatus {
 	}
 	needMicRefresh := d.micChecked.IsZero() || time.Since(d.micChecked) >= 5*time.Second
 	micDevice, micProblem := d.micDevice, d.micProblem
+	needVDDRefresh := d.vddChecked.IsZero() || time.Since(d.vddChecked) >= 5*time.Second
+	vddInstalled, vddDetail := d.vddInstalled, d.vddDetail
+	svcMode := d.serviceMode
 	d.mu.Unlock()
 	if needMicRefresh {
 		micDevice, micProblem = capture.MicStatus()
@@ -90,9 +155,36 @@ func (d *Desktop) Status() DesktopStatus {
 		d.micChecked = time.Now()
 		d.mu.Unlock()
 	}
+	if needVDDRefresh {
+		vddInstalled, vddDetail = capture.VDDStatus()
+		d.mu.Lock()
+		d.vddInstalled, d.vddDetail = vddInstalled, vddDetail
+		d.vddChecked = time.Now()
+		d.mu.Unlock()
+	}
+	svcInstalled, svcRunning := d.serviceState()
 	status.MicDevice, status.MicProblem = micDevice, micProblem
+	status.VDDInstalled, status.VDDDetail = vddInstalled, vddDetail
+	status.ServiceInstalled, status.ServiceRunning = svcInstalled, svcRunning
+	status.ServiceManaged = !svcMode && svcRunning
+
 	if search != nil {
 		status.Devices = search.Devices()
+	} else if status.ServiceManaged {
+		if snap, ok := readServiceStatusSnapshot(); ok {
+			if snap.State != "" {
+				status.State = snap.State
+			} else {
+				status.State = "waiting"
+			}
+			status.Address = snap.Address
+			status.Invite = snap.Invite
+			if snap.Devices != nil {
+				status.Devices = snap.Devices
+			}
+		} else {
+			status.State = "starting"
+		}
 	}
 	if listener != nil {
 		status.Request = listener.pendingRequest()
@@ -100,8 +192,30 @@ func (d *Desktop) Status() DesktopStatus {
 	return status
 }
 
-func (d *Desktop) Start() DesktopStatus {
+func (d *Desktop) discoveredDevices() []discovery.Device {
 	d.mu.Lock()
+	var search *discovery.Service
+	if d.run != nil && d.run.ctx.Err() == nil {
+		search = d.run.search
+	}
+	d.mu.Unlock()
+	if search != nil {
+		return search.Devices()
+	}
+	if snap, ok := readServiceStatusSnapshot(); ok && len(snap.Devices) > 0 {
+		return snap.Devices
+	}
+	return nil
+}
+
+func (d *Desktop) Start() DesktopStatus {
+	_, svcRunning := d.serviceState()
+	d.mu.Lock()
+	svcMode := d.serviceMode
+	if !svcMode && svcRunning {
+		d.mu.Unlock()
+		return d.Status()
+	}
 	if d.run == nil && d.ctx.Err() == nil {
 		ctx, cancel := context.WithCancel(d.ctx)
 		run := &desktopRun{ctx: ctx, cancel: cancel, done: make(chan struct{})}
@@ -156,6 +270,149 @@ func (d *Desktop) InstallVirtualMic(ctx context.Context) (DesktopStatus, error) 
 	}()
 	err := capture.InstallVBCable(ctx)
 	return d.Status(), err
+}
+
+// InstallVirtualDisplay downloads and installs the Microsoft WHQL-signed Parsec
+// Virtual Display Driver for headless Windows hosts.
+func (d *Desktop) InstallVirtualDisplay(ctx context.Context) (DesktopStatus, error) {
+	d.mu.Lock()
+	if d.headlessBusy {
+		d.mu.Unlock()
+		return d.Status(), errors.New("正在配置无显示器或虚拟屏组件，请稍候")
+	}
+	d.headlessBusy = true
+	bridge := d.serviceBridge
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		d.headlessBusy = false
+		d.vddChecked = time.Time{}
+		d.mu.Unlock()
+	}()
+	var err error
+	if bridge != nil {
+		err = bridge.SetupHeadless(ctx, true, false, "")
+	} else {
+		err = capture.InstallVDD(ctx)
+	}
+	return d.Status(), err
+}
+
+// SetupHeadless installs the Parsec Virtual Display Driver and/or registers the
+// LocalSystem LinzhuoService in a single elevated step. When the service starts,
+// the user-session host listener yields cleanly so there is no port collision.
+func (d *Desktop) SetupHeadless(ctx context.Context, installVDD, installService bool) (DesktopStatus, error) {
+	d.mu.Lock()
+	if d.headlessBusy {
+		d.mu.Unlock()
+		return d.Status(), errors.New("正在配置无人值守与虚拟显示器，请稍候")
+	}
+	bridge := d.serviceBridge
+	d.headlessBusy = true
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		d.headlessBusy = false
+		d.vddChecked = time.Time{}
+		d.mu.Unlock()
+	}()
+	if bridge == nil {
+		return d.Status(), errors.New("当前平台或运行方式不支持无人值守系统服务")
+	}
+	ffmpegPath := locateExistingFFmpeg()
+	if installService {
+		// Stop the user-session host first so LinzhuoService can bind UDP 48732
+		// cleanly on startup without any race.
+		d.Stop()
+		d.waitRunStopped(4 * time.Second)
+	}
+	err := bridge.SetupHeadless(ctx, installVDD, installService, ffmpegPath)
+	if err != nil && installService {
+		// If setup failed or user canceled UAC, restore the user-session host.
+		if _, running := d.serviceState(); !running {
+			d.Start()
+		}
+	}
+	return d.Status(), err
+}
+
+// UninstallService stops and removes the LocalSystem LinzhuoService and
+// resumes the normal user-session host listener.
+func (d *Desktop) UninstallService(ctx context.Context) (DesktopStatus, error) {
+	d.mu.Lock()
+	if d.headlessBusy {
+		d.mu.Unlock()
+		return d.Status(), errors.New("正在处理无人值守服务变更，请稍候")
+	}
+	bridge := d.serviceBridge
+	d.headlessBusy = true
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		d.headlessBusy = false
+		d.mu.Unlock()
+	}()
+	if bridge == nil {
+		return d.Status(), errors.New("当前不支持卸载系统服务")
+	}
+	if err := bridge.UninstallService(ctx); err != nil {
+		return d.Status(), err
+	}
+	d.Start()
+	return d.Status(), nil
+}
+
+func (d *Desktop) waitRunStopped(timeout time.Duration) {
+	d.mu.Lock()
+	run := d.run
+	d.mu.Unlock()
+	if run == nil {
+		return
+	}
+	select {
+	case <-run.done:
+	case <-time.After(timeout):
+	}
+}
+
+func readServiceStatusSnapshot() (ServiceStatusSnapshot, bool) {
+	path := diag.ServiceStatusPath()
+	if path == "" {
+		return ServiceStatusSnapshot{}, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ServiceStatusSnapshot{}, false
+	}
+	var snap ServiceStatusSnapshot
+	if json.Unmarshal(data, &snap) != nil {
+		return ServiceStatusSnapshot{}, false
+	}
+	if time.Since(snap.UpdatedAt) > 20*time.Second {
+		return ServiceStatusSnapshot{}, false
+	}
+	return snap, true
+}
+
+func writeServiceStatusSnapshot(path string, snap ServiceStatusSnapshot) {
+	if path == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	data, err := json.MarshalIndent(snap, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		_ = os.WriteFile(path, data, 0o644)
+	}
 }
 
 func (d *Desktop) statusFor(state string) DesktopStatus {
@@ -359,7 +616,7 @@ func desktopAddress(ctx context.Context) (netip.Addr, error) {
 	return choice.Addr, nil
 }
 
-func desktopFFmpeg(ctx context.Context, onProgress func(capture.RuntimeProgress)) (string, error) {
+func locateExistingFFmpeg() string {
 	name := "ffmpeg"
 	if runtime.GOOS == "windows" {
 		name = "ffmpeg.exe"
@@ -367,11 +624,39 @@ func desktopFFmpeg(ctx context.Context, onProgress func(capture.RuntimeProgress)
 	if executable, err := os.Executable(); err == nil {
 		packaged := filepath.Join(filepath.Dir(executable), "runtime", name)
 		if path, err := exec.LookPath(packaged); err == nil {
-			return path, nil
+			return path
+		}
+	}
+	if serviceDir := diag.ServiceDataDir(); serviceDir != "" {
+		if path, err := exec.LookPath(filepath.Join(serviceDir, "runtime", name)); err == nil {
+			return path
+		}
+		if data, err := os.ReadFile(filepath.Join(serviceDir, "config.json")); err == nil {
+			var cfg struct {
+				FFmpegPath string `json:"ffmpegPath"`
+			}
+			if json.Unmarshal(data, &cfg) == nil && cfg.FFmpegPath != "" {
+				if path, err := exec.LookPath(cfg.FFmpegPath); err == nil {
+					return path
+				}
+			}
 		}
 	}
 	if path, err := exec.LookPath(name); err == nil {
-		return path, nil
+		return path
+	}
+	if cache, err := os.UserCacheDir(); err == nil {
+		cached := filepath.Join(cache, "Linzhuo", "runtime", name)
+		if path, err := exec.LookPath(cached); err == nil {
+			return path
+		}
+	}
+	return ""
+}
+
+func desktopFFmpeg(ctx context.Context, onProgress func(capture.RuntimeProgress)) (string, error) {
+	if existing := locateExistingFFmpeg(); existing != "" {
+		return existing, nil
 	}
 	return capture.InstallFFmpeg(ctx, onProgress)
 }

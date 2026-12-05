@@ -265,6 +265,8 @@ func (n *nativeInput) reset() {
 	n.wheelX, n.wheelY = 0, 0
 }
 
+func (*nativeInput) sas() error { return nil }
+
 func (n *nativeInput) post(event uintptr, flags uint64) {
 	for _, modifier := range n.modifiers {
 		flags |= modifier

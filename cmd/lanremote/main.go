@@ -132,13 +132,19 @@ func runLogs(ctx context.Context, args []string) error {
 	// 1. Prefer the live peer snapshot written by a running Linzhuo desktop app
 	//    (avoids UDP port 48732 contention on Windows).
 	haveSnapshot := false
-	if snap, err := diag.ReadPeersSnapshot(diag.PeersSnapshotPath()); err == nil && time.Since(snap.UpdatedAt) < 2*time.Minute {
-		haveSnapshot = true
-		if snap.Self.Address != "" && snap.Self.Fingerprint != "" {
-			addPeer(snap.Self.Name, snap.Self.Address, snap.Self.Fingerprint, true)
+	for _, snapPath := range []string{diag.ServicePeersSnapshotPath(), diag.PeersSnapshotPath()} {
+		if snapPath == "" {
+			continue
 		}
-		for _, p := range snap.Peers {
-			addPeer(p.Name, p.Address, p.Fingerprint, false)
+		if snap, err := diag.ReadPeersSnapshot(snapPath); err == nil && time.Since(snap.UpdatedAt) < 2*time.Minute {
+			haveSnapshot = true
+			if snap.Self.Address != "" && snap.Self.Fingerprint != "" {
+				addPeer(snap.Self.Name, snap.Self.Address, snap.Self.Fingerprint, true)
+			}
+			for _, p := range snap.Peers {
+				addPeer(p.Name, p.Address, p.Fingerprint, false)
+			}
+			break
 		}
 	}
 

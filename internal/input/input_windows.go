@@ -3,6 +3,7 @@ package input
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"syscall"
 	"unsafe"
 )
@@ -49,16 +50,33 @@ type winInput struct {
 }
 
 type nativeInput struct {
-	sendInput      *syscall.LazyProc
-	wheelX, wheelY float64
+	sendInput         *syscall.LazyProc
+	openInputDesktop  *syscall.LazyProc
+	getThreadDesktop  *syscall.LazyProc
+	setThreadDesktop  *syscall.LazyProc
+	closeDesktop      *syscall.LazyProc
+	getCurrentThread  *syscall.LazyProc
+	sendSAS           *syscall.LazyProc
+	wheelX, wheelY    float64
 }
 
 func openNativeInput() (nativeInput, error) {
-	sendInput := syscall.NewLazyDLL("user32.dll").NewProc("SendInput")
+	u32 := syscall.NewLazyDLL("user32.dll")
+	k32 := syscall.NewLazyDLL("kernel32.dll")
+	sas := syscall.NewLazyDLL("sas.dll")
+	sendInput := u32.NewProc("SendInput")
 	if err := sendInput.Find(); err != nil {
 		return nativeInput{}, fmt.Errorf("load SendInput: %w", err)
 	}
-	return nativeInput{sendInput: sendInput}, nil
+	return nativeInput{
+		sendInput:        sendInput,
+		openInputDesktop: u32.NewProc("OpenInputDesktop"),
+		getThreadDesktop: u32.NewProc("GetThreadDesktop"),
+		setThreadDesktop: u32.NewProc("SetThreadDesktop"),
+		closeDesktop:     u32.NewProc("CloseDesktop"),
+		getCurrentThread: k32.NewProc("GetCurrentThreadId"),
+		sendSAS:          sas.NewProc("SendSAS"),
+	}, nil
 }
 
 func (n *nativeInput) move(event Event, _ int) error {
@@ -150,6 +168,14 @@ func (n *nativeInput) reset() {
 	n.wheelX, n.wheelY = 0, 0
 }
 
+func (n *nativeInput) sas() error {
+	if n.sendSAS == nil || n.sendSAS.Find() != nil {
+		return fmt.Errorf("系统不支持发送 Ctrl+Alt+Del（需开启无人值守系统服务）")
+	}
+	_, _, _ = n.sendSAS.Call(0) // FALSE = called from LocalSystem service
+	return nil
+}
+
 func (n *nativeInput) send(packets ...winInput) error {
 	_, err := n.sendBatch(packets)
 	return err
@@ -159,6 +185,35 @@ func (n *nativeInput) sendBatch(packets []winInput) (int, error) {
 	if len(packets) == 0 {
 		return 0, nil
 	}
+	// When running under LocalSystem (LinzhuoService), bind the calling thread
+	// to the active input desktop (e.g. Winlogon Lock Screen or UAC prompt) so
+	// SendInput can unlock Windows and click UAC prompts remotely.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	var origDesk, inputDesk uintptr
+	if n.openInputDesktop != nil && n.setThreadDesktop != nil && n.getThreadDesktop != nil && n.getCurrentThread != nil {
+		const desktopAllAccess = 0x000F01FF
+		if h, _, _ := n.openInputDesktop.Call(0, 0, desktopAllAccess); h != 0 {
+			tid, _, _ := n.getCurrentThread.Call()
+			orig, _, _ := n.getThreadDesktop.Call(tid)
+			if orig != 0 && orig != h {
+				if ok, _, _ := n.setThreadDesktop.Call(h); ok != 0 {
+					origDesk, inputDesk = orig, h
+				} else {
+					_, _, _ = n.closeDesktop.Call(h)
+				}
+			} else {
+				_, _, _ = n.closeDesktop.Call(h)
+			}
+		}
+	}
+	if origDesk != 0 {
+		defer func() {
+			_, _, _ = n.setThreadDesktop.Call(origDesk)
+			_, _, _ = n.closeDesktop.Call(inputDesk)
+		}()
+	}
+
 	sent, _, err := n.sendInput.Call(uintptr(len(packets)), uintptr(unsafe.Pointer(&packets[0])), unsafe.Sizeof(packets[0]))
 	if sent != uintptr(len(packets)) {
 		if err == syscall.Errno(0) {

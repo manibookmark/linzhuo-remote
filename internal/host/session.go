@@ -68,6 +68,8 @@ type session struct {
 	viewerRTTMs     atomic.Int32
 	viewerDecMs     atomic.Int32
 	viewerLink      atomic.Value
+	viewerW         int
+	viewerH         int
 	preset          string
 	qualityMu       sync.Mutex
 	qualityReq      string
@@ -179,7 +181,8 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 				MicProblem      string `json:"micProblem,omitempty"`
 				HostLink        string `json:"hostLink"`
 				LiveQuality     bool   `json:"liveQuality"`
-			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, micAvailable, micDevice, micProblem, string(s.host.link), true}
+				ServiceMode     bool   `json:"serviceMode,omitempty"`
+			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, micAvailable, micDevice, micProblem, string(s.host.link), true, capture.IsRunningAsSystem()}
 			payload, _ := json.Marshal(capabilities)
 			_ = channel.SendText(string(payload))
 			s.controlDC.Store(channel)
@@ -545,7 +548,36 @@ func (s *session) run(config capture.Config) {
 		currentPreset = "auto"
 	}
 	autoMode := isAutoPreset(currentPreset)
+
+	// On headless Windows hosts without a physical display, automatically attach
+	// the Parsec Virtual Display Driver at the optimal resolution matching the
+	// controller's screen, then cleanly detach it when this session ends.
+	var virtualTarget capture.DisplayModeSpec
+	if s.host.options.FFmpeg != "" {
+		_, _, gpu := capture.PrimaryDisplayInfo()
+		viewerLink := ""
+		if currentPreset == "auto-wifi" {
+			viewerLink = "wifi"
+		}
+		virtualTarget = capture.ChooseVirtualDisplayTarget(s.viewerW, s.viewerH, string(s.host.link), viewerLink, gpu)
+		if capture.NeedsVirtualDisplay() {
+			if installed, _ := capture.VDDStatus(); installed {
+				if lease, vErr := capture.AttachVirtualDisplay(s.ctx, virtualTarget); vErr == nil {
+					defer lease.Close()
+					if autoMode {
+						if refreshed, pErr := s.host.profile(currentPreset); pErr == nil {
+							config = refreshed
+						}
+					}
+				} else if s.host.logger != nil {
+					s.host.logger.Printf("[vdd] 自动挂载虚拟显示器失败: %v", vErr)
+				}
+			}
+		}
+	}
+
 	baseConfig := config
+	baseConfig.VirtualTarget = virtualTarget
 	// Always start at the full preset: a later step up restarts the encoder,
 	// which is a visible hiccup. The controller only steps down on real loss
 	// or sustained host/viewer encode-decode overload.

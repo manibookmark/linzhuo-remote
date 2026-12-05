@@ -62,8 +62,10 @@ type NodeReport struct {
 	Link       string     `json:"link,omitempty"`
 	State      string     `json:"state,omitempty"`
 	ActivePeer string     `json:"activePeer,omitempty"`
-	Display    string     `json:"display,omitempty"`
-	MicDevice  string     `json:"micDevice,omitempty"`
+	Display     string     `json:"display,omitempty"`
+	VDD         string     `json:"vdd,omitempty"`
+	ServiceMode bool       `json:"serviceMode,omitempty"`
+	MicDevice   string     `json:"micDevice,omitempty"`
 	MicProblem string     `json:"micProblem,omitempty"`
 	UptimeSec  int64      `json:"uptimeSec"`
 	Now        string     `json:"now"`
@@ -203,6 +205,33 @@ func PeersSnapshotPath() string {
 		return ""
 	}
 	return filepath.Join(cache, "Linzhuo", "peers.json")
+}
+
+// ServiceDataDir returns the shared ProgramData directory used by the Windows
+// unattended LinzhuoService (readable by both LocalSystem and normal users).
+func ServiceDataDir() string {
+	if pd := strings.TrimSpace(os.Getenv("ProgramData")); pd != "" {
+		return filepath.Join(pd, "Linzhuo")
+	}
+	return ""
+}
+
+// ServicePeersSnapshotPath returns the shared peers.json written by LinzhuoService.
+func ServicePeersSnapshotPath() string {
+	dir := ServiceDataDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "peers.json")
+}
+
+// ServiceStatusPath returns the shared service-status.json written by LinzhuoService.
+func ServiceStatusPath() string {
+	dir := ServiceDataDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "service-status.json")
 }
 
 // NormalizeMode clamps the requested log mode to "summary" or "raw".
@@ -367,7 +396,13 @@ func WritePeersSnapshot(path string, snap PeersSnapshot) error {
 	if path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dirMode := os.FileMode(0o700)
+	fileMode := os.FileMode(0o600)
+	if svcDir := ServiceDataDir(); svcDir != "" && strings.HasPrefix(strings.ToLower(path), strings.ToLower(svcDir)) {
+		dirMode = 0o755
+		fileMode = 0o644
+	}
+	if err := os.MkdirAll(filepath.Dir(path), dirMode); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(snap, "", "  ")
@@ -375,7 +410,7 @@ func WritePeersSnapshot(path string, snap PeersSnapshot) error {
 		return err
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	if err := os.WriteFile(tmp, data, fileMode); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
@@ -497,6 +532,17 @@ func FormatBundle(reports []NodeReport) string {
 		}
 		if r.Display != "" {
 			fmt.Fprintf(&b, "显示与桌面: %s\n", r.Display)
+		}
+		if r.VDD != "" || r.ServiceMode {
+			svcLabel := "普通用户模式"
+			if r.ServiceMode {
+				svcLabel = "无人值守系统服务 (LocalSystem)"
+			}
+			vddLabel := r.VDD
+			if vddLabel == "" {
+				vddLabel = "未安装"
+			}
+			fmt.Fprintf(&b, "运行模式: %s | 虚拟显示器: %s\n", svcLabel, vddLabel)
 		}
 		if r.MicDevice != "" || r.MicProblem != "" {
 			fmt.Fprintf(&b, "虚拟麦克风: %s (问题: %s)\n", r.MicDevice, r.MicProblem)

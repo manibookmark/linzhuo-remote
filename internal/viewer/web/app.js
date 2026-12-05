@@ -44,7 +44,9 @@ const remoteHud = document.querySelector("#remote-hud");
 const hudQualityBtn = document.querySelector("#hud-quality-btn");
 const hudQualityLabel = document.querySelector("#hud-quality-label");
 const hudQualityPopover = document.querySelector("#hud-quality-popover");
-const hudQualityOptions = [...document.querySelectorAll(".hud-quality-opt")];
+const hudQualityOptions = [...document.querySelectorAll(".hud-quality-opt[data-preset]")];
+const hudSasSep = document.querySelector("#hud-sas-sep");
+const hudSendSas = document.querySelector("#hud-send-sas");
 
 const PRESET_NAMES = {
   auto: "自动（推荐）",
@@ -490,6 +492,33 @@ function renderQualityHud(session) {
   hudQualityBtn.dataset.adapted = String(adapted);
   for (const opt of hudQualityOptions) {
     opt.setAttribute("aria-checked", String(opt.dataset.preset === key));
+  }
+  const canSas = Boolean(session?.serviceMode);
+  if (hudSasSep) {
+    hudSasSep.hidden = !canSas;
+  }
+  if (hudSendSas) {
+    hudSendSas.hidden = !canSas;
+  }
+}
+
+function sendSas(session) {
+  setQualityMenuOpen(false);
+  if (!session || session.control.readyState !== "open") {
+    showSwitchToast("正在等待连接就绪", true);
+    return;
+  }
+  if (!session.serviceMode) {
+    showSwitchToast("对方未开启无人值守系统服务，无法发送 Ctrl+Alt+Del", true);
+    return;
+  }
+  send(session.control, { type: "release" });
+  pressedKeys.clear();
+  if (send(session.control, { type: "sas" })) {
+    logClient("input", "sent Ctrl+Alt+Del (SAS)", session.name);
+    showSwitchToast("已向远程电脑发送 Ctrl+Alt+Del");
+  } else {
+    showSwitchToast("发送 Ctrl+Alt+Del 失败", true);
   }
 }
 
@@ -1007,10 +1036,12 @@ function monitorSession(session) {
             session.hostLink = message.hostLink;
           }
           session.liveQualitySupported = message.liveQuality === true;
+          session.serviceMode = message.serviceMode === true;
           session.positionedWheel = message.positionedWheel === true;
           session.filesSupported = message.files === true;
           session.fileReceiveSupported = message.fileReceive === true;
           if (active === session) {
+            renderQualityHud(session);
             updateFiles(session, { supported: session.filesSupported });
             updateInbox(session, { supported: session.fileReceiveSupported });
           }
@@ -1114,6 +1145,7 @@ async function connect(invite, preset, meta = {}) {
     preset: normalizePresetKey(preset),
     autoMode: preset === "auto" || preset === "auto-wifi",
     liveQualitySupported: false,
+    serviceMode: false,
     bitrateLevel: 0,
     perfLevel: 0,
     name: deriveName(invite, meta.name),
@@ -1197,11 +1229,20 @@ async function connect(invite, preset, meta = {}) {
       await detectViewerLink(session);
       requestedPreset = session.viewerLink === "wifi" ? "auto-wifi" : "auto";
     }
+    const dpr = Math.max(1, Number(window.devicePixelRatio) || 1);
+    const viewerWidth = Math.round((window.screen?.width || 0) * dpr);
+    const viewerHeight = Math.round((window.screen?.height || 0) * dpr);
     const postOffer = (chosenPreset) => fetch("/api/connect", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: session.abort.signal,
-      body: JSON.stringify({ invite, preset: chosenPreset, offer: peer.localDescription }),
+      body: JSON.stringify({
+        invite,
+        preset: chosenPreset,
+        offer: peer.localDescription,
+        viewerWidth,
+        viewerHeight,
+      }),
     });
     let response = await postOffer(requestedPreset);
     let result = await response.json();
@@ -1419,6 +1460,10 @@ for (const opt of hudQualityOptions) {
     applyLiveQuality(opt.dataset.preset || "auto");
   });
 }
+hudSendSas?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  sendSas(active);
+});
 document.addEventListener("pointerdown", (event) => {
   if (hudQualityPopover && !hudQualityPopover.hidden && !event.target?.closest?.(".hud-quality-slot")) {
     setQualityMenuOpen(false);
@@ -1622,6 +1667,13 @@ window.addEventListener("keydown", (event) => {
       if (!event.repeat) {
         toggleVoiceInput();
         renderMicHint();
+      }
+      return;
+    }
+    if (code === "End" && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey && active) {
+      event.preventDefault();
+      if (!event.repeat) {
+        sendSas(active);
       }
       return;
     }

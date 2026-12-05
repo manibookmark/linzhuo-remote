@@ -736,7 +736,12 @@ func TestLoopbackMicForwarding(t *testing.T) {
 		t.Fatal(err)
 	}
 	replies := make(chan []byte, 4)
-	control.OnMessage(func(msg webrtc.DataChannelMessage) { replies <- msg.Data })
+	control.OnMessage(func(msg webrtc.DataChannelMessage) {
+		if bytes.Contains(msg.Data, []byte(`"type":"stream"`)) {
+			return
+		}
+		replies <- msg.Data
+	})
 
 	offer, err := peer.CreateOffer(nil)
 	if err != nil {
@@ -1275,7 +1280,12 @@ func TestAudioAndMicAutoRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	replies := make(chan []byte, 8)
-	control.OnMessage(func(msg webrtc.DataChannelMessage) { replies <- msg.Data })
+	control.OnMessage(func(msg webrtc.DataChannelMessage) {
+		if bytes.Contains(msg.Data, []byte(`"type":"stream"`)) {
+			return
+		}
+		replies <- msg.Data
+	})
 
 	offer, err := peer.CreateOffer(nil)
 	if err != nil {

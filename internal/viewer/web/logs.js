@@ -100,8 +100,10 @@ export function initializeLanLogs(desktopKey) {
       cur.address || "",
       cur.link ? `网络:${cur.link}` : "",
       cur.state ? `状态:${cur.state}` : "",
+      cur.serviceMode ? "系统服务" : "",
       cur.activePeer ? `当前主控:${cur.activePeer}` : "",
       cur.display ? `桌面:${cur.display}` : "",
+      cur.vdd ? `虚拟屏:${cur.vdd}` : "",
       Array.isArray(cur.peers) ? `已发现${cur.peers.length}台` : "",
       `${Array.isArray(cur.lines) ? cur.lines.length : 0}/${cur.totalLines || 0}行`,
     ].filter(Boolean);

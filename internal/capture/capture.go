@@ -31,9 +31,10 @@ type Config struct {
 	Width       int
 	Height      int
 	FPS         int
-	BitrateKbps int
-	H264Level   int
-	nativeSize  bool
+	BitrateKbps   int
+	H264Level     int
+	VirtualTarget DisplayModeSpec
+	nativeSize    bool
 }
 
 // Start streams RTP until FFmpeg stops, write fails, or the context is canceled.
@@ -95,19 +96,74 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 	var failures []error
 	preferGDI := false
 	wakeRetried := false
+	var fallbackLease *VirtualDisplayLease
+	defer func() {
+		if fallbackLease != nil {
+			fallbackLease.Close()
+		}
+	}()
 	for ctx.Err() == nil {
+		targetDesktop := ""
+		activeDesk := ""
+		if runtime.GOOS == "windows" && IsRunningAsSystem() {
+			activeDesk = ActiveInputDesktop()
+			if activeDesk != "" && !strings.EqualFold(activeDesk, "Default") {
+				targetDesktop = `winsta0\` + activeDesk
+				preferGDI = true
+			}
+		}
+
+		// When running as LocalSystem, watch for desktop transitions
+		// (Winlogon <-> Default for lock-screen unlock or UAC prompts) and
+		// seamlessly switch FFmpeg without tearing down the WebRTC session.
+		iterCtx, iterCancel := context.WithCancel(ctx)
+		switchedDesktop := atomic.Bool{}
+		var watchDone chan struct{}
+		if runtime.GOOS == "windows" && IsRunningAsSystem() && activeDesk != "" {
+			watchDone = make(chan struct{})
+			go func(initial string) {
+				defer close(watchDone)
+				ticker := time.NewTicker(400 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-iterCtx.Done():
+						return
+					case <-ticker.C:
+						cur := ActiveInputDesktop()
+						if cur != "" && !strings.EqualFold(cur, initial) {
+							slog.Info("active Windows desktop switched, restarting capture seamlessly", "from", initial, "to", cur)
+							switchedDesktop.Store(true)
+							iterCancel()
+							return
+						}
+					}
+				}
+			}(activeDesk)
+		}
+
 		progressed := false
 		for _, encoder := range order {
 			if preferGDI && !encoder.useGDI && runtime.GOOS == "windows" {
 				continue
 			}
-			started, err := stream(ctx, config, encoder, write)
+			started, err := stream(iterCtx, config, encoder, targetDesktop, write)
 			if ctx.Err() != nil {
+				iterCancel()
+				if watchDone != nil {
+					<-watchDone
+				}
 				return ctx.Err()
+			}
+			if switchedDesktop.Load() {
+				progressed = true
+				preferGDI = false
+				failures = nil
+				break
 			}
 			if started {
 				progressed = true
-				slog.Warn("desktop capture interrupted, restarting", "encoder", encoder.name, "gdi", encoder.useGDI, "err", err)
+				slog.Warn("desktop capture interrupted, restarting", "encoder", encoder.name, "gdi", encoder.useGDI, "desktop", targetDesktop, "err", err)
 				// If ddagrab stalled or lost DXGI access, switch to gdigrab on retry.
 				if !encoder.useGDI && runtime.GOOS == "windows" {
 					preferGDI = true
@@ -120,12 +176,33 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 				slog.Warn("CUDA scaling unavailable, using CPU scaling from now on", "err", err)
 			}
 		}
+		iterCancel()
+		if watchDone != nil {
+			<-watchDone
+		}
 		if !progressed {
-			if preferGDI {
+			if preferGDI && targetDesktop == "" {
 				preferGDI = false
 				continue
 			}
 			joined := errors.Join(failures...)
+			// Headless fallback: if Windows reported a ghost adapter with no
+			// DXGI output and Parsec VDD is installed, attach a virtual monitor
+			// on demand and retry immediately.
+			if runtime.GOOS == "windows" && fallbackLease == nil && isNoDXGIOutputError(joined) {
+				if installed, _ := VDDStatus(); installed {
+					target := config.VirtualTarget
+					if target.Width < 640 || target.Height < 480 {
+						target = DisplayModeSpec{Width: min(max(config.Width, 1280), 3840), Height: min(max(config.Height, 720), 2160), Hz: min(max(config.FPS, 30), 60)}
+					}
+					if lease, vErr := AttachVirtualDisplay(ctx, target); vErr == nil {
+						fallbackLease = lease
+						failures = nil
+						preferGDI = false
+						continue
+					}
+				}
+			}
 			// If a sleeping unlocked monitor had not finished waking up yet,
 			// nudge Windows once more and retry before giving up.
 			if runtime.GOOS == "windows" && !wakeRetried && isAccessDeniedError(joined) {
@@ -148,7 +225,7 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(300 * time.Millisecond):
+		case <-time.After(200 * time.Millisecond):
 		}
 	}
 	return ctx.Err()
@@ -239,7 +316,7 @@ func listedEncoders(output string) map[string]bool {
 	return encoders
 }
 
-func stream(ctx context.Context, config Config, encoder encoderSettings, write func([]byte) error) (bool, error) {
+func stream(ctx context.Context, config Config, encoder encoderSettings, desktop string, write func([]byte) error) (bool, error) {
 	listener := net.ListenConfig{Control: configureLoopbackSocket}
 	conn, err := listener.ListenPacket(ctx, "udp4", "127.0.0.1:0")
 	if err != nil {
@@ -256,16 +333,14 @@ func stream(ctx context.Context, config Config, encoder encoderSettings, write f
 	defer cancel()
 	var stderr diagnosticTail
 	args := ffmpegArgs(runtime.GOOS, config, encoder, conn.LocalAddr().String())
-	slog.Info("starting FFmpeg capture", "bin", config.FFmpeg, "encoder", encoder.name, "gdi", encoder.useGDI, "native", config.nativeSize, "args", strings.Join(args, " "))
-	cmd := ffmpegCommand(processCtx, config.FFmpeg, args...)
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
+	slog.Info("starting FFmpeg capture", "bin", config.FFmpeg, "encoder", encoder.name, "gdi", encoder.useGDI, "native", config.nativeSize, "desktop", desktop, "args", strings.Join(args, " "))
+	waitProc, err := startFFmpegProcess(processCtx, config.FFmpeg, args, desktop, &stderr)
+	if err != nil {
 		return false, fmt.Errorf("start FFmpeg (%s): %w", encoder.name, err)
 	}
-	attachFFmpegProcess(cmd)
 	finished := make(chan error, 1)
 	go func() {
-		finished <- cmd.Wait()
+		finished <- waitProc()
 		_ = conn.Close()
 	}()
 	var readErr, writeErr error

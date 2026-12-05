@@ -31,6 +31,12 @@ const appTitle = "邻桌 Linzhuo"
 var user32 = windows.NewLazySystemDLL("user32.dll")
 
 func main() {
+	if handled, err := maybeRunSpecialMode(os.Args[1:]); handled {
+		if err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := run(); err != nil {
@@ -73,7 +79,11 @@ func run() error {
 	defer cancel()
 	go update.CleanupOldStages()
 	go host.CleanupClipboardCache()
-	launchURL, desktopHost, stop, err := viewer.StartDesktop(ctx)
+	_, serviceRunning := queryLinzhuoServiceStatus()
+	launchURL, desktopHost, stop, err := viewer.StartDesktopWithOptions(ctx, viewer.DesktopOptions{
+		ServiceBridge:     &winServiceBridge{},
+		SkipAutoStartHost: serviceRunning,
+	})
 	if err != nil {
 		return fmt.Errorf("无法启动本机界面：%w", err)
 	}

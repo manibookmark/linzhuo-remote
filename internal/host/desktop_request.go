@@ -20,14 +20,16 @@ import (
 func (d *Desktop) RequestConnection(ctx context.Context, id string) (string, error) {
 	d.mu.Lock()
 	run := d.run
-	if run == nil || run.ctx.Err() != nil || run.search == nil {
-		d.mu.Unlock()
-		return "", errors.New("自动发现当前不可用，请使用配对链接")
+	parentCtx := d.ctx
+	if run != nil && run.ctx.Err() == nil {
+		parentCtx = run.ctx
 	}
-	search := run.search
 	d.mu.Unlock()
 
-	devices := search.Devices()
+	devices := d.discoveredDevices()
+	if len(devices) == 0 {
+		return "", errors.New("自动发现当前不可用，请使用配对链接")
+	}
 	for _, device := range devices {
 		if device.ID != id {
 			continue
@@ -44,7 +46,7 @@ func (d *Desktop) RequestConnection(ctx context.Context, id string) (string, err
 		log.Printf("[viewer] 发起连接请求 -> %s (%s)", device.Name, device.Address)
 		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
-		stop := context.AfterFunc(run.ctx, cancel)
+		stop := context.AfterFunc(parentCtx, cancel)
 		defer stop()
 		invite, reqErr := requestConnection(ctx, peer, d.name)
 		if reqErr != nil {

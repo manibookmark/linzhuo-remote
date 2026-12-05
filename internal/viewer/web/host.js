@@ -62,6 +62,12 @@ const micActions = document.querySelector("#mic-actions");
 const installVBCableBtn = document.querySelector("#install-vbcable");
 const micInstallMsg = document.querySelector("#mic-install-msg");
 const openVBCableBtn = document.querySelector("#open-vbcable");
+const headlessBadge = document.querySelector("#headless-badge");
+const headlessStatus = document.querySelector("#headless-status");
+const headlessMsg = document.querySelector("#headless-msg");
+const headlessSetupAllBtn = document.querySelector("#headless-setup-all");
+const headlessInstallVDDBtn = document.querySelector("#headless-install-vdd");
+const headlessUninstallSvcBtn = document.querySelector("#headless-uninstall-svc");
 const shortcutPrevBtn = document.querySelector("#shortcut-prev-btn");
 const shortcutNextBtn = document.querySelector("#shortcut-next-btn");
 const shortcutResetBtn = document.querySelector("#shortcut-reset");
@@ -101,6 +107,7 @@ let observedRequest = "";
 let hostAction = "";
 let hostActionError = "";
 let micInstalling = false;
+let headlessBusy = false;
 let initialized = false;
 let pageAvailable = true;
 let switchShortcuts = loadSwitchShortcuts();
@@ -305,16 +312,18 @@ function render() {
     localName.textContent = name;
     localName.title = name;
   }
-  const label = localLabels[phase];
+  const label = status.serviceManaged
+    ? (phase === "connected" ? "正在被控制（系统服务）" : phase === "starting" ? "系统服务启动中" : "无人值守服务运行中")
+    : localLabels[phase];
   if (localStateText.textContent !== label) {
     localStateText.textContent = label;
   }
   localState.dataset.state = phase;
   hostSettings.hidden = !status.available;
-  startButton.hidden = phase !== "idle" && phase !== "starting";
+  startButton.hidden = Boolean(status.serviceManaged) || (phase !== "idle" && phase !== "starting");
   startButton.disabled = phase === "starting";
   startButton.textContent = phase === "starting" ? "开启中…" : "开启被控";
-  stopButton.hidden = !accepting && phase !== "stopping";
+  stopButton.hidden = Boolean(status.serviceManaged) || (!accepting && phase !== "stopping");
   stopButton.disabled = phase === "stopping";
   stopButton.textContent = phase === "stopping" ? "暂停中…" : "暂停被控";
 
@@ -392,6 +401,81 @@ function render() {
       if (installVBCableBtn) {
         installVBCableBtn.disabled = micInstalling;
         installVBCableBtn.textContent = micInstalling ? "正在下载并安装…" : "一键安装虚拟麦克风";
+      }
+    }
+  }
+  if (headlessBadge && headlessStatus) {
+    const svcRunning = Boolean(status.serviceRunning);
+    const svcInstalled = Boolean(status.serviceInstalled);
+    const vddOk = Boolean(status.vddInstalled);
+    const vddInfo = status.vddDetail || "Parsec VDD";
+    if (svcRunning && vddOk) {
+      headlessBadge.textContent = "已就绪";
+      headlessBadge.style.color = "var(--success)";
+      headlessStatus.textContent = `无人值守系统服务运行中，且已就绪虚拟显示器（${vddInfo}）。支持开机自启、锁屏输密码、UAC 管理员弹窗及退出 RDP 后直连；无物理显示器时连接后自动按主控端最佳分辨率创建虚拟屏，断开后自动卸载。`;
+      if (headlessSetupAllBtn) {
+        headlessSetupAllBtn.hidden = true;
+      }
+      if (headlessInstallVDDBtn) {
+        headlessInstallVDDBtn.hidden = true;
+      }
+      if (headlessUninstallSvcBtn) {
+        headlessUninstallSvcBtn.hidden = false;
+        headlessUninstallSvcBtn.disabled = headlessBusy;
+        headlessUninstallSvcBtn.textContent = headlessBusy ? "正在关闭服务…" : "关闭无人值守服务";
+      }
+    } else if (svcRunning && !vddOk) {
+      headlessBadge.textContent = "服务运行中 · 未装虚拟屏";
+      headlessBadge.style.color = "var(--warning)";
+      headlessStatus.textContent = "无人值守系统服务已在后台运行。若这台电脑没有接物理显示器，请点击下方安装微软 WHQL 签名虚拟显示器驱动（505 KB），连接时自动匹配主控端最佳分辨率。";
+      if (headlessSetupAllBtn) {
+        headlessSetupAllBtn.hidden = true;
+      }
+      if (headlessInstallVDDBtn) {
+        headlessInstallVDDBtn.hidden = false;
+        headlessInstallVDDBtn.disabled = headlessBusy;
+        headlessInstallVDDBtn.textContent = headlessBusy ? "正在安装虚拟显示器…" : "一键安装虚拟显示器";
+      }
+      if (headlessUninstallSvcBtn) {
+        headlessUninstallSvcBtn.hidden = false;
+        headlessUninstallSvcBtn.disabled = headlessBusy;
+        headlessUninstallSvcBtn.textContent = headlessBusy ? "正在关闭服务…" : "关闭无人值守服务";
+      }
+    } else if (!svcRunning && vddOk) {
+      headlessBadge.textContent = "虚拟屏已就绪";
+      headlessBadge.style.color = "var(--accent-text)";
+      headlessStatus.textContent = `已检测到虚拟显示器驱动（${vddInfo}）。如需开机免登录、锁屏输密码、点击 UAC 弹窗或在退出 RDP 后仍可直接远控，建议点击下方开启无人值守系统服务。`;
+      if (headlessSetupAllBtn) {
+        headlessSetupAllBtn.hidden = false;
+        headlessSetupAllBtn.disabled = headlessBusy;
+        headlessSetupAllBtn.textContent = headlessBusy ? "正在开启无人值守服务…" : "开启无人值守系统服务";
+      }
+      if (headlessInstallVDDBtn) {
+        headlessInstallVDDBtn.hidden = true;
+      }
+      if (headlessUninstallSvcBtn) {
+        headlessUninstallSvcBtn.hidden = !svcInstalled;
+        headlessUninstallSvcBtn.disabled = headlessBusy;
+        headlessUninstallSvcBtn.textContent = headlessBusy ? "正在关闭服务…" : "关闭无人值守服务";
+      }
+    } else {
+      headlessBadge.textContent = "仅被控时需要";
+      headlessBadge.style.color = "var(--muted)";
+      headlessStatus.textContent = "主控电脑无需安装。当这台被控电脑无物理显示器、需要开机/锁屏/UAC 远程操作，或退出 RDP 后仍能直连时，点击下方一键安装微软 WHQL 签名虚拟显示器（505 KB）并开启系统服务（在管理员弹窗点一次「是」即可）。连接时按主控屏幕与网络自动匹配最佳分辨率，断开自动卸载。";
+      if (headlessSetupAllBtn) {
+        headlessSetupAllBtn.hidden = false;
+        headlessSetupAllBtn.disabled = headlessBusy;
+        headlessSetupAllBtn.textContent = headlessBusy ? "正在配置无人值守与虚拟屏…" : "一键开启无人值守与虚拟屏";
+      }
+      if (headlessInstallVDDBtn) {
+        headlessInstallVDDBtn.hidden = false;
+        headlessInstallVDDBtn.disabled = headlessBusy;
+        headlessInstallVDDBtn.textContent = headlessBusy ? "正在安装虚拟显示器…" : "仅安装虚拟显示器";
+      }
+      if (headlessUninstallSvcBtn) {
+        headlessUninstallSvcBtn.hidden = !svcInstalled;
+        headlessUninstallSvcBtn.disabled = headlessBusy;
+        headlessUninstallSvcBtn.textContent = headlessBusy ? "正在关闭服务…" : "关闭无人值守服务";
       }
     }
   }
@@ -711,6 +795,93 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
     }
   });
   openVBCableBtn?.addEventListener("click", () => windowAction("open-vbcable"));
+  headlessSetupAllBtn?.addEventListener("click", async () => {
+    if (headlessBusy) {
+      return;
+    }
+    headlessBusy = true;
+    const needVDD = !status.vddInstalled;
+    if (headlessMsg) {
+      headlessMsg.dataset.error = "false";
+      showMessage(headlessMsg, needVDD
+        ? "正在配置虚拟显示器与无人值守系统服务（请在弹出的管理员授权窗口点「是」）…"
+        : "正在启动无人值守系统服务（请在弹出的管理员授权窗口点「是」）…");
+    }
+    render();
+    try {
+      const next = await hostRequest("headless/setup", { installVDD: needVDD, installService: true }, AbortSignal.timeout(95000));
+      updateStatus(next);
+      if (headlessMsg) {
+        headlessMsg.dataset.error = "false";
+        showMessage(headlessMsg, "无人值守系统服务已就绪！现在即使无显示器、退出 RDP 或处于锁屏状态，其他设备也可以直接通过邻桌连接。");
+      }
+    } catch (error) {
+      if (headlessMsg) {
+        headlessMsg.dataset.error = "true";
+        showMessage(headlessMsg, errorText(error, "开启无人值守模式未完成，请确认已同意管理员授权后重试。"));
+      }
+    } finally {
+      headlessBusy = false;
+      render();
+      void refresh();
+    }
+  });
+  headlessInstallVDDBtn?.addEventListener("click", async () => {
+    if (headlessBusy) {
+      return;
+    }
+    headlessBusy = true;
+    if (headlessMsg) {
+      headlessMsg.dataset.error = "false";
+      showMessage(headlessMsg, "正在下载并安装 Parsec WHQL 签名虚拟显示器驱动（请在弹出的管理员授权窗口点「是」）…");
+    }
+    render();
+    try {
+      const next = await hostRequest("vdd/install", {}, AbortSignal.timeout(95000));
+      updateStatus(next);
+      if (headlessMsg) {
+        headlessMsg.dataset.error = "false";
+        showMessage(headlessMsg, "虚拟显示器驱动已安装并写入自动分辨率预设，连接无显示器电脑时将自动按主控最佳分辨率挂载。");
+      }
+    } catch (error) {
+      if (headlessMsg) {
+        headlessMsg.dataset.error = "true";
+        showMessage(headlessMsg, errorText(error, "虚拟显示器驱动安装未完成，请重试。"));
+      }
+    } finally {
+      headlessBusy = false;
+      render();
+      void refresh();
+    }
+  });
+  headlessUninstallSvcBtn?.addEventListener("click", async () => {
+    if (headlessBusy) {
+      return;
+    }
+    headlessBusy = true;
+    if (headlessMsg) {
+      headlessMsg.dataset.error = "false";
+      showMessage(headlessMsg, "正在停止并移除无人值守系统服务（请在管理员授权窗口点「是」）…");
+    }
+    render();
+    try {
+      const next = await hostRequest("headless/uninstall", {}, AbortSignal.timeout(65000));
+      updateStatus(next);
+      if (headlessMsg) {
+        headlessMsg.dataset.error = "false";
+        showMessage(headlessMsg, "已关闭无人值守系统服务，已切回普通应用内被控模式。");
+      }
+    } catch (error) {
+      if (headlessMsg) {
+        headlessMsg.dataset.error = "true";
+        showMessage(headlessMsg, errorText(error, "关闭无人值守系统服务失败，请重试。"));
+      }
+    } finally {
+      headlessBusy = false;
+      render();
+      void refresh();
+    }
+  });
   shortcutPrevBtn?.addEventListener("click", () => beginShortcutRecording("prev"));
   shortcutNextBtn?.addEventListener("click", () => beginShortcutRecording("next"));
   shortcutResetBtn?.addEventListener("click", () => {

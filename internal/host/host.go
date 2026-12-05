@@ -300,9 +300,11 @@ func (h *host) connect(w http.ResponseWriter, r *http.Request) {
 		signaling.Error(w, http.StatusBadRequest, "画质选项或连接描述无效")
 		return
 	}
+	viewerW, viewerH := parseScreenHeader(r.Header.Get("X-Linzhuo-Screen"))
 	ctx, cancel := context.WithCancel(h.ctx)
 	s := &session{host: h, id: rand.Text(), ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		connected: make(chan struct{}), control: make(chan *webrtc.DataChannel, 1), source: source, token: token, preset: request.Preset}
+		connected: make(chan struct{}), control: make(chan *webrtc.DataChannel, 1), source: source, token: token,
+		preset: request.Preset, viewerW: viewerW, viewerH: viewerH}
 	s.viewerRTTMs.Store(-1)
 	s.viewerDecMs.Store(-1)
 	h.mu.Lock()
@@ -383,6 +385,21 @@ func (h *host) disconnect(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func parseScreenHeader(raw string) (int, int) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 24 {
+		return 0, 0
+	}
+	var w, h int
+	if _, err := fmt.Sscanf(raw, "%dx%d", &w, &h); err != nil {
+		return 0, 0
+	}
+	if w < 640 || w > 7680 || h < 480 || h > 4320 {
+		return 0, 0
+	}
+	return w, h
 }
 
 func (h *host) profile(preset string) (capture.Config, error) {

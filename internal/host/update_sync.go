@@ -156,13 +156,8 @@ func (d *Desktop) TriggerPeerUpdates(ctx context.Context, targetIDs []string, in
 }
 
 func (d *Desktop) syncPeerUpdates(ctx context.Context, targetIDs []string, method string, install bool) []PeerUpdateResult {
-	d.mu.Lock()
-	var search *discovery.Service
-	if d.run != nil && d.run.ctx.Err() == nil {
-		search = d.run.search
-	}
-	d.mu.Unlock()
-	if search == nil {
+	devices := d.discoveredDevices()
+	if len(devices) == 0 {
 		return []PeerUpdateResult{}
 	}
 
@@ -175,7 +170,7 @@ func (d *Desktop) syncPeerUpdates(ctx context.Context, targetIDs []string, metho
 	}
 
 	var selected []discovery.Device
-	for _, dev := range search.Devices() {
+	for _, dev := range devices {
 		if want == nil || want[dev.ID] {
 			selected = append(selected, dev)
 		}

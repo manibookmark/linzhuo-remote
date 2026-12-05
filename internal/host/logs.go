@@ -56,24 +56,27 @@ func (h *host) nodeReport(mode string, linesLimit int) diag.NodeReport {
 	}
 	micDevice, micProblem := capture.MicStatus()
 	displayInfo := capture.DesktopDiagnostics().Format()
+	_, vddDetail := capture.VDDStatus()
 	var peers []diag.PeerInfo
 	if h.options.peers != nil {
 		peers = h.options.peers()
 	}
 	lines, total := diag.ReadLines(mode, linesLimit)
 	return diag.NodeReport{
-		Device:     name,
-		Version:    update.BuildVersion,
-		OS:         runtime.GOOS,
-		Arch:       runtime.GOARCH,
-		PID:        os.Getpid(),
-		Address:    h.invite.Address.String(),
-		Link:       string(h.link),
-		State:      state,
-		ActivePeer: activePeer,
-		Display:    displayInfo,
-		MicDevice:  micDevice,
-		MicProblem: micProblem,
+		Device:      name,
+		Version:     update.BuildVersion,
+		OS:          runtime.GOOS,
+		Arch:        runtime.GOARCH,
+		PID:         os.Getpid(),
+		Address:     h.invite.Address.String(),
+		Link:        string(h.link),
+		State:       state,
+		ActivePeer:  activePeer,
+		Display:     displayInfo,
+		VDD:         vddDetail,
+		ServiceMode: capture.IsRunningAsSystem(),
+		MicDevice:   micDevice,
+		MicProblem:  micProblem,
 		UptimeSec:  diag.UptimeSeconds(),
 		Now:        time.Now().Format(time.RFC3339),
 		LogPath:    diag.LogFile(),
@@ -107,16 +110,46 @@ func discoveryPeers(search *discovery.Service) []diag.PeerInfo {
 
 func (d *Desktop) syncPeersSnapshot(ctx context.Context, self diag.PeerInfo, search *discovery.Service) {
 	path := diag.PeersSnapshotPath()
+	d.mu.Lock()
+	svcMode := d.serviceMode
+	d.mu.Unlock()
+	svcPeersPath := ""
+	svcStatusPath := ""
+	if svcMode {
+		svcPeersPath = diag.ServicePeersSnapshotPath()
+		svcStatusPath = diag.ServiceStatusPath()
+		if svcPeersPath != "" {
+			path = svcPeersPath
+		}
+	}
 	if path == "" {
 		return
 	}
 	pid := os.Getpid()
 	defer diag.RemovePeersSnapshotIfOwner(path, pid)
+	if svcStatusPath != "" {
+		defer func() { _ = os.Remove(svcStatusPath) }()
+	}
 
 	lastKey := ""
 	var lastWrite time.Time
 	writeIfNeeded := func(force bool) {
+		devs := search.Devices()
 		peers := discoveryPeers(search)
+		if svcStatusPath != "" {
+			d.mu.Lock()
+			st := d.status
+			d.mu.Unlock()
+			writeServiceStatusSnapshot(svcStatusPath, ServiceStatusSnapshot{
+				OwnerPID:  pid,
+				UpdatedAt: time.Now(),
+				State:     st.State,
+				Address:   st.Address,
+				Invite:    st.Invite,
+				Name:      d.name,
+				Devices:   devs,
+			})
+		}
 		keyBytes, _ := json.Marshal(peers)
 		key := string(keyBytes)
 		if !force && key == lastKey && time.Since(lastWrite) < 30*time.Second {
@@ -200,6 +233,17 @@ func (d *Desktop) CollectLogs(ctx context.Context, target, mode string, linesLim
 	}
 
 	peers := discoveryPeers(search)
+	if len(peers) == 0 {
+		for _, dev := range d.discoveredDevices() {
+			peers = append(peers, diag.PeerInfo{
+				ID:          dev.ID,
+				Name:        dev.Name,
+				Address:     dev.Address,
+				Fingerprint: dev.Fingerprint,
+				MAC:         dev.MAC,
+			})
+		}
+	}
 	var selected []diag.PeerInfo
 	if strings.EqualFold(target, "all") {
 		selected = peers

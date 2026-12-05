@@ -170,6 +170,11 @@
                   <span class="hud-quality-opt-main">流畅省资源</span>
                   <span class="hud-quality-opt-sub">720p · 30fps · 2.5 Mbps</span>
                 </button>
+                <div id="hud-sas-sep" class="hud-menu-sep" hidden></div>
+                <button id="hud-send-sas" class="hud-quality-opt" type="button" role="menuitem" hidden>
+                  <span class="hud-quality-opt-main">发送 Ctrl+Alt+Del</span>
+                  <span class="hud-quality-opt-sub">唤醒锁屏 / 安全桌面（Ctrl+Alt+End）</span>
+                </button>
               </div>
             </div>
           </div>
@@ -287,6 +292,20 @@
           <div id="mic-actions" class="update-actions" hidden>
             <button id="install-vbcable" class="btn-primary btn-sm" type="button">一键安装虚拟麦克风</button>
             <button id="open-vbcable" class="btn-ghost btn-sm" type="button">官网手动下载</button>
+          </div>
+        </section>
+
+        <section id="headless-settings" class="settings-block" aria-labelledby="headless-title">
+          <div class="settings-block-head">
+            <h3 id="headless-title">无显示器 / 无人值守模式（仅被控端需要）</h3>
+            <span id="headless-badge" class="version-tag">检测中…</span>
+          </div>
+          <p id="headless-status" class="section-desc">当这台电脑没有接物理显示器、需要开机/锁屏直接连入，或退出 Windows 远程桌面（RDP）后仍保持可远控时，点击下方一键开启系统服务与虚拟显示器（连接时自动匹配主控端最佳分辨率，断开后自动卸载）。</p>
+          <p id="headless-msg" class="copy-feedback" role="status" hidden></p>
+          <div id="headless-actions" class="update-actions">
+            <button id="headless-setup-all" class="btn-primary btn-sm" type="button">一键开启无人值守与虚拟屏</button>
+            <button id="headless-install-vdd" class="btn-subtle btn-sm" type="button" hidden>仅安装虚拟显示器</button>
+            <button id="headless-uninstall-svc" class="btn-danger-subtle btn-sm" type="button" hidden>关闭无人值守服务</button>
           </div>
         </section>
 

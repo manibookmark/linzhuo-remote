@@ -50,14 +50,22 @@ func localServer(port uint16, desktop *desktopEndpoints) (*http.Server, *net.TCP
 	routes := http.NewServeMux()
 	routes.HandleFunc("POST /api/connect", func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
-			Invite string `json:"invite"`
+			Invite       string `json:"invite"`
+			ViewerWidth  int    `json:"viewerWidth,omitempty"`
+			ViewerHeight int    `json:"viewerHeight,omitempty"`
 			signaling.Offer
 		}
 		if err := signaling.ReadJSON(w, r, &request); err != nil {
 			signaling.Error(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		forward(w, r, request.Invite, "/connect", request.Offer)
+		var headers map[string]string
+		if request.ViewerWidth >= 640 && request.ViewerHeight >= 480 {
+			headers = map[string]string{
+				"X-Linzhuo-Screen": fmt.Sprintf("%dx%d", request.ViewerWidth, request.ViewerHeight),
+			}
+		}
+		forwardWithHeaders(w, r, request.Invite, "/connect", request.Offer, headers)
 	})
 	routes.HandleFunc("POST /api/disconnect", func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -125,6 +133,10 @@ func serveLocal(ctx context.Context, server *http.Server, listener net.Listener)
 }
 
 func forward(w http.ResponseWriter, r *http.Request, rawInvite string, path string, value any) {
+	forwardWithHeaders(w, r, rawInvite, path, value, nil)
+}
+
+func forwardWithHeaders(w http.ResponseWriter, r *http.Request, rawInvite string, path string, value any, extraHeaders map[string]string) {
 	invite, err := pairing.Parse(rawInvite)
 	if err != nil {
 		signaling.Error(w, http.StatusBadRequest, err.Error())
@@ -143,6 +155,9 @@ func forward(w http.ResponseWriter, r *http.Request, rawInvite string, path stri
 	}
 	request.Header.Set("Authorization", "Bearer "+invite.Token)
 	request.Header.Set("Content-Type", "application/json")
+	for k, v := range extraHeaders {
+		request.Header.Set(k, v)
+	}
 	response, err := peerClient(invite, 14*time.Second).Do(request)
 	if err != nil {
 		log.Printf("[viewer] POST https://%s%s 网络错误: %v", invite.Address, path, err)

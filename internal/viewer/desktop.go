@@ -14,11 +14,27 @@ import (
 	"lanremote/internal/signaling"
 )
 
+// DesktopOptions configures optional platform integrations for StartDesktopWithOptions.
+type DesktopOptions struct {
+	ServiceBridge     host.ServiceBridge
+	SkipAutoStartHost bool
+}
+
 // StartDesktop starts the loopback server for the desktop shell and its host controls.
 // The shell navigates to the complete launch URL. stop waits for an active host to exit.
 func StartDesktop(ctx context.Context) (launchURL string, desktopHost *host.Desktop, stop func(), err error) {
+	return StartDesktopWithOptions(ctx, DesktopOptions{})
+}
+
+// StartDesktopWithOptions starts the desktop loopback server with optional
+// Windows unattended service integration.
+func StartDesktopWithOptions(ctx context.Context, opts DesktopOptions) (launchURL string, desktopHost *host.Desktop, stop func(), err error) {
 	ctx, cancel := context.WithCancel(ctx)
-	desktop := &desktopEndpoints{key: rand.Text(), host: host.NewDesktop(ctx)}
+	dHost := host.NewDesktop(ctx)
+	if opts.ServiceBridge != nil {
+		dHost.SetServiceBridge(opts.ServiceBridge)
+	}
+	desktop := &desktopEndpoints{key: rand.Text(), host: dHost}
 	const preferredDesktopPort = 48733
 	server, listener, origin, err := localServer(preferredDesktopPort, desktop)
 	if err != nil {
@@ -30,7 +46,9 @@ func StartDesktop(ctx context.Context) (launchURL string, desktopHost *host.Desk
 		return "", nil, nil, err
 	}
 	server.WriteTimeout = 30 * time.Second
-	desktop.host.Start()
+	if !opts.SkipAutoStartHost {
+		desktop.host.Start()
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -67,6 +85,63 @@ func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
 	routes.HandleFunc("GET /api/host/sync-update", d.authorized(origin, d.syncUpdateStatus))
 	routes.HandleFunc("POST /api/host/sync-update", d.authorized(origin, d.syncUpdateTrigger))
 	routes.HandleFunc("POST /api/host/mic/install", d.authorized(origin, d.installVirtualMic))
+	routes.HandleFunc("POST /api/host/vdd/install", d.authorized(origin, d.installVirtualDisplay))
+	routes.HandleFunc("POST /api/host/headless/setup", d.authorized(origin, d.setupHeadless))
+	routes.HandleFunc("POST /api/host/headless/uninstall", d.authorized(origin, d.uninstallService))
+}
+
+func (d *desktopEndpoints) installVirtualDisplay(w http.ResponseWriter, r *http.Request) {
+	var payload *struct{}
+	if err := signaling.ReadJSON(w, r, &payload); err != nil || payload == nil {
+		signaling.Error(w, http.StatusBadRequest, "请求内容无效")
+		return
+	}
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(95 * time.Second))
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	status, err := d.host.InstallVirtualDisplay(ctx)
+	if err != nil {
+		signaling.Error(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeDesktopStatus(w, status)
+}
+
+func (d *desktopEndpoints) setupHeadless(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		InstallVDD     bool `json:"installVDD"`
+		InstallService bool `json:"installService"`
+	}
+	if err := signaling.ReadJSON(w, r, &req); err != nil {
+		signaling.Error(w, http.StatusBadRequest, "请求参数无效")
+		return
+	}
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(95 * time.Second))
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	status, err := d.host.SetupHeadless(ctx, req.InstallVDD, req.InstallService)
+	if err != nil {
+		signaling.Error(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeDesktopStatus(w, status)
+}
+
+func (d *desktopEndpoints) uninstallService(w http.ResponseWriter, r *http.Request) {
+	var payload *struct{}
+	if err := signaling.ReadJSON(w, r, &payload); err != nil || payload == nil {
+		signaling.Error(w, http.StatusBadRequest, "请求内容无效")
+		return
+	}
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(65 * time.Second))
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	status, err := d.host.UninstallService(ctx)
+	if err != nil {
+		signaling.Error(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeDesktopStatus(w, status)
 }
 
 func (d *desktopEndpoints) installVirtualMic(w http.ResponseWriter, r *http.Request) {
