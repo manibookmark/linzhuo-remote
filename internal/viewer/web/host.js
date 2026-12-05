@@ -370,7 +370,7 @@ function render() {
     } else if (status.micDevice) {
       micBadge.textContent = "已就绪";
       micBadge.style.color = "var(--success)";
-      micStatus.textContent = `已检测到虚拟麦克风驱动（${status.micDevice}）。默认关闭，远控时按 Ctrl+Alt+M 开启后，主控电脑的麦克风会作为被控电脑的语音输入；关闭、切换设备或断开后自动恢复原麦克风。两台电脑离得近时请戴耳机。`;
+      micStatus.textContent = `已检测到虚拟麦克风驱动（${status.micDevice}）。被控时自动使用主控电脑的麦克风作为语音输入，本机声音转到主控电脑播放（本机扬声器临时静音），断开后自动恢复原设备。`;
       micActions.hidden = true;
     } else {
       micBadge.textContent = "未安装驱动";

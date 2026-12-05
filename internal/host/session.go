@@ -39,6 +39,9 @@ type session struct {
 	micSinkMu   sync.RWMutex
 	micSink     micSink
 	micPkts     atomic.Uint64
+	routingMu   sync.Mutex
+	routingDone bool
+	unroute     func()
 	connected   chan struct{}
 	control     chan *webrtc.DataChannel
 	channelMu   sync.Mutex
@@ -146,6 +149,7 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 	switch channel.Label() {
 	case "control":
 		channel.OnOpen(func() {
+			s.prepareAudioRouting()
 			micAvailable, micDevice, micProblem := s.host.micInfo()
 			capabilities := struct {
 				Type            string `json:"type"`
@@ -579,6 +583,7 @@ func (s *session) close() {
 	s.cancel()
 	s.stopAudio()
 	s.stopMic()
+	s.restoreAudioRouting()
 	s.eventMu.Lock()
 	s.host.input.ReleaseAll()
 	s.eventMu.Unlock()

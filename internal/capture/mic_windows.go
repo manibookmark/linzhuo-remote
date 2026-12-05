@@ -91,18 +91,18 @@ func MicDeviceName() string {
 // MicStatus returns the detected virtual mic driver name and, when it cannot
 // be used safely, a user-facing explanation.
 func MicStatus() (name, problem string) {
-	info, ok, cableIsDefaultPlayback := probeVirtualMic()
+	info, ok, cableIsDefaultPlayback, hasSink := probeVirtualMic()
 	if !ok {
 		return "", ""
 	}
-	if cableIsDefaultPlayback {
+	if cableIsDefaultPlayback && !hasSink {
 		return info.Name, cableDefaultProblem(info)
 	}
 	return info.Name, ""
 }
 
 func cableDefaultProblem(info VirtualMicInfo) string {
-	return fmt.Sprintf("本机的默认播放设备是「%s」，与虚拟麦克风是同一条线，开启语音输入会把本机声音混进麦克风并产生回声。请在 Windows 声音设置中把默认播放设备改为扬声器或耳机后再使用。", info.RenderName)
+	return fmt.Sprintf("本机的默认播放设备是「%s」，与虚拟麦克风是同一条线，且没有其他可用的播放设备来转发本机声音，暂无法同时使用语音输入。", info.RenderName)
 }
 
 // MicRenderDeviceID returns the WASAPI render endpoint ID used to feed the virtual mic, or "".
@@ -117,35 +117,22 @@ func MicRenderDeviceID() string {
 // FindVirtualMic inspects active Windows audio endpoints for a loopback virtual
 // audio cable (VB-Audio Virtual Cable, VB-Cable A-D, or Virtual Audio Cable).
 func FindVirtualMic() (VirtualMicInfo, bool) {
-	info, ok, _ := probeVirtualMic()
+	info, ok, _, _ := probeVirtualMic()
 	return info, ok
 }
 
-func probeVirtualMic() (VirtualMicInfo, bool, bool) {
+func probeVirtualMic() (VirtualMicInfo, bool, bool, bool) {
 	var info VirtualMicInfo
-	var ok, isDefault bool
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-		if err := coInitMultithreaded(); err != nil {
-			return
-		}
-		defer ole.CoUninitialize()
-		const inprocServer = 1
-		var enumerator *wca.IMMDeviceEnumerator
-		if err := wca.CoCreateInstance(wca.CLSID_MMDeviceEnumerator, 0, inprocServer, wca.IID_IMMDeviceEnumerator, &enumerator); err != nil {
-			return
-		}
-		defer enumerator.Release()
-		info, ok = matchVirtualMicPair(listEndpoints(enumerator, wca.ERender), listEndpoints(enumerator, wca.ECapture))
+	var ok, isDefault, hasSink bool
+	onCOMThread(func(enumerator *wca.IMMDeviceEnumerator) {
+		renders := listEndpoints(enumerator, wca.ERender)
+		info, ok = matchVirtualMicPair(renders, listEndpoints(enumerator, wca.ECapture))
 		if ok {
 			isDefault = cableIsDefaultPlayback(enumerator, info)
+			hasSink = pickSessionSink(renders, info.RenderID) != ""
 		}
-	}()
-	<-done
-	return info, ok, isDefault
+	})
+	return info, ok, isDefault, hasSink
 }
 
 // cableIsDefaultPlayback reports whether Windows currently plays system sound
@@ -383,11 +370,12 @@ func StartMicSink(parent context.Context, ffmpeg string, onFeedback func()) (*Mi
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
-	info, ok, cableDefault := probeVirtualMic()
+	info, ok, cableDefault, _ := probeVirtualMic()
 	if !ok {
 		return nil, errors.New("未检测到虚拟麦克风驱动（如 VB-Audio Virtual Cable）")
 	}
 	if cableDefault {
+		// Session routing should already have moved system sound elsewhere.
 		return nil, errors.New(cableDefaultProblem(info))
 	}
 

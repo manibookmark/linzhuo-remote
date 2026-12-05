@@ -38,6 +38,7 @@ type Options struct {
 	downloads string
 	audio     audioCaptureFunc
 	mic       micStartFunc
+	routing   func() func()
 	onSession func(connected bool, problem string)
 }
 
@@ -58,6 +59,9 @@ type host struct {
 	audio   audioCaptureFunc
 	logger  *log.Logger
 	link    netinfo.Link
+	// routeAudio prepares host speakers and the virtual mic for a session and
+	// returns a function that restores them; nil when audio is simulated.
+	routeAudio func() func()
 	mu      sync.Mutex
 	active  *session
 	pending *pendingApproval
@@ -141,8 +145,10 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 		link: netinfo.LinkOf(address.Addr()),
 	}
 	h.audio = options.audio
+	h.routeAudio = options.routing
 	if h.audio == nil && capture.AudioAvailable() {
 		h.audio = capture.StreamAudio
+		h.routeAudio = capture.PrepareSessionAudio
 	}
 	routes := http.NewServeMux()
 	routes.HandleFunc("POST /connect", h.connect)

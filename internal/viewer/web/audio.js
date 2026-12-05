@@ -1,15 +1,16 @@
 const button = document.querySelector("#audio-toggle");
 const feedback = document.querySelector("#audio-feedback");
 
-const VOICE_KEY = "linzhuo.voiceInput.v2";
+const VOICE_KEY = "linzhuo.voiceInput.v3";
 
 const contexts = new WeakMap();
 let activeAudio = null;
 let feedbackTimer = 0;
 let stateListener = null;
 
-// Remote voice input is opt-in: the controller microphone is only opened
-// while the user has switched it on, and only feeds the visible session.
+// Remote voice input is on by default like dedicated remote desktop tools; the
+// controller microphone only feeds the visible session and is released when
+// the user turns it off (Ctrl+Alt+M) or no session is shown.
 let voiceEnabled = loadVoicePreference();
 let sourceMicTrack = null;
 let micOwner = null;
@@ -17,9 +18,9 @@ let micQueue = Promise.resolve();
 
 function loadVoicePreference() {
   try {
-    return localStorage.getItem(VOICE_KEY) === "on";
+    return localStorage.getItem(VOICE_KEY) !== "off";
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -264,7 +265,6 @@ async function syncMicOnce() {
     track = await openSourceMic();
   } catch (error) {
     voiceEnabled = false;
-    saveVoicePreference(false);
     show(error instanceof Error && error.message ? error.message : "无法打开本机麦克风");
     notify();
     return;
@@ -302,8 +302,8 @@ export function setVoiceInput(enabled) {
   saveVoicePreference(voiceEnabled);
   if (voiceEnabled && activeAudio?.ready && !activeAudio.micSupported) {
     show(activeAudio.micProblem || "对方电脑暂不支持语音输入：需要在对方电脑安装 VB-Audio Virtual Cable（设置中可下载）");
-  } else if (voiceEnabled && activeAudio?.ready) {
-    show("麦克风语音输入已开启。两台电脑挨得很近时请戴耳机，避免回声");
+  } else if (activeAudio?.ready) {
+    show(voiceEnabled ? "麦克风语音输入已开启" : "麦克风语音输入已关闭（Ctrl+Alt+M 可重新开启）");
   } else {
     show();
   }
@@ -452,10 +452,9 @@ export function micError(session, message, reason = "") {
   }
   ctx.micEnabled = false;
   if (reason === "feedback") {
-    // Howling was detected on the host: switch voice input off everywhere so
-    // the next connection does not start the loop again.
+    // Howling was detected on the host: switch voice input off for this run
+    // so the loop stops; the user can turn it back on with Ctrl+Alt+M.
     voiceEnabled = false;
-    saveVoicePreference(false);
   } else {
     ctx.micSupported = false;
   }

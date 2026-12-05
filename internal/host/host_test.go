@@ -638,10 +638,16 @@ func TestLoopbackMicForwarding(t *testing.T) {
 	device := &testInput{events: make(chan input.Event, 4), released: make(chan struct{}, 1)}
 	audio := &testAudio{started: make(chan struct{}, 2), stopped: make(chan struct{}, 1)}
 	micStarted := make(chan *testMicSink, 4)
+	routed := make(chan struct{}, 2)
+	unrouted := make(chan struct{}, 2)
 
 	options := Options{
 		Listen: netip.MustParseAddrPort("127.0.0.1:0"),
 		audio:  audio.capture,
+		routing: func() func() {
+			routed <- struct{}{}
+			return func() { unrouted <- struct{}{} }
+		},
 		mic: func(_ context.Context, _ string, onFeedback func()) (micSink, error) {
 			sink := &testMicSink{packets: make(chan []byte, 8), closed: make(chan struct{}, 1), onFeedback: onFeedback}
 			micStarted <- sink
@@ -886,6 +892,14 @@ func TestLoopbackMicForwarding(t *testing.T) {
 	case <-sink3.closed:
 	default:
 		t.Fatal("disconnect did not close active mic sink before returning")
+	}
+	if len(routed) != 1 {
+		t.Fatalf("session audio routing applied %d times, want 1", len(routed))
+	}
+	select {
+	case <-unrouted:
+	default:
+		t.Fatal("disconnect did not restore host audio routing")
 	}
 	cancel()
 	<-sendDone

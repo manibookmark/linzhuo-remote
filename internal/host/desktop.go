@@ -64,6 +64,8 @@ func NewDesktop(ctx context.Context) *Desktop {
 	ctx, cancel := context.WithCancel(ctx)
 	d := &Desktop{ctx: ctx, cancel: cancel, name: computerName()}
 	d.status = d.statusFor("idle")
+	// Undo speaker/default-device changes left by a session that was killed.
+	go capture.RestorePendingAudioRouting()
 	return d
 }
 

@@ -170,6 +170,29 @@ func (s *session) stopMic() {
 	s.reconcileMic()
 }
 
+// prepareAudioRouting routes host sound like dedicated remote desktop tools:
+// host speakers go silent locally, system sound streams to the controller, and
+// the virtual cable carries only the controller's voice.
+func (s *session) prepareAudioRouting() {
+	s.routingMu.Lock()
+	defer s.routingMu.Unlock()
+	if s.routingDone || s.host.routeAudio == nil || s.ctx.Err() != nil {
+		return
+	}
+	s.routingDone = true
+	s.unroute = s.host.routeAudio()
+}
+
+func (s *session) restoreAudioRouting() {
+	s.routingMu.Lock()
+	defer s.routingMu.Unlock()
+	s.routingDone = true
+	if s.unroute != nil {
+		s.unroute()
+		s.unroute = nil
+	}
+}
+
 func sendMicError(channel *webrtc.DataChannel, reason, message string) {
 	payload, _ := json.Marshal(struct {
 		Type    string `json:"type"`
