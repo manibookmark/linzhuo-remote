@@ -34,6 +34,7 @@ type Config struct {
 	BitrateKbps   int
 	H264Level      int
 	VirtualTarget  DisplayModeSpec
+	VDDAttached    bool
 	nativeSize     bool
 	useDXGIAdapter bool
 	dxgiAdapter    int
@@ -138,7 +139,7 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 		iterConfig := config
 		if runtime.GOOS == "windows" {
 			target, ok := resolveDXGITarget(config.Display)
-			if !ok && fallbackLease == nil {
+			if !ok && !config.VDDAttached && fallbackLease == nil {
 				if installed, _ := VDDStatus(); installed {
 					vTarget := config.VirtualTarget
 					if vTarget.Width < 640 || vTarget.Height < 480 {
@@ -213,7 +214,7 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 			}
 			// Before settling for black-screen gdigrab on a headless host whose
 			// ddagrab failed with no DXGI output, give Parsec VDD a chance first.
-			if encoder.useGDI && sawNoDXGI && fallbackLease == nil && runtime.GOOS == "windows" {
+			if encoder.useGDI && sawNoDXGI && !config.VDDAttached && fallbackLease == nil && runtime.GOOS == "windows" {
 				if installed, _ := VDDStatus(); installed {
 					break
 				}
@@ -266,7 +267,7 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 			// Headless fallback: if Windows reported a ghost adapter with no
 			// DXGI output and Parsec VDD is installed, attach a virtual monitor
 			// on demand and retry immediately.
-			if runtime.GOOS == "windows" && fallbackLease == nil && isNoDXGIOutputError(joined) {
+			if runtime.GOOS == "windows" && !config.VDDAttached && fallbackLease == nil && isNoDXGIOutputError(joined) {
 				if installed, _ := VDDStatus(); installed {
 					target := config.VirtualTarget
 					if target.Width < 640 || target.Height < 480 {

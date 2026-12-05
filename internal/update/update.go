@@ -22,9 +22,10 @@ import (
 
 var (
 	// BuildVersion and PublicKey are provided at build time for published releases.
-	BuildVersion = "0.0.0-dev"
-	ManifestURL  = "https://yl.zj-ai.cn/linzhuo/updates/windows-amd64.json"
-	PublicKey    string
+	BuildVersion       = "0.0.0-dev"
+	ManifestURL        = "https://yl.zj-ai.cn/linzhuo/updates/windows-amd64.json"
+	ServiceManifestURL = "https://yl.zj-ai.cn/linzhuo/updates/windows-amd64-service.json"
+	PublicKey          string
 )
 
 const (
@@ -89,6 +90,23 @@ type Release struct {
 
 func NewClient() (*Client, error) {
 	return newClient(BuildVersion, ManifestURL, PublicKey, nil)
+}
+
+// NewServiceClient creates an update client targeting the direct signed
+// Linzhuo.exe binary manifest used by LinzhuoService for unattended upgrades
+// without invoking the interactive/Inno Setup wrapper.
+func NewServiceClient() (*Client, error) {
+	return newClient(BuildVersion, ServiceManifestURL, PublicKey, nil)
+}
+
+// IsNewerVersion reports whether candidate is strictly newer than current (X.Y.Z).
+func IsNewerVersion(candidate, current string) bool {
+	cVer, err1 := parseVersion(candidate)
+	curVer, err2 := parseVersion(current)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return cVer.newerThan(curVer)
 }
 
 func newClient(current, manifestURL, publicKey string, transport http.RoundTripper) (*Client, error) {

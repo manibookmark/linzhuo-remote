@@ -213,3 +213,21 @@ func TestUpdateRejectsRedirectAndInvalidPayload(t *testing.T) {
 		})
 	}
 }
+
+func TestIsNewerVersion(t *testing.T) {
+	if !IsNewerVersion("0.7.7", "0.7.6") {
+		t.Fatal("expected 0.7.7 > 0.7.6")
+	}
+	if !IsNewerVersion("v0.8.0", "0.7.9") {
+		t.Fatal("expected v0.8.0 > 0.7.9")
+	}
+	if IsNewerVersion("0.7.6", "0.7.6") {
+		t.Fatal("expected equal versions to return false")
+	}
+	if IsNewerVersion("0.7.5", "0.7.6") {
+		t.Fatal("expected older version to return false")
+	}
+	if IsNewerVersion("dev", "0.7.6") {
+		t.Fatal("expected invalid version to return false")
+	}
+}

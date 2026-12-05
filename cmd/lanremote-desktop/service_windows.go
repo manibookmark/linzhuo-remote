@@ -457,8 +457,9 @@ func installAndStartLinzhuoService(ffmpegPath string) error {
 		}
 	}
 
-	// Ensure Windows Defender Firewall allows LAN connections to the service binary.
-	ensureServiceFirewallRule(dstExe)
+	// Ensure Windows Defender Firewall allows LAN connections to both the service
+	// binary and installed per-user GUI binaries across Private/Public/Domain.
+	ensureAllFirewallRules(dstExe)
 
 	svcConfig := mgr.Config{
 		ServiceType:      windows.SERVICE_WIN32_OWN_PROCESS,
@@ -571,12 +572,58 @@ func copyFileAtomic(src, dst string) error {
 	return nil
 }
 
-func ensureServiceFirewallRule(exePath string) {
-	const ruleName = "Linzhuo Unattended Service"
+func ensureAllFirewallRules(serviceExe string) {
+	ensureFirewallRuleForProgram("Linzhuo Unattended Service", serviceExe)
+	// Also keep per-user desktop installations allowed across all firewall
+	// profiles (Private/Public/Domain) on LAN subnets so users never have to
+	// click manual firewall repair after any update.
+	delUser := exec.Command("netsh", "advfirewall", "firewall", "delete", "rule", "name=Linzhuo Desktop LAN")
+	delUser.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	_ = delUser.Run()
+	for _, userExe := range installedUserLinzhuoBinaries() {
+		addFirewallRuleForProgram("Linzhuo Desktop LAN", userExe)
+	}
+}
+
+func installedUserLinzhuoBinaries() []string {
+	sysDrive := strings.TrimSpace(os.Getenv("SystemDrive"))
+	if sysDrive == "" {
+		sysDrive = "C:"
+	}
+	matches, _ := filepath.Glob(filepath.Join(sysDrive+`\`, "Users", "*", "AppData", "Local", "Programs", "Linzhuo", "Linzhuo.exe"))
+	var out []string
+	for _, p := range matches {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func syncInstalledUserBinaries(srcExe string) {
+	for _, userExe := range installedUserLinzhuoBinaries() {
+		if err := copyFileAtomic(srcExe, userExe); err != nil {
+			log.Printf("[service-update] 同步桌面端副本 %s 跳过（可能正在运行）: %v", userExe, err)
+		} else {
+			log.Printf("[service-update] 已同步更新桌面端副本: %s", userExe)
+		}
+	}
+}
+
+func ensureFirewallRuleForProgram(ruleName, exePath string) {
+	if exePath == "" {
+		return
+	}
 	del := exec.Command("netsh", "advfirewall", "firewall", "delete", "rule", "name="+ruleName)
 	del.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 	_ = del.Run()
+	addFirewallRuleForProgram(ruleName, exePath)
+}
 
+func addFirewallRuleForProgram(ruleName, exePath string) {
+	if exePath == "" {
+		return
+	}
 	// Allow inbound LAN traffic (TCP + UDP) across ALL Windows Firewall profiles
 	// (Private, Domain, and Public). Headless Windows PCs frequently classify
 	// their Ethernet NIC as "Public", where profile=private silently drops every
@@ -595,7 +642,7 @@ func ensureServiceFirewallRule(exePath string) {
 		)
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 		if out, err := cmd.CombinedOutput(); err != nil {
-			log.Printf("[service] 添加防火墙规则(%s, lanScopes)失败: %v (%s)，尝试 localsubnet 回退", proto, err, strings.TrimSpace(string(out)))
+			log.Printf("[service] 添加防火墙规则(%s, %s, lanScopes)失败: %v (%s)，尝试 localsubnet 回退", ruleName, proto, err, strings.TrimSpace(string(out)))
 			fallback := exec.Command("netsh", "advfirewall", "firewall", "add", "rule",
 				"name="+ruleName,
 				"dir=in",
@@ -608,10 +655,52 @@ func ensureServiceFirewallRule(exePath string) {
 			)
 			fallback.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 			if out2, err2 := fallback.CombinedOutput(); err2 != nil {
-				log.Printf("[service] 添加防火墙规则(%s, fallback)失败: %v (%s)", proto, err2, strings.TrimSpace(string(out2)))
+				log.Printf("[service] 添加防火墙规则(%s, %s, fallback)失败: %v (%s)", ruleName, proto, err2, strings.TrimSpace(string(out2)))
 			}
 		}
 	}
+}
+
+// startAutoSyncLocalService watches for a version mismatch between the freshly
+// updated user desktop GUI and the background LocalSystem LinzhuoService, and
+// automatically asks LinzhuoService to self-upgrade (updating binary + firewall
+// rules silently with zero UAC prompts or manual clicks).
+func startAutoSyncLocalService(ctx context.Context, desktopHost *host.Desktop) {
+	if desktopHost == nil {
+		return
+	}
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+		lastTriggeredVer := ""
+		ticker := time.NewTicker(25 * time.Second)
+		defer ticker.Stop()
+		for {
+			st := desktopHost.Status()
+			if st.ServiceManaged && st.ServiceVersion != "" && st.AppVersion != "" &&
+				update.IsNewerVersion(st.AppVersion, st.ServiceVersion) && lastTriggeredVer != st.AppVersion {
+				lastTriggeredVer = st.AppVersion
+				log.Printf("[service-sync] 检测到后台服务版本 (v%s) 落后于桌面端 (v%s)，正在自动触发无人值守同步升级与防火墙刷新…",
+					st.ServiceVersion, st.AppVersion)
+				reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+				if _, err := desktopHost.TriggerLocalServiceUpdate(reqCtx); err != nil {
+					log.Printf("[service-sync] 自动触发后台服务升级失败（稍后重试）: %v", err)
+					lastTriggeredVer = ""
+				} else {
+					log.Printf("[service-sync] 已自动派发后台服务升级任务，无需人工干预")
+				}
+				cancel()
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 }
 
 // runWindowsService runs in Session 0 under the Windows Service Control Manager
@@ -626,7 +715,10 @@ func runWindowsService() error {
 		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = resolved
 		}
-		ensureServiceFirewallRule(exe)
+		ensureAllFirewallRules(exe)
+	}
+	if ok, _ := capture.VDDStatus(); ok {
+		_ = capture.ConfigureVDDResolutions()
 	}
 	return svc.Run(linzhuoServiceName, &linzhuoSCMHandler{})
 }
@@ -767,7 +859,7 @@ func superviseConsoleAgent(ctx context.Context, sessionChanged <-chan struct{}) 
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(1200 * time.Millisecond):
+		case <-time.After(300 * time.Millisecond):
 		}
 	}
 }
@@ -919,16 +1011,18 @@ func initServiceLog(filename string) func() {
 // serviceUpdater enables LAN synchronized updates (GET/POST /update) on
 // headless machines managed by LinzhuoService without requiring a GUI window.
 type serviceUpdater struct {
-	ctx         context.Context
-	cancel      context.CancelFunc
-	client      *update.Client
-	host        *host.Desktop
-	mu          sync.Mutex
-	downloads   sync.WaitGroup
-	status      host.UpdateStatus
-	release     *update.Release
-	stage       *update.Stage
-	autoInstall bool
+	ctx           context.Context
+	cancel        context.CancelFunc
+	client        *update.Client
+	fallback      *update.Client
+	activeClient  *update.Client
+	host          *host.Desktop
+	mu            sync.Mutex
+	downloads     sync.WaitGroup
+	status        host.UpdateStatus
+	release       *update.Release
+	stage         *update.Stage
+	autoInstall   bool
 }
 
 func newServiceUpdater(parent context.Context, desktopHost *host.Desktop) *serviceUpdater {
@@ -939,9 +1033,18 @@ func newServiceUpdater(parent context.Context, desktopHost *host.Desktop) *servi
 		host:   desktopHost,
 		status: host.UpdateStatus{State: "unconfigured", CurrentVersion: update.BuildVersion},
 	}
-	if client, err := update.NewClient(); err == nil {
-		u.client = client
-		u.status = host.UpdateStatus{State: "idle", CurrentVersion: client.Version()}
+	if svcClient, err := update.NewServiceClient(); err == nil {
+		u.client = svcClient
+		u.activeClient = svcClient
+		u.status = host.UpdateStatus{State: "idle", CurrentVersion: svcClient.Version()}
+	}
+	if fbClient, err := update.NewClient(); err == nil {
+		u.fallback = fbClient
+		if u.client == nil {
+			u.client = fbClient
+			u.activeClient = fbClient
+			u.status = host.UpdateStatus{State: "idle", CurrentVersion: fbClient.Version()}
+		}
 	}
 	return u
 }
@@ -985,7 +1088,13 @@ func (u *serviceUpdater) TriggerRemoteUpdate(install bool) (host.UpdateStatus, e
 }
 
 func (u *serviceUpdater) check() {
-	release, err := u.client.Check(u.ctx)
+	chosenClient := u.client
+	release, err := chosenClient.Check(u.ctx)
+	if err != nil && u.fallback != nil && u.fallback != u.client {
+		log.Printf("[service-update] 直装二进制清单检查失败（%v），回退标准安装包清单", err)
+		chosenClient = u.fallback
+		release, err = chosenClient.Check(u.ctx)
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.ctx.Err() != nil {
@@ -997,6 +1106,7 @@ func (u *serviceUpdater) check() {
 		u.status.State, u.status.Message = "error", fmt.Sprintf("检查更新失败：%v", err)
 		return
 	}
+	u.activeClient = chosenClient
 	u.release = release
 	if release == nil {
 		u.autoInstall = false
@@ -1015,12 +1125,15 @@ func (u *serviceUpdater) startDownloadLocked(release *update.Release) {
 	u.status.State, u.status.Message = "connecting", ""
 	u.status.ReceivedBytes, u.status.TotalBytes = 0, release.Size()
 	u.downloads.Add(1)
-	go u.download(release)
+	go u.download(u.activeClient, release)
 }
 
-func (u *serviceUpdater) download(release *update.Release) {
+func (u *serviceUpdater) download(client *update.Client, release *update.Release) {
 	defer u.downloads.Done()
-	stage, err := u.client.Stage(u.ctx, release, func(p update.DownloadProgress) {
+	if client == nil {
+		client = u.client
+	}
+	stage, err := client.Stage(u.ctx, release, func(p update.DownloadProgress) {
 		u.mu.Lock()
 		defer u.mu.Unlock()
 		u.status.State = string(p.Phase)
@@ -1107,15 +1220,13 @@ func runApplyServiceUpdate(args []string) error {
 	closeLog := initServiceLog("linzhuo.log")
 	defer closeLog()
 	if len(args) < 1 || args[0] == "" {
-		return errors.New("missing setup path")
+		return errors.New("missing update payload path")
 	}
-	setupExe := args[0]
+	stagedExe := args[0]
 	svcDir := serviceInstallDir()
-	setupLog := ""
-	if dataDir := diag.ServiceDataDir(); dataDir != "" {
-		setupLog = filepath.Join(dataDir, "logs", "service-setup.log")
-	}
-	log.Printf("[service-update] 开始执行无人值守升级: setup=%s dir=%s", setupExe, svcDir)
+	dstExe := serviceBinaryPath()
+	isInnoSetup := strings.Contains(strings.ToLower(filepath.Base(stagedExe)), "setup")
+	log.Printf("[service-update] 开始执行无人值守升级: payload=%s directBinary=%v dir=%s", stagedExe, !isInnoSetup, svcDir)
 
 	m, err := mgr.Connect()
 	if err != nil {
@@ -1128,33 +1239,73 @@ func runApplyServiceUpdate(args []string) error {
 		_ = stopServiceAndWait(s, 10*time.Second)
 		_ = s.Close()
 	}
-	time.Sleep(800 * time.Millisecond)
+	time.Sleep(600 * time.Millisecond)
 
-	installArgs := []string{
-		"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOLAUNCH", "/NOICONS",
-		"/ALLUSERS", "/NOCLOSEAPPLICATIONS", "/NORESTARTAPPLICATIONS", "/TASKS=",
-		"/DIR=" + svcDir,
-	}
-	if setupLog != "" {
-		installArgs = append(installArgs, "/LOG="+setupLog)
-	}
-	cmd := exec.Command(setupExe, installArgs...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
-	if err := cmd.Run(); err != nil {
-		log.Printf("[service-update] 安装包退出异常: %v", err)
-		if setupLog != "" {
-			if raw, rErr := os.ReadFile(setupLog); rErr == nil {
-				tail := strings.TrimSpace(string(raw))
-				if len(tail) > 1200 {
-					tail = tail[len(tail)-1200:]
-				}
-				log.Printf("[service-update] Inno Setup 日志尾部:\n%s", tail)
+	if !isInnoSetup {
+		// Preferred path: directly overwrite C:\Program Files\LinzhuoService\Linzhuo.exe
+		// with the Ed25519+SHA256 verified binary — zero Inno Setup / GUI / TEMP failure modes.
+		if err := os.MkdirAll(svcDir, 0o755); err != nil {
+			log.Printf("[service-update] 创建服务目录失败: %v", err)
+		}
+		var copyErr error
+		for attempt := 0; attempt < 25; attempt++ {
+			copyErr = copyFileAtomic(stagedExe, dstExe)
+			if copyErr == nil {
+				break
 			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		if copyErr != nil {
+			log.Printf("[service-update] 替换服务主程序失败: %v", copyErr)
+		} else {
+			log.Printf("[service-update] 已原子替换服务主程序: %s", dstExe)
+			syncInstalledUserBinaries(stagedExe)
 		}
 	} else {
-		log.Printf("[service-update] 安装包覆盖升级完成，准备刷新防火墙规则并重启服务")
+		// Legacy Inno Setup fallback with explicit C:\Windows\Temp environment.
+		setupLog := ""
+		if dataDir := diag.ServiceDataDir(); dataDir != "" {
+			setupLog = filepath.Join(dataDir, "logs", "service-setup.log")
+		}
+		sysTemp := filepath.Join(os.Getenv("SystemRoot"), "Temp")
+		if sysTemp == "" || sysTemp == "Temp" {
+			sysTemp = `C:\Windows\Temp`
+		}
+		_ = os.MkdirAll(sysTemp, 0o755)
+		installArgs := []string{
+			"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOLAUNCH", "/NOICONS",
+			"/ALLUSERS", "/NOCLOSEAPPLICATIONS", "/NORESTARTAPPLICATIONS", "/TASKS=",
+			"/DIR=" + svcDir,
+		}
+		if setupLog != "" {
+			installArgs = append(installArgs, "/LOG="+setupLog)
+		}
+		cmd := exec.Command(stagedExe, installArgs...)
+		cmd.Env = append(os.Environ(), "TEMP="+sysTemp, "TMP="+sysTemp)
+		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			log.Printf("[service-update] 安装包退出异常: %v (%s)", err, strings.TrimSpace(string(out)))
+			if setupLog != "" {
+				if raw, rErr := os.ReadFile(setupLog); rErr == nil {
+					tail := strings.TrimSpace(string(raw))
+					if len(tail) > 1200 {
+						tail = tail[len(tail)-1200:]
+					}
+					log.Printf("[service-update] Inno Setup 日志尾部:\n%s", tail)
+				}
+			}
+		} else {
+			log.Printf("[service-update] 安装包覆盖升级完成")
+		}
 	}
-	ensureServiceFirewallRule(serviceBinaryPath())
+
+	// Always refresh Windows Firewall rules (service + desktop LAN), crash recovery,
+	// and Parsec VDD preset resolutions automatically during every service update.
+	ensureAllFirewallRules(dstExe)
+	_ = exec.Command("sc.exe", "failure", linzhuoServiceName, "reset=", "60", "actions=", "restart/3000/restart/5000/restart/10000").Run()
+	if ok, _ := capture.VDDStatus(); ok {
+		_ = capture.ConfigureVDDResolutions()
+	}
 
 	if s, err := m.OpenService(linzhuoServiceName); err == nil {
 		if err := s.Start(); err != nil {
@@ -1162,7 +1313,7 @@ func runApplyServiceUpdate(args []string) error {
 		} else if err := waitServiceState(s, svc.Running, 10*time.Second); err != nil {
 			log.Printf("[service-update] 等待服务运行超时: %v", err)
 		} else {
-			log.Printf("[service-update] LinzhuoService 无人值守升级并重启成功")
+			log.Printf("[service-update] LinzhuoService 无人值守升级、防火墙同步并重启成功")
 		}
 		_ = s.Close()
 	}

@@ -1,8 +1,15 @@
 package capture
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -23,6 +30,7 @@ var captureProcToSession = captureKernel32.NewProc("ProcessIdToSessionId")
 var captureConsoleSession = captureKernel32.NewProc("WTSGetActiveConsoleSessionId")
 var captureWTSQueryInfo = captureWtsapi32.NewProc("WTSQuerySessionInformationW")
 var captureWTSEnumSessions = captureWtsapi32.NewProc("WTSEnumerateSessionsW")
+var captureWTSConnectSess = captureWtsapi32.NewProc("WTSConnectSessionW")
 var captureWTSFreeMemory = captureWtsapi32.NewProc("WTSFreeMemory")
 
 const maxDisplayDeviceEnum = 128
@@ -178,9 +186,14 @@ func PrimaryDisplayInfo() (width, height int, gpuVendor string) {
 			}
 		}
 		if gpuVendor == "" {
-			for _, a := range adapters {
-				if v := dxgiVendorFromID(a.VendorID, a.Name, a.Software); v != "" && v != "software" {
-					gpuVendor = v
+			for _, want := range []string{"nvidia", "amd", "intel"} {
+				for _, a := range adapters {
+					if dxgiVendorFromID(a.VendorID, a.Name, a.Software) == want {
+						gpuVendor = want
+						break
+					}
+				}
+				if gpuVendor != "" {
 					break
 				}
 			}
@@ -349,6 +362,162 @@ func strconvItoaU32(v uint32) string {
 		v /= 10
 	}
 	return string(buf[i:])
+}
+
+func queryWTSUserName(sessionID uint32) string {
+	if captureWTSQueryInfo.Find() != nil || captureWTSFreeMemory.Find() != nil {
+		return ""
+	}
+	const wtsUserName = 5
+	var buf *uint16
+	var bytesReturned uint32
+	if ok, _, _ := captureWTSQueryInfo.Call(
+		0,
+		uintptr(sessionID),
+		wtsUserName,
+		uintptr(unsafe.Pointer(&buf)),
+		uintptr(unsafe.Pointer(&bytesReturned)),
+	); ok != 0 && buf != nil {
+		name := strings.TrimSpace(windows.UTF16PtrToString(buf))
+		_, _, _ = captureWTSFreeMemory.Call(uintptr(unsafe.Pointer(buf)))
+		return name
+	}
+	return ""
+}
+
+// FindRDPSessionToReclaim checks whether this LocalSystem service agent is
+// currently sitting on an idle Console Winlogon session (state=connected) while
+// a logged-in user session lives in another WTS session (an active RDP-Tcp
+// window or a disconnected RDP session left behind after closing mstsc).
+// On Windows desktop editions, an active/orphaned RDP session suppresses WDDM
+// and DXGI display outputs on the idle Console session (even with Parsec VDD),
+// causing black screens until that user session is reconnected to Console.
+func FindRDPSessionToReclaim() (sessionID uint32, userName string, state string) {
+	if !IsRunningAsSystem() {
+		return 0, "", ""
+	}
+	if captureWTSEnumSessions.Find() != nil || captureWTSFreeMemory.Find() != nil {
+		return 0, "", ""
+	}
+	diag := DesktopDiagnostics()
+	if !diag.HasSessionIDs || diag.SessionID != diag.ConsoleSessionID {
+		return 0, "", ""
+	}
+	// Only reclaim when Console itself has no active user desktop (state=connected
+	// on Winlogon or inaccessible desktop). Never disturb a normal Console:active
+	// lock screen where the user intentionally pressed Win+L.
+	if diag.ConnectState != "connected" {
+		return 0, "", ""
+	}
+	if diag.DesktopName != "" && !strings.EqualFold(diag.DesktopName, "Winlogon") {
+		return 0, "", ""
+	}
+
+	var ptr *wtsSessionInfoW
+	var count uint32
+	ok, _, _ := captureWTSEnumSessions.Call(0, 0, 1, uintptr(unsafe.Pointer(&ptr)), uintptr(unsafe.Pointer(&count)))
+	if ok == 0 || ptr == nil || count == 0 {
+		return 0, "", ""
+	}
+	defer captureWTSFreeMemory.Call(uintptr(unsafe.Pointer(ptr)))
+
+	sessions := unsafe.Slice(ptr, int(count))
+	var bestID uint32
+	var bestUser, bestState string
+	bestRank := 99
+	for _, s := range sessions {
+		if s.SessionID == 0 || s.SessionID == diag.ConsoleSessionID {
+			continue
+		}
+		st := wtsStateName(s.State)
+		if st != "active" && st != "disconnected" {
+			continue
+		}
+		user := queryWTSUserName(s.SessionID)
+		if user == "" {
+			continue
+		}
+		station := ""
+		if s.WinStationName != nil {
+			station = strings.ToUpper(strings.TrimSpace(windows.UTF16PtrToString(s.WinStationName)))
+		}
+		// Prefer active RDP sessions first, then disconnected user sessions.
+		rank := 2
+		if st == "active" && strings.HasPrefix(station, "RDP-") {
+			rank = 0
+		} else if st == "disconnected" {
+			rank = 1
+		}
+		if rank < bestRank {
+			bestRank = rank
+			bestID = s.SessionID
+			bestUser = user
+			bestState = st
+		}
+	}
+	return bestID, bestUser, bestState
+}
+
+// ReclaimSessionToConsole moves a logged-in RDP or disconnected user session
+// back onto the physical Windows Console session (equivalent to `tscon <id> /dest:console`).
+// Requires LocalSystem privileges (LinzhuoService).
+func ReclaimSessionToConsole(sessionID uint32) error {
+	if !IsRunningAsSystem() {
+		return errors.New("仅无人值守系统服务 (LocalSystem) 支持切回本机控制台")
+	}
+	if sessionID == 0 {
+		return errors.New("无效的会话 ID")
+	}
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	tsconPath := filepath.Join(sysRoot, "System32", "tscon.exe")
+	var tsconErr error
+	if _, err := os.Stat(tsconPath); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, tsconPath, strconvItoaU32(sessionID), "/dest:console")
+		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return nil
+		}
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			tsconErr = fmt.Errorf("tscon %d /dest:console 失败: %w (%s)", sessionID, err, msg)
+		} else {
+			tsconErr = fmt.Errorf("tscon %d /dest:console 失败: %w", sessionID, err)
+		}
+	}
+	// Fallback: call WTSConnectSessionW directly (works on Home editions or if tscon.exe failed).
+	if captureWTSConnectSess.Find() != nil {
+		if tsconErr != nil {
+			return tsconErr
+		}
+		return errors.New("系统缺少 tscon.exe 且不支持 WTSConnectSessionW")
+	}
+	consoleID, _, _ := captureConsoleSession.Call()
+	if uint32(consoleID) == 0xFFFFFFFF {
+		if tsconErr != nil {
+			return tsconErr
+		}
+		return errors.New("当前无可用的物理控制台会话")
+	}
+	emptyPwd, _ := windows.UTF16PtrFromString("")
+	ok, _, callErr := captureWTSConnectSess.Call(
+		uintptr(sessionID),
+		consoleID,
+		uintptr(unsafe.Pointer(emptyPwd)),
+		1,
+	)
+	if ok == 0 {
+		if tsconErr != nil {
+			return fmt.Errorf("%v; WTSConnectSessionW(%d -> %d) 也失败: %w", tsconErr, sessionID, uint32(consoleID), callErr)
+		}
+		return fmt.Errorf("WTSConnectSessionW(%d -> %d) 失败: %w", sessionID, uint32(consoleID), callErr)
+	}
+	return nil
 }
 
 func queryWTSSessionState() (station, stateName string, disconnected bool) {

@@ -571,17 +571,17 @@ function render() {
     if (headlessRepairSvcBtn) {
       headlessRepairSvcBtn.hidden = !svcRunning;
       headlessRepairSvcBtn.disabled = headlessBusy;
-      headlessRepairSvcBtn.className = svcNeedsUpgrade ? "btn-primary btn-sm" : "btn-subtle btn-sm";
+      headlessRepairSvcBtn.className = "btn-subtle btn-sm";
       headlessRepairSvcBtn.textContent = headlessBusy
         ? "正在同步服务与防火墙…"
-        : (svcNeedsUpgrade ? `同步更新服务到 v${appVer} 并修复防火墙` : "修复防火墙并重启服务");
+        : (svcNeedsUpgrade ? `立即手动同步服务到 v${appVer}` : "重新刷新防火墙并重启服务");
     }
     if (svcRunning && vddOk) {
-      headlessBadge.textContent = svcNeedsUpgrade ? "服务待同步升级" : "已就绪";
-      headlessBadge.style.color = svcNeedsUpgrade ? "var(--warning)" : "var(--success)";
+      headlessBadge.textContent = svcNeedsUpgrade ? "正在自动同步服务" : "已就绪";
+      headlessBadge.style.color = svcNeedsUpgrade ? "var(--accent-text)" : "var(--success)";
       headlessStatus.textContent = svcNeedsUpgrade
-        ? `检测到桌面端已更新到 v${appVer}，但后台无人值守服务仍为旧版${svcVer ? "（v" + svcVer + "）" : ""}。点击下方一键同步升级系统服务并刷新局域网防火墙放行规则（兼容专用/公用/域网络）。`
-        : `无人值守系统服务运行中，且已就绪虚拟显示器（${vddInfo}）。支持开机自启、锁屏输密码、操作任务管理器/UAC 管理员窗口及退出 RDP 后直连；无物理显示器时连接后自动按主控端最佳分辨率创建虚拟屏，断开后自动卸载。`;
+        ? `检测到桌面端已更新到 v${appVer}（后台服务当前为 v${svcVer || "旧版"}），正在后台自动同步升级服务并刷新局域网防火墙规则，无需手动操作。`
+        : `无人值守系统服务运行中，且已就绪虚拟显示器（${vddInfo}）。支持开机自启、锁屏输密码、操作任务管理器/UAC 管理员窗口及退出 RDP 后直连；更新时自动同步服务与防火墙，无物理显示器时连接后自动按主控端最佳分辨率创建虚拟屏，断开后自动卸载。`;
       if (headlessSetupAllBtn) {
         headlessSetupAllBtn.hidden = true;
       }

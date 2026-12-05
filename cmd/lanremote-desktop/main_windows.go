@@ -129,6 +129,9 @@ func run() error {
 	}
 	desktopHost.SetUpdater(updater)
 	defer stopUpdate()
+	if serviceRunning {
+		startAutoSyncLocalService(ctx, desktopHost)
+	}
 	hwnd := uintptr(window.Window())
 	stopWatch := make(chan struct{})
 	defer close(stopWatch)

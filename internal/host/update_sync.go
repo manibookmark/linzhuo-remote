@@ -155,6 +155,22 @@ func (d *Desktop) TriggerPeerUpdates(ctx context.Context, targetIDs []string, in
 	return d.syncPeerUpdates(ctx, targetIDs, http.MethodPost, install)
 }
 
+// TriggerLocalServiceUpdate asks the locally running LocalSystem LinzhuoService
+// (discovered via ProgramData\Linzhuo\service-status.json) to check, download,
+// verify, and install the latest signed release + refresh firewall rules with
+// zero UAC prompts.
+func (d *Desktop) TriggerLocalServiceUpdate(ctx context.Context) (UpdateStatus, error) {
+	snap, ok := readServiceStatusSnapshot()
+	if !ok || snap.Invite == "" {
+		return UpdateStatus{}, errors.New("未读取到本地无人值守服务连接信息")
+	}
+	inv, err := pairing.Parse(snap.Invite)
+	if err != nil {
+		return UpdateStatus{}, fmt.Errorf("解析本地服务连接信息失败：%w", err)
+	}
+	return FetchPeerUpdate(ctx, inv, http.MethodPost, true)
+}
+
 func (d *Desktop) syncPeerUpdates(ctx context.Context, targetIDs []string, method string, install bool) []PeerUpdateResult {
 	devices := d.discoveredDevices()
 	if len(devices) == 0 {

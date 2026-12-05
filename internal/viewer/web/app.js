@@ -169,12 +169,13 @@ function saveSessionsForAutoReconnect() {
   }
 }
 
-function queueHostUpdatingReconnect(session, nextVersion) {
+function queueHostUpdatingReconnect(session, nextVersion, customMessage) {
   session.updating = true;
   const ip = extractIP(session.address || session.invite);
   const label = nextVersion ? `v${nextVersion}` : "新版本";
-  const notice = `${session.name} 正在安装 ${label} 并自动重启，完成后将自动重连…`;
-  logClient("update", `host-updating received version=${nextVersion || "?"}`, session.name);
+  const notice = customMessage || `${session.name} 正在安装 ${label} 并自动重启，完成后将自动重连…`;
+  session.updatingNotice = notice;
+  logClient("update", `host-updating received version=${nextVersion || "?"} msg=${customMessage || ""}`, session.name);
   showSwitchToast(notice, false);
   showError(notice);
 
@@ -954,10 +955,10 @@ function monitorSession(session) {
         session.recoveryTimer = setTimeout(() => endSession(session, `${session.name} 连接已中断`), 5000);
         break;
       case "failed":
-        endSession(session, session.updating ? `${session.name} 正在重启更新，等待自动重连…` : `${session.name} 远程连接未建立，请确认同一局域网并检查防火墙`);
+        endSession(session, session.updating ? (session.updatingNotice || `${session.name} 正在重启更新，等待自动重连…`) : `${session.name} 远程连接未建立，请确认同一局域网并检查防火墙`);
         break;
       case "closed":
-        endSession(session, session.updating ? `${session.name} 正在重启更新，等待自动重连…` : `${session.name} 远程连接已关闭`);
+        endSession(session, session.updating ? (session.updatingNotice || `${session.name} 正在重启更新，等待自动重连…`) : `${session.name} 远程连接已关闭`);
         break;
     }
   });
@@ -995,7 +996,7 @@ function monitorSession(session) {
   });
   session.control.addEventListener("close", () => {
     logClient("webrtc", `control DataChannel closed updating=${Boolean(session.updating)}`, session.name, session.updating ? "info" : "warn");
-    endSession(session, session.updating ? `${session.name} 正在重启更新，等待自动重连…` : `${session.name} 已断开连接`);
+    endSession(session, session.updating ? (session.updatingNotice || `${session.name} 正在重启更新，等待自动重连…`) : `${session.name} 已断开连接`);
   });
   session.control.addEventListener("message", (event) => {
     if (!sessions.has(session.key) || typeof event.data !== "string" || event.data.length > 60 * 1024) {
@@ -1004,7 +1005,11 @@ function monitorSession(session) {
     try {
       const message = JSON.parse(event.data);
       if (message.type === "host-updating") {
-        queueHostUpdatingReconnect(session, typeof message.version === "string" ? message.version : "");
+        queueHostUpdatingReconnect(
+          session,
+          typeof message.version === "string" ? message.version : "",
+          typeof message.message === "string" ? message.message : "",
+        );
       } else if (message.type === "error" && typeof message.message === "string") {
         endSession(session, message.message, true, false);
       } else if (message.type === "audio-error") {

@@ -543,6 +543,35 @@ func (s *session) run(config capture.Config) {
 	if s.host.options.onSession != nil {
 		s.host.options.onSession(true, "")
 	}
+
+	// If LinzhuoService is running on an idle Console Winlogon session while the
+	// user's real desktop is trapped in an active or disconnected RDP session,
+	// automatically reconnect that session back to Console (`tscon <id> /dest:console`).
+	// Session 0's supervisor immediately migrates the agent into the live Console
+	// session and the viewer auto-reconnects to full GPU/VDD 60fps output.
+	if s.host.options.FFmpeg != "" && capture.IsRunningAsSystem() {
+		if rdpSID, rdpUser, rdpState := capture.FindRDPSessionToReclaim(); rdpSID > 0 {
+			if s.host.logger != nil {
+				s.host.logger.Printf("[session] 检测到控制台处于未登录 Winlogon，用户 %q 位于会话 %d (%s)，正在自动切回本机控制台并点亮画面…", rdpUser, rdpSID, rdpState)
+			}
+			s.notifySessionReconnecting("正在将远程桌面（RDP）会话切回本机控制台并点亮画面，即将自动重连…")
+			if rErr := capture.ReclaimSessionToConsole(rdpSID); rErr == nil {
+				if s.host.logger != nil {
+					s.host.logger.Printf("[session] 已成功将会话 %d (%s) 切回本机控制台，等待代理迁移与自动重连", rdpSID, rdpUser)
+				}
+				// Wait briefly for Session 0 to detect Console change and stop this
+				// old Session-1 agent cleanly so the viewer reconnects to Session rdpSID.
+				select {
+				case <-s.ctx.Done():
+				case <-time.After(3 * time.Second):
+				}
+				return
+			} else if s.host.logger != nil {
+				s.host.logger.Printf("[session] 自动切回本机控制台失败（继续尝试采集当前桌面）: %v", rErr)
+			}
+		}
+	}
+
 	currentPreset := s.preset
 	if currentPreset == "" {
 		currentPreset = "auto"
@@ -553,6 +582,7 @@ func (s *session) run(config capture.Config) {
 	// the Parsec Virtual Display Driver at the optimal resolution matching the
 	// controller's screen, then cleanly detach it when this session ends.
 	var virtualTarget capture.DisplayModeSpec
+	vddAttached := false
 	if s.host.options.FFmpeg != "" {
 		_, _, gpu := capture.PrimaryDisplayInfo()
 		viewerLink := ""
@@ -564,6 +594,7 @@ func (s *session) run(config capture.Config) {
 			if installed, _ := capture.VDDStatus(); installed {
 				if lease, vErr := capture.AttachVirtualDisplay(s.ctx, virtualTarget); vErr == nil {
 					defer lease.Close()
+					vddAttached = true
 					if autoMode {
 						if refreshed, pErr := s.host.profile(currentPreset); pErr == nil {
 							config = refreshed
@@ -578,6 +609,7 @@ func (s *session) run(config capture.Config) {
 
 	baseConfig := config
 	baseConfig.VirtualTarget = virtualTarget
+	baseConfig.VDDAttached = vddAttached
 	// Always start at the full preset: a later step up restarts the encoder,
 	// which is a visible hiccup. The controller only steps down on real loss
 	// or sustained host/viewer encode-decode overload.
@@ -770,6 +802,29 @@ func (s *session) writeVideoPacket(raw []byte) error {
 		return writeErr
 	}
 	return s.track.WriteRTP(&pkt)
+}
+
+func (s *session) notifySessionReconnecting(message string) {
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if ch := s.controlDC.Load(); ch != nil && ch.ReadyState() == webrtc.DataChannelStateOpen {
+			payload, _ := json.Marshal(struct {
+				Type    string `json:"type"`
+				Message string `json:"message,omitempty"`
+			}{"host-updating", message})
+			_ = ch.SendText(string(payload))
+			select {
+			case <-s.ctx.Done():
+			case <-time.After(150 * time.Millisecond):
+			}
+			return
+		}
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
 }
 
 func (s *session) sendCaptureError() {
