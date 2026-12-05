@@ -302,20 +302,56 @@ func deviceStringForName(deviceName string) string {
 	return desc
 }
 
-// VirtualDisplayLease represents an active on-demand virtual monitor attached
-// for a headless remote session. Always call Close when the session ends.
-type VirtualDisplayLease struct {
-	handle  windows.Handle
-	index   int
-	Width   int
-	Height  int
-	Hz      int
-	stopCh  chan struct{}
-	doneCh  chan struct{}
-	closeMu sync.Once
+// HasOnlyParsecVirtualDisplay reports whether the current Windows session has
+// at least one active hardware DXGI output and every active output belongs to
+// the Parsec Virtual Display Adapter (i.e. a headless host with a lingering or
+// pre-existing Parsec virtual monitor and zero physical monitors).
+func HasOnlyParsecVirtualDisplay() bool {
+	adapters := EnumerateDXGIAdapters()
+	if len(adapters) == 0 {
+		return false
+	}
+	totalReal := 0
+	parsecCount := 0
+	for _, a := range adapters {
+		if a.Software {
+			continue
+		}
+		for _, o := range a.Outputs {
+			if !o.Attached || o.Software || o.Width < 640 || o.Height < 480 {
+				continue
+			}
+			desc := strings.ToLower(deviceStringForName(o.DeviceName))
+			if strings.Contains(desc, "microsoft remote display") || strings.Contains(desc, "rdpdd") ||
+				strings.Contains(desc, "microsoft basic display") || strings.Contains(desc, "microsoft basic render") {
+				continue
+			}
+			totalReal++
+			if strings.Contains(desc, "parsec") {
+				parsecCount++
+			}
+		}
+	}
+	return totalReal > 0 && parsecCount == totalReal
 }
 
-// Close detaches the virtual monitor and stops its keepalive heartbeat.
+// VirtualDisplayLease represents an active on-demand virtual monitor attached
+// or kept alive for a headless remote session. Always call Close when the
+// session ends.
+type VirtualDisplayLease struct {
+	handle        windows.Handle
+	index         int
+	keepAliveOnly bool
+	Width         int
+	Height        int
+	Hz            int
+	stopCh        chan struct{}
+	doneCh        chan struct{}
+	closeMu       sync.Once
+}
+
+// Close detaches the virtual monitor (when created by this lease) and stops
+// its keepalive heartbeat.
 func (l *VirtualDisplayLease) Close() {
 	if l == nil {
 		return
@@ -323,12 +359,118 @@ func (l *VirtualDisplayLease) Close() {
 	l.closeMu.Do(func() {
 		close(l.stopCh)
 		<-l.doneCh
+		if l.keepAliveOnly {
+			_ = windows.CloseHandle(l.handle)
+			log.Printf("[vdd] 已停止虚拟显示器保活心跳")
+			return
+		}
 		idxBytes := encodeVDDRemoveIndex(l.index)
-		_, _ = vddIOControl(l.handle, vddIOCTLRemove, idxBytes[:])
+		_, remErr := vddIOControl(l.handle, vddIOCTLRemove, idxBytes[:])
+		_, updErr := vddIOControl(l.handle, vddIOCTLUpdate, nil)
+		// Give UMDF IddCx a short beat to process the monitor departure while
+		// the handle is still open, then send one final update tick.
+		time.Sleep(150 * time.Millisecond)
 		_, _ = vddIOControl(l.handle, vddIOCTLUpdate, nil)
 		_ = windows.CloseHandle(l.handle)
-		log.Printf("[vdd] 已卸载临时虚拟显示器 (index=%d)", l.index)
+		time.Sleep(150 * time.Millisecond)
+		remaining := findActiveVDDDeviceName()
+		log.Printf("[vdd] 已卸载临时虚拟显示器 (index=%d, remErr=%v, updErr=%v, remaining=%q)", l.index, remErr, updErr, remaining)
 	})
+}
+
+// EnsureVirtualDisplay prepares a healthy Parsec virtual display for headless
+// hosts. When no display exists it plugs one in via AttachVirtualDisplay. When
+// only a pre-existing Parsec virtual monitor exists (e.g. lingering without an
+// active VDD_IOCTL_UPDATE heartbeat), it starts the heartbeat, re-attaches a
+// fresh monitor if the driver watchdog flushes the stale one, and applies the
+// best matching resolution so DWM resumes presenting frames immediately.
+func EnsureVirtualDisplay(ctx context.Context, target DisplayModeSpec) (*VirtualDisplayLease, error) {
+	if NeedsVirtualDisplay() {
+		return AttachVirtualDisplay(ctx, target)
+	}
+	if !HasOnlyParsecVirtualDisplay() {
+		return nil, nil
+	}
+	handle, err := openVDDHandle()
+	if err != nil {
+		return nil, err
+	}
+	// Send an immediate update tick and check whether the driver's watchdog
+	// flushes a timed-out stale virtual monitor.
+	_, _ = vddIOControl(handle, vddIOCTLUpdate, nil)
+	select {
+	case <-ctx.Done():
+		_ = windows.CloseHandle(handle)
+		return nil, ctx.Err()
+	case <-time.After(250 * time.Millisecond):
+	}
+	devName := findActiveVDDDeviceName()
+	if devName == "" || NeedsVirtualDisplay() {
+		_ = windows.CloseHandle(handle)
+		log.Printf("[vdd] 检测到残留虚拟显示器已释放，正在重新挂载全新虚拟显示器...")
+		return AttachVirtualDisplay(ctx, target)
+	}
+
+	lease := &VirtualDisplayLease{
+		handle:        handle,
+		index:         -1,
+		keepAliveOnly: true,
+		stopCh:        make(chan struct{}),
+		doneCh:        make(chan struct{}),
+	}
+	go func() {
+		defer close(lease.doneCh)
+		ticker := time.NewTicker(80 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-lease.stopCh:
+				return
+			case <-ticker.C:
+				_, _ = vddIOControl(handle, vddIOCTLUpdate, nil)
+			}
+		}
+	}()
+
+	if target.Width >= 640 && target.Height >= 480 {
+		if applied, err := applyBestDisplayMode(devName, target); err == nil {
+			lease.Width, lease.Height, lease.Hz = applied.Width, applied.Height, applied.Hz
+			log.Printf("[vdd] 已接管现有虚拟显示器 %s 保活心跳并刷新模式 %dx%d@%dHz（dxgi=%s）",
+				devName, applied.Width, applied.Height, applied.Hz, formatDXGISummary(EnumerateDXGIAdapters()))
+		} else {
+			log.Printf("[vdd] 已接管现有虚拟显示器 %s 保活心跳（保留当前模式，dxgi=%s）: %v",
+				devName, formatDXGISummary(EnumerateDXGIAdapters()), err)
+		}
+	} else {
+		log.Printf("[vdd] 已接管现有虚拟显示器 %s 保活心跳（dxgi=%s）", devName, formatDXGISummary(EnumerateDXGIAdapters()))
+	}
+	return lease, nil
+}
+
+// ResetAndAttachVirtualDisplay removes any stale/frozen Parsec virtual monitor
+// slots on a headless host (never called when a physical display exists) and
+// plugs in a fresh virtual monitor with an active keepalive heartbeat.
+func ResetAndAttachVirtualDisplay(ctx context.Context, target DisplayModeSpec) (*VirtualDisplayLease, error) {
+	if !NeedsVirtualDisplay() && !HasOnlyParsecVirtualDisplay() {
+		return nil, errors.New("当前存在物理显示器，不重置虚拟显示器")
+	}
+	if handle, err := openVDDHandle(); err == nil {
+		for idx := 0; idx < 4; idx++ {
+			idxBytes := encodeVDDRemoveIndex(idx)
+			_, _ = vddIOControl(handle, vddIOCTLRemove, idxBytes[:])
+		}
+		_, _ = vddIOControl(handle, vddIOCTLUpdate, nil)
+		time.Sleep(200 * time.Millisecond)
+		_, _ = vddIOControl(handle, vddIOCTLUpdate, nil)
+		_ = windows.CloseHandle(handle)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(350 * time.Millisecond):
+		}
+		log.Printf("[vdd] 已清理残留/冻结的虚拟显示器槽位，准备重新挂载（dxgi=%s）", formatDXGISummary(EnumerateDXGIAdapters()))
+	}
+	return AttachVirtualDisplay(ctx, target)
 }
 
 // AttachVirtualDisplay plugs in a Parsec Virtual Display monitor, keeps it

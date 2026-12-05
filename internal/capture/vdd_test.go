@@ -1,6 +1,9 @@
 package capture
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestChooseVirtualDisplayTarget(t *testing.T) {
 	// Wired + HW GPU + 2K controller -> native 2560x1440@60
@@ -74,5 +77,17 @@ func TestEncodeVDDRemoveIndex(t *testing.T) {
 	}
 	if got := encodeVDDRemoveIndex(0x0102); got != [2]byte{0x01, 0x02} {
 		t.Fatalf("index 0x0102 = %x", got)
+	}
+}
+
+func TestIsNoRTPTimeoutError(t *testing.T) {
+	if !isNoRTPTimeoutError(errors.New("FFmpeg (h264_nvenc): no RTP packets within 6s: i/o timeout")) {
+		t.Fatalf("expected timeout error to match")
+	}
+	if isNoRTPTimeoutError(errors.New("FFmpeg (h264_nvenc): failed to enumerate DXGI output")) {
+		t.Fatalf("did not expect DXGI error to match")
+	}
+	if isNoRTPTimeoutError(nil) {
+		t.Fatalf("did not expect nil to match")
 	}
 }

@@ -13,6 +13,9 @@ func keepDisplayAwake() func()           { return func() {} }
 // WakeDisplay is a no-op on non-Windows hosts.
 func WakeDisplay() {}
 
+// NudgeDesktopFrame is a no-op on non-Windows hosts.
+func NudgeDesktopFrame() {}
+
 // FindRDPSessionToReclaim is a no-op on non-Windows hosts.
 func FindRDPSessionToReclaim() (uint32, string, string) { return 0, "", "" }
 

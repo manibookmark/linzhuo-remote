@@ -94,6 +94,13 @@ func isNoDXGIOutputError(err error) bool {
 	return strings.Contains(strings.ToLower(err.Error()), "failed to enumerate dxgi output")
 }
 
+func isNoRTPTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "no rtp packets within")
+}
+
 // DescribeCaptureFailure inspects the capture error alongside current local
 // desktop/session diagnostics and returns a clear, actionable Chinese message.
 func DescribeCaptureFailure(err error) string {

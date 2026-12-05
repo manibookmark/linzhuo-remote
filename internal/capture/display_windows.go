@@ -25,6 +25,7 @@ var captureOpenInputDesktop = captureUser32.NewProc("OpenInputDesktop")
 var captureGetUserObjectInfo = captureUser32.NewProc("GetUserObjectInformationW")
 var captureCloseDesktop = captureUser32.NewProc("CloseDesktop")
 var captureSendInput = captureUser32.NewProc("SendInput")
+var captureRedrawWindow = captureUser32.NewProc("RedrawWindow")
 var captureSetExecState = captureKernel32.NewProc("SetThreadExecutionState")
 var captureProcToSession = captureKernel32.NewProc("ProcessIdToSessionId")
 var captureConsoleSession = captureKernel32.NewProc("WTSGetActiveConsoleSessionId")
@@ -64,6 +65,25 @@ func WakeDisplay() {
 			{kind: inputMouse, data: wakeMouseInput{x: -1, y: 0, flags: mouseEventMove}},
 		}
 		_, _, _ = captureSendInput.Call(2, uintptr(unsafe.Pointer(&wiggle[0])), unsafe.Sizeof(wiggle[0]))
+	})
+}
+
+// NudgeDesktopFrame invalidates a tiny 2x2 corner of the active desktop so DWM
+// composites at least one fresh frame for DXGI Desktop Duplication (ddagrab)
+// even when the desktop is completely static (where cursor moves alone do not
+// update LastPresentTime).
+func NudgeDesktopFrame() {
+	if captureRedrawWindow.Find() != nil {
+		return
+	}
+	withActiveInputDesktop(func() {
+		type winRect struct{ left, top, right, bottom int32 }
+		const (
+			rdwInvalidate  = 0x0001
+			rdwAllChildren = 0x0080
+		)
+		rc := winRect{left: 0, top: 0, right: 2, bottom: 2}
+		_, _, _ = captureRedrawWindow.Call(0, uintptr(unsafe.Pointer(&rc)), 0, rdwInvalidate|rdwAllChildren)
 	})
 }
 

@@ -19,7 +19,7 @@ import (
 const (
 	payloadType    = 96
 	packetSize     = 1150
-	startupTimeout = 8 * time.Second
+	startupTimeout = 6 * time.Second
 	stallTimeout   = 5 * time.Second
 )
 
@@ -116,6 +116,7 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 	var failures []error
 	preferGDI := false
 	wakeRetried := false
+	vddResetTried := false
 	var fallbackLease *VirtualDisplayLease
 	defer func() {
 		if fallbackLease != nil {
@@ -208,8 +209,15 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 
 		progressed := false
 		sawNoDXGI := false
+		ddaTimedOut := false
+		needVDDReset := false
 		for _, encoder := range order {
 			if preferGDI && !encoder.useGDI && runtime.GOOS == "windows" {
+				continue
+			}
+			// If ddagrab already timed out waiting for the first frame from this
+			// DXGI output, do not waste 24-32s repeating ddagrab on other encoders.
+			if ddaTimedOut && !encoder.useGDI && runtime.GOOS == "windows" {
 				continue
 			}
 			// Before settling for black-screen gdigrab on a headless host whose
@@ -249,6 +257,18 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 			if len(failures) <= 6 {
 				slog.Warn("capture candidate failed, trying next", "encoder", encoder.name, "gdi", encoder.useGDI, "desktop", targetDesktop, "err", err)
 			}
+			if !encoder.useGDI && runtime.GOOS == "windows" && isNoRTPTimeoutError(err) {
+				ddaTimedOut = true
+				// On a headless host with a frozen/stale Parsec VDD output,
+				// reset and re-attach a fresh virtual display before falling
+				// back to gdigrab.
+				if !vddResetTried && (HasOnlyParsecVirtualDisplay() || NeedsVirtualDisplay()) {
+					if installed, _ := VDDStatus(); installed {
+						needVDDReset = true
+						break
+					}
+				}
+			}
 			if encoder.cudaScale {
 				cudaScaleBroken.Store(true)
 				slog.Warn("CUDA scaling unavailable, using CPU scaling from now on", "err", err)
@@ -259,6 +279,27 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 			<-watchDone
 		}
 		if !progressed {
+			if needVDDReset && !vddResetTried {
+				vddResetTried = true
+				target := config.VirtualTarget
+				if target.Width < 640 || target.Height < 480 {
+					target = DisplayModeSpec{Width: min(max(config.Width, 1280), 3840), Height: min(max(config.Height, 720), 2160), Hz: min(max(config.FPS, 30), 60)}
+				}
+				if fallbackLease != nil {
+					fallbackLease.Close()
+					fallbackLease = nil
+				}
+				if lease, vErr := ResetAndAttachVirtualDisplay(ctx, target); vErr == nil {
+					fallbackLease = lease
+					failures = nil
+					preferGDI = false
+					continue
+				} else {
+					slog.Warn("failed to reset frozen virtual display, falling back to GDI", "err", vErr)
+					preferGDI = true
+					continue
+				}
+			}
 			if preferGDI && targetDesktop == "" {
 				preferGDI = false
 				continue
@@ -423,6 +464,24 @@ func stream(ctx context.Context, config Config, encoder encoderSettings, desktop
 	}()
 	var readErr, writeErr error
 	started := false
+	firstPktCh := make(chan struct{})
+	if runtime.GOOS == "windows" && !encoder.useGDI {
+		// On a completely static Windows desktop, ddagrab waits until DWM
+		// composites at least one frame; gently nudge a 2x2 corner repaint if
+		// the first RTP packet has not arrived within 350ms / 1.2s.
+		go func() {
+			for _, delay := range []time.Duration{350 * time.Millisecond, 850 * time.Millisecond} {
+				select {
+				case <-firstPktCh:
+					return
+				case <-processCtx.Done():
+					return
+				case <-time.After(delay):
+					NudgeDesktopFrame()
+				}
+			}
+		}()
+	}
 	packet := make([]byte, packetSize+1)
 	for {
 		size, _, err := conn.ReadFrom(packet)
@@ -435,6 +494,7 @@ func stream(ctx context.Context, config Config, encoder encoderSettings, desktop
 		}
 		if !started {
 			started = true
+			close(firstPktCh)
 			slog.Info("desktop capture started", "encoder", encoder.name, "gpu_frames", encoder.gpuFrames, "gdi", encoder.useGDI)
 		}
 		if err := conn.SetReadDeadline(time.Now().Add(stallTimeout)); err != nil {

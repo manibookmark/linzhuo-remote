@@ -590,9 +590,9 @@ func (s *session) run(config capture.Config) {
 			viewerLink = "wifi"
 		}
 		virtualTarget = capture.ChooseVirtualDisplayTarget(s.viewerW, s.viewerH, string(s.host.link), viewerLink, gpu)
-		if capture.NeedsVirtualDisplay() {
+		if capture.NeedsVirtualDisplay() || capture.HasOnlyParsecVirtualDisplay() {
 			if installed, _ := capture.VDDStatus(); installed {
-				if lease, vErr := capture.AttachVirtualDisplay(s.ctx, virtualTarget); vErr == nil {
+				if lease, vErr := capture.EnsureVirtualDisplay(s.ctx, virtualTarget); vErr == nil && lease != nil {
 					defer lease.Close()
 					vddAttached = true
 					if autoMode {
@@ -600,8 +600,8 @@ func (s *session) run(config capture.Config) {
 							config = refreshed
 						}
 					}
-				} else if s.host.logger != nil {
-					s.host.logger.Printf("[vdd] 自动挂载虚拟显示器失败: %v", vErr)
+				} else if vErr != nil && s.host.logger != nil {
+					s.host.logger.Printf("[vdd] 自动挂载/保活虚拟显示器失败: %v", vErr)
 				}
 			}
 		}
