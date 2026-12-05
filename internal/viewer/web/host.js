@@ -1,6 +1,6 @@
 import { initializeWake, updateWake } from "./wake.js";
 import { updateTargetShare } from "./file-inbox.js";
-import { initializeUpdates, setUpdateBusy } from "./updates.js";
+import { initializeUpdates, setNearbyPeerCount, setUpdateBusy } from "./updates.js";
 import { initializeLanLogs, logClient } from "./logs.js";
 import {
   formatShortcut, loadSwitchShortcuts, resetSwitchShortcuts,
@@ -90,6 +90,8 @@ let refreshing = false;
 let devices = [];
 let connectedDeviceIds = new Set();
 let onSelectConnected = null;
+let onDevicesChange = null;
+let connectHandler = null;
 let viewerActive = false;
 let connectionRequest = null;
 let approval = null;
@@ -233,14 +235,17 @@ export function setViewerActive(active, deviceIds = []) {
 }
 
 function updateDevices(next) {
-  if (next.length === devices.length && next.every((device, index) =>
+  const unchanged = next.length === devices.length && next.every((device, index) =>
     device.id === devices[index].id && device.name === devices[index].name
-    && device.address === devices[index].address
-  )) {
+    && device.address === devices[index].address && (device.mac || "") === (devices[index].mac || "")
+  );
+  if (unchanged) {
+    onDevicesChange?.(devices);
     return;
   }
 
   devices = next;
+  setNearbyPeerCount(devices.length);
   const cards = new DocumentFragment();
   for (const device of devices) {
     const item = document.createElement("li");
@@ -269,6 +274,7 @@ function updateDevices(next) {
     cards.append(item);
   }
   deviceList.replaceChildren(cards);
+  onDevicesChange?.(devices);
 }
 
 function renderIncoming(request) {
@@ -530,12 +536,35 @@ async function requestDevice(device, connect) {
   }
   if (invite) {
     try {
-      await connect(invite, { deviceId: device.id, name: device.name });
+      await connect(invite, { deviceId: device.id, name: device.name, mac: device.mac || "", address: device.address || "" });
     } catch (error) {
       const msg = errorText(error, "无法开启远程桌面。");
       logClient("request", `connect threw: ${msg}`, device.name, "error");
       showMessage(connectError, msg);
     }
+  }
+}
+
+export async function connectDiscoveredDevice(device, presetOverride = "") {
+  if (!device || !connectHandler) {
+    return false;
+  }
+  try {
+    const result = await hostRequest("request", { id: device.id }, AbortSignal.timeout(12000));
+    if (typeof result?.invite !== "string" || !result.invite.startsWith("lanremote://")) {
+      return false;
+    }
+    await connectHandler(result.invite, {
+      deviceId: device.id,
+      name: device.name,
+      mac: device.mac || "",
+      address: device.address || "",
+      presetOverride,
+    });
+    return true;
+  } catch (error) {
+    logClient("reconnect", `auto-reconnect failed for ${device.name}: ${errorText(error, "request failed")}`, device.name, "warn");
+    return false;
   }
 }
 
@@ -567,12 +596,14 @@ async function copyInvite(feedbackTarget = copyFeedback) {
   }
 }
 
-export function initializeDesktop(connect, selectConnected = null) {
+export function initializeDesktop(connect, selectConnected = null, options = {}) {
   if (initialized) {
     return;
   }
   initialized = true;
+  connectHandler = connect;
   onSelectConnected = selectConnected;
+  onDevicesChange = typeof options.onDevicesUpdated === "function" ? options.onDevicesUpdated : null;
   if (!desktopKey) {
     // CLI browser mode: place the pairing form directly inline.
     cliManualHost.hidden = false;
@@ -668,7 +699,7 @@ export function initializeDesktop(connect, selectConnected = null) {
     }
   });
 
-  initializeUpdates(desktopKey, () => setSettingsOpen(true));
+  initializeUpdates(desktopKey, () => setSettingsOpen(true), options.onBeforeLocalRestart);
   initializeLanLogs(desktopKey);
   installWindowControls();
   window.addEventListener("load", installWindowControls, { once: true });

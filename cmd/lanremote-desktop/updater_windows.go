@@ -3,11 +3,9 @@ package main
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
+	"log"
 	"os/exec"
 	"strings"
 	"sync"
@@ -15,68 +13,104 @@ import (
 
 	webview "github.com/jchv/go-webview2"
 
+	"lanremote/internal/host"
 	"lanremote/internal/update"
 )
 
 const downloadPageURL = "https://lz.zj-ai.cn/"
 
-type updateStatus struct {
-	State          string `json:"state"`
-	CurrentVersion string `json:"currentVersion"`
-	Version        string `json:"version,omitempty"`
-	Notes          string `json:"notes,omitempty"`
-	Message        string `json:"message,omitempty"`
-	ReceivedBytes  int64  `json:"receivedBytes"`
-	TotalBytes     int64  `json:"totalBytes"`
-	CanReveal      bool   `json:"canReveal,omitempty"`
-}
-
 type desktopUpdater struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	client    *update.Client
-	window    webview.WebView
-	base      string
-	key       string
-	mu        sync.Mutex
-	downloads sync.WaitGroup
-	status    updateStatus
-	release   *update.Release
-	stage     *update.Stage
+	ctx         context.Context
+	cancel      context.CancelFunc
+	client      *update.Client
+	host        *host.Desktop
+	window      webview.WebView
+	base        string
+	key         string
+	mu          sync.Mutex
+	downloads   sync.WaitGroup
+	status      host.UpdateStatus
+	release     *update.Release
+	stage       *update.Stage
+	autoInstall bool
 }
 
-func bindUpdate(ctx context.Context, window webview.WebView, launchURL string) (func(), error) {
+func bindUpdate(ctx context.Context, window webview.WebView, launchURL string, desktopHost *host.Desktop) (func(), *desktopUpdater, error) {
 	base, key, ok := strings.Cut(launchURL, "#desktop=")
 	if !ok || key == "" {
-		return nil, errors.New("无法初始化邻桌更新")
+		return nil, nil, errors.New("无法初始化邻桌更新")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	updater := &desktopUpdater{
-		ctx: ctx, cancel: cancel, window: window, base: strings.TrimSuffix(base, "/"), key: key,
-		status: updateStatus{State: "unconfigured", CurrentVersion: update.BuildVersion},
+		ctx: ctx, cancel: cancel, host: desktopHost, window: window,
+		base:   strings.TrimSuffix(base, "/"),
+		key:    key,
+		status: host.UpdateStatus{State: "unconfigured", CurrentVersion: update.BuildVersion},
 	}
 	if client, err := update.NewClient(); err == nil {
 		updater.client = client
-		updater.status = updateStatus{State: "idle", CurrentVersion: client.Version()}
+		updater.status = host.UpdateStatus{State: "idle", CurrentVersion: client.Version()}
 	}
 	if err := window.Bind("linzhuoUpdate", updater.action); err != nil {
 		cancel()
-		return nil, err
+		return nil, nil, err
 	}
 	if updater.client != nil {
 		go updater.schedule()
 	}
-	return updater.close, nil
+	return updater.close, updater, nil
 }
 
-func (u *desktopUpdater) action(action, capability string) (updateStatus, error) {
+// UpdateStatus implements host.UpdateController.
+func (u *desktopUpdater) UpdateStatus() host.UpdateStatus {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	st := u.status
+	st.AutoInstall = u.autoInstall
+	return st
+}
+
+// TriggerRemoteUpdate implements host.UpdateController, allowing another
+// trusted LAN Linzhuo device to ask this PC to check, download, verify, and
+// (when install is true) silently install an officially signed update and
+// auto-restart even while a remote session is active.
+func (u *desktopUpdater) TriggerRemoteUpdate(install bool) (host.UpdateStatus, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.ctx.Err() != nil {
+		return host.UpdateStatus{}, errors.New("邻桌正在关闭")
+	}
+	if u.client == nil {
+		return u.status, nil
+	}
+	if install {
+		u.autoInstall = true
+		u.status.AutoInstall = true
+	}
+	switch u.status.State {
+	case "idle", "current", "error":
+		u.checkLocked()
+	case "available":
+		u.startDownloadLocked(u.release)
+	case "ready":
+		if install {
+			u.status.State, u.status.Message = "installing", ""
+			go u.restart(250 * time.Millisecond)
+		}
+	}
+	st := u.status
+	st.AutoInstall = u.autoInstall
+	return st, nil
+}
+
+func (u *desktopUpdater) action(action, capability string) (host.UpdateStatus, error) {
 	if subtle.ConstantTimeCompare([]byte(u.key), []byte(capability)) != 1 {
-		return updateStatus{}, errors.New("请在当前邻桌窗口检查更新")
+		return host.UpdateStatus{}, errors.New("请在当前邻桌窗口检查更新")
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.ctx.Err() != nil {
-		return updateStatus{}, errors.New("邻桌正在关闭")
+		return host.UpdateStatus{}, errors.New("邻桌正在关闭")
 	}
 	switch action {
 	case "status":
@@ -85,13 +119,25 @@ func (u *desktopUpdater) action(action, capability string) (updateStatus, error)
 	case "install":
 		switch u.status.State {
 		case "available":
-			u.status.State, u.status.Message = "connecting", ""
-			u.status.ReceivedBytes, u.status.TotalBytes = 0, u.release.Size()
-			u.downloads.Add(1)
-			go u.download(u.release)
+			u.startDownloadLocked(u.release)
 		case "ready":
 			u.status.State, u.status.Message = "installing", ""
-			go u.restart()
+			go u.restart(150 * time.Millisecond)
+		}
+	case "auto-install":
+		if u.client == nil {
+			break
+		}
+		u.autoInstall = true
+		u.status.AutoInstall = true
+		switch u.status.State {
+		case "idle", "current", "error":
+			u.checkLocked()
+		case "available":
+			u.startDownloadLocked(u.release)
+		case "ready":
+			u.status.State, u.status.Message = "installing", ""
+			go u.restart(150 * time.Millisecond)
 		}
 	case "reveal":
 		if u.stage == nil {
@@ -105,9 +151,21 @@ func (u *desktopUpdater) action(action, capability string) (updateStatus, error)
 			return u.status, fmt.Errorf("无法打开下载页面：%w", err)
 		}
 	default:
-		return updateStatus{}, errors.New("更新操作无效")
+		return host.UpdateStatus{}, errors.New("更新操作无效")
 	}
-	return u.status, nil
+	st := u.status
+	st.AutoInstall = u.autoInstall
+	return st, nil
+}
+
+func (u *desktopUpdater) startDownloadLocked(release *update.Release) {
+	if release == nil {
+		return
+	}
+	u.status.State, u.status.Message = "connecting", ""
+	u.status.ReceivedBytes, u.status.TotalBytes = 0, release.Size()
+	u.downloads.Add(1)
+	go u.download(release)
 }
 
 func (u *desktopUpdater) schedule() {
@@ -148,21 +206,22 @@ func (u *desktopUpdater) check() {
 		return
 	}
 	if err != nil {
+		u.autoInstall = false
+		u.status.AutoInstall = false
 		u.status.State, u.status.Message = "error", fmt.Sprintf("暂时无法检查更新：%v", err)
 		return
 	}
 	u.release = release
 	if release == nil {
+		u.autoInstall = false
+		u.status.AutoInstall = false
 		u.status.State, u.status.Version, u.status.Notes = "current", "", ""
 		return
 	}
 	u.status.Version, u.status.Notes = release.Version(), release.Notes()
 	// Automatically download and verify the signed installer in the background
-	// so it is immediately ready for one-click silent installation.
-	u.status.State, u.status.Message = "connecting", ""
-	u.status.ReceivedBytes, u.status.TotalBytes = 0, release.Size()
-	u.downloads.Add(1)
-	go u.download(release)
+	// so it is immediately ready for one-click or synchronized silent installation.
+	u.startDownloadLocked(release)
 }
 
 func (u *desktopUpdater) download(release *update.Release) {
@@ -182,6 +241,8 @@ func (u *desktopUpdater) download(release *update.Release) {
 		return
 	}
 	if err != nil {
+		u.autoInstall = false
+		u.status.AutoInstall = false
 		u.status.State = "available"
 		switch {
 		case errors.Is(err, update.ErrDownloadStalled):
@@ -197,58 +258,54 @@ func (u *desktopUpdater) download(release *update.Release) {
 		_ = u.stage.Close()
 	}
 	u.stage = stage
-	u.status.State = "ready"
 	u.status.CanReveal = true
+	if u.autoInstall {
+		u.status.State, u.status.Message = "installing", ""
+		log.Printf("[update] 新版 v%s 已下载校验完成，即将静默安装并自动重启", u.status.Version)
+		go u.restart(250 * time.Millisecond)
+		return
+	}
+	u.status.State = "ready"
 }
 
-func (u *desktopUpdater) restart() {
-	ctx, cancel := context.WithTimeout(u.ctx, 2*time.Second)
-	defer cancel()
-	err := u.canRestart(ctx)
+func (u *desktopUpdater) restart(grace time.Duration) {
+	if grace > 0 {
+		select {
+		case <-u.ctx.Done():
+			return
+		case <-time.After(grace):
+		}
+	}
+	u.mu.Lock()
+	ver := u.status.Version
+	u.mu.Unlock()
+	if u.host != nil {
+		// Tell any connected controller that this disconnect is an intentional
+		// update restart so it can automatically reconnect once we relaunch.
+		u.host.NotifyUpdating(ver)
+		select {
+		case <-u.ctx.Done():
+			return
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.ctx.Err() != nil || u.stage == nil {
 		return
 	}
-	if err == nil {
-		err = u.stage.Start()
-	}
-	if err != nil {
+	if err := u.stage.Start(); err != nil {
+		u.autoInstall = false
+		u.status.AutoInstall = false
 		u.status.State, u.status.Message = "ready", err.Error()+"。你也可以打开安装包目录手动双击安装。"
 		u.status.CanReveal = true
 		return
 	}
+	log.Printf("[update] 已启动 v%s 静默安装程序，邻桌即将退出并自动重启", ver)
 	// Keep the staged installer on disk until Inno Setup finishes; CleanupOldStages will remove it on next launch.
 	u.stage = nil
-	quitApp(uintptr(u.window.Window()))
-}
-
-func (u *desktopUpdater) canRestart(ctx context.Context) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, u.base+"/api/host/status", nil)
-	if err != nil {
-		return err
-	}
-	request.Header.Set("X-LanRemote-Desktop", u.key)
-	client := &http.Client{
-		Transport:     &http.Transport{DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		return errors.New("无法确认当前远控状态，请稍后重试")
-	}
-	defer response.Body.Close()
-	var status struct {
-		State   string
-		Request *json.RawMessage
-	}
-	if response.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(response.Body, 4*1024*1024)).Decode(&status) != nil {
-		return errors.New("无法确认当前远控状态，请稍后重试")
-	}
-	if status.Request != nil || (status.State != "idle" && status.State != "waiting") {
-		return errors.New("请先结束当前远控或连接请求，再安装更新")
-	}
-	return nil
+	hwnd := uintptr(u.window.Window())
+	u.window.Dispatch(func() { quitApp(hwnd) })
 }
 
 func (u *desktopUpdater) close() {

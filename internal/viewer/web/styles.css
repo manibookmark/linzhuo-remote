@@ -1084,6 +1084,40 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
 #update-progress { width: 100%; height: 8px; accent-color: var(--accent); }
 #update-progress-label { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .update-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.update-peers {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.update-peer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  font-size: 12px;
+}
+.update-peer-name {
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.update-peer-state {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.update-peer-state[data-tone="ok"] { color: var(--success); }
+.update-peer-state[data-tone="warn"] { color: var(--warning); }
+.update-peer-state[data-tone="error"] { color: var(--danger); }
 
 .toggle-row {
   display: flex;

@@ -48,6 +48,7 @@ type Desktop struct {
 	mu         sync.Mutex
 	run        *desktopRun
 	status     DesktopStatus
+	updater    UpdateController
 	micChecked time.Time
 	micDevice  string
 	micProblem string
@@ -216,6 +217,11 @@ func (d *Desktop) runHost(run *desktopRun) string {
 			}
 			d.mu.Unlock()
 			return discoveryPeers(search)
+		},
+		updater: func() UpdateController {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return d.updater
 		},
 		onSession: func(connected bool, problem string) {
 			d.mu.Lock()

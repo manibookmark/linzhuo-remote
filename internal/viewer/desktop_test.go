@@ -15,7 +15,7 @@ import (
 func TestDesktopHostAPI(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	launch, stop, err := StartDesktop(ctx)
+	launch, _, stop, err := StartDesktop(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

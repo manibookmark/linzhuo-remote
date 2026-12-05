@@ -1470,3 +1470,92 @@ func TestRemoteDiagnosticLogsEndpoint(t *testing.T) {
 		t.Fatalf("expected sanitized error lines in report, got: %s", joined)
 	}
 }
+
+type testUpdateController struct {
+	mu      sync.Mutex
+	status  UpdateStatus
+	install bool
+}
+
+func (c *testUpdateController) UpdateStatus() UpdateStatus {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.status
+}
+
+func (c *testUpdateController) TriggerRemoteUpdate(install bool) (UpdateStatus, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.install = install
+	if install {
+		c.status.State = "installing"
+		c.status.AutoInstall = true
+	} else {
+		c.status.State = "checking"
+	}
+	return c.status, nil
+}
+
+// TestRemoteUpdateEndpoint verifies GET /update and POST /update over
+// fingerprint-pinned TLS 1.3 (and rejects mismatched certificates).
+func TestRemoteUpdateEndpoint(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	ctrl := &testUpdateController{
+		status: UpdateStatus{
+			State:          "ready",
+			CurrentVersion: "0.5.7",
+			Version:        "0.5.8",
+		},
+	}
+
+	ready := make(chan pairing.Invite, 1)
+	stopped := make(chan error, 1)
+	device := &testInput{events: make(chan input.Event, 4), released: make(chan struct{}, 1)}
+	options := Options{
+		Listen:  netip.MustParseAddrPort("127.0.0.1:0"),
+		routing: func() func() { return func() {} },
+		updater: func() UpdateController { return ctrl },
+	}
+	go func() {
+		stopped <- serve(ctx, options, device, testVideo, log.New(io.Discard, "", 0), func(invite pairing.Invite, _ *host) {
+			ready <- invite
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-stopped:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(4 * time.Second):
+			t.Error("host did not shut down")
+		}
+	})
+
+	invite := <-ready
+
+	wrong := invite
+	wrong.Fingerprint[0] ^= 0x55
+	if _, err := FetchPeerUpdate(ctx, wrong, http.MethodGet, false); err == nil {
+		t.Fatal("FetchPeerUpdate accepted a mismatched TLS certificate fingerprint")
+	}
+
+	got, err := FetchPeerUpdate(ctx, invite, http.MethodGet, false)
+	if err != nil {
+		t.Fatalf("GET /update failed: %v", err)
+	}
+	if got.State != "ready" || got.CurrentVersion != "0.5.7" || got.Version != "0.5.8" {
+		t.Fatalf("unexpected GET /update status: %+v", got)
+	}
+
+	triggered, err := FetchPeerUpdate(ctx, invite, http.MethodPost, true)
+	if err != nil {
+		t.Fatalf("POST /update failed: %v", err)
+	}
+	if triggered.State != "installing" || !triggered.AutoInstall || !ctrl.install {
+		t.Fatalf("POST /update did not trigger install: %+v", triggered)
+	}
+}

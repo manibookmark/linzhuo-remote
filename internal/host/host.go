@@ -40,6 +40,7 @@ type Options struct {
 	downloads  string
 	deviceName string
 	peers      func() []diag.PeerInfo
+	updater    func() UpdateController
 	audio      audioCaptureFunc
 	mic        micStartFunc
 	routing    func() func()
@@ -176,6 +177,8 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 	routes.HandleFunc("POST /connect", h.connect)
 	routes.HandleFunc("POST /disconnect", h.disconnect)
 	routes.HandleFunc("GET /logs", h.logs)
+	routes.HandleFunc("GET /update", h.getUpdate)
+	routes.HandleFunc("POST /update", h.postUpdate)
 	if options.approvals {
 		routes.HandleFunc("POST /request", h.requestApproval)
 		routes.HandleFunc("POST "+transfer.UploadPath, h.upload)

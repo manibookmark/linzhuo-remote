@@ -16,7 +16,7 @@ import (
 
 // StartDesktop starts the loopback server for the desktop shell and its host controls.
 // The shell navigates to the complete launch URL. stop waits for an active host to exit.
-func StartDesktop(ctx context.Context) (launchURL string, stop func(), err error) {
+func StartDesktop(ctx context.Context) (launchURL string, desktopHost *host.Desktop, stop func(), err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	desktop := &desktopEndpoints{key: rand.Text(), host: host.NewDesktop(ctx)}
 	const preferredDesktopPort = 48733
@@ -27,7 +27,7 @@ func StartDesktop(ctx context.Context) (launchURL string, stop func(), err error
 	if err != nil {
 		cancel()
 		desktop.host.Close()
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	server.WriteTimeout = 30 * time.Second
 	desktop.host.Start()
@@ -40,7 +40,7 @@ func StartDesktop(ctx context.Context) (launchURL string, stop func(), err error
 			log.Printf("本机界面服务退出: %v", err)
 		}
 	}()
-	return origin + "/#desktop=" + desktop.key, func() {
+	return origin + "/#desktop=" + desktop.key, desktop.host, func() {
 		cancel()
 		<-done
 	}, nil
@@ -64,6 +64,35 @@ func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
 	routes.HandleFunc("POST /api/host/clipboard/paste-files", d.authorized(origin, d.clipboardPasteFiles))
 	routes.HandleFunc("POST /api/host/clipboard/pull-files", d.authorized(origin, d.clipboardPullFiles))
 	routes.HandleFunc("GET /api/host/logs", d.authorized(origin, d.logs))
+	routes.HandleFunc("GET /api/host/sync-update", d.authorized(origin, d.syncUpdateStatus))
+	routes.HandleFunc("POST /api/host/sync-update", d.authorized(origin, d.syncUpdateTrigger))
+}
+
+func (d *desktopEndpoints) syncUpdateStatus(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	peers := d.host.QueryPeerUpdates(ctx)
+	signaling.JSON(w, http.StatusOK, struct {
+		Peers []host.PeerUpdateResult `json:"peers"`
+	}{Peers: peers})
+}
+
+func (d *desktopEndpoints) syncUpdateTrigger(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Install bool     `json:"install"`
+		Targets []string `json:"targets"`
+	}
+	if err := signaling.ReadJSON(w, r, &req); err != nil {
+		signaling.Error(w, http.StatusBadRequest, "同步更新参数无效")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	log.Printf("[update] 发起局域网同步更新 (install=%v targets=%d)", req.Install, len(req.Targets))
+	peers := d.host.TriggerPeerUpdates(ctx, req.Targets, req.Install)
+	signaling.JSON(w, http.StatusOK, struct {
+		Peers []host.PeerUpdateResult `json:"peers"`
+	}{Peers: peers})
 }
 
 func (d *desktopEndpoints) logs(w http.ResponseWriter, r *http.Request) {

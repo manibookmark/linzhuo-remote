@@ -1,4 +1,4 @@
-import { initializeDesktop, setViewerActive } from "./host.js";
+import { connectDiscoveredDevice, initializeDesktop, setViewerActive } from "./host.js";
 import { logClient } from "./logs.js";
 import {
   attachClipboard, clipboardMessage, clipboardReading, clipboardShortcut,
@@ -41,8 +41,10 @@ const shortcutMicLabel = document.querySelector("#shortcut-mic-label");
 const stats = document.querySelector("#stats");
 const streamTelemetry = document.querySelector("#stream-telemetry");
 
+const RECONNECT_KEY = "linzhuo.autoReconnect.v1";
 const sessions = new Map(); // key -> session
 let active = null; // currently visible remote session (null = home device list)
+let pendingReconnects = loadSavedReconnects(); // [{ name, ip, mac, oldDeviceId, preset, wasActive, waitForNewId, expiresAt, trying }]
 let switchShortcuts = loadSwitchShortcuts();
 let switchToastTimer = 0;
 let captured = false;
@@ -63,6 +65,177 @@ const fullscreen = makeFullscreen({
   release: releaseInput,
   onError: (message) => showStatus(message, Boolean(active?.hasFrame)),
 });
+
+function extractIP(addressOrInvite) {
+  if (!addressOrInvite) {
+    return "";
+  }
+  try {
+    if (addressOrInvite.includes("://")) {
+      return new URL(addressOrInvite).hostname || "";
+    }
+  } catch {
+    // Fall through to host:port parsing.
+  }
+  return String(addressOrInvite).split(":")[0] || "";
+}
+
+function loadSavedReconnects() {
+  try {
+    const raw = localStorage.getItem(RECONNECT_KEY);
+    if (!raw) {
+      return [];
+    }
+    const parsed = JSON.parse(raw);
+    const now = Date.now();
+    const list = Array.isArray(parsed) ? parsed.filter((item) => item && item.expiresAt > now) : [];
+    if (list.length === 0) {
+      localStorage.removeItem(RECONNECT_KEY);
+    }
+    return list.map((item) => ({ ...item, trying: false }));
+  } catch {
+    return [];
+  }
+}
+
+function persistPendingReconnects() {
+  try {
+    const now = Date.now();
+    const list = pendingReconnects
+      .filter((item) => item.expiresAt > now)
+      .map(({ trying: _trying, ...rest }) => rest);
+    if (list.length === 0) {
+      localStorage.removeItem(RECONNECT_KEY);
+    } else {
+      localStorage.setItem(RECONNECT_KEY, JSON.stringify(list));
+    }
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+function saveSessionsForAutoReconnect() {
+  const now = Date.now();
+  const expiresAt = now + 180_000;
+  for (const session of sessions.values()) {
+    const ip = extractIP(session.address || session.invite);
+    const existing = pendingReconnects.find((r) =>
+      (session.mac && r.mac && r.mac.toLowerCase() === session.mac.toLowerCase()) ||
+      (ip && r.ip === ip && r.name === session.name)
+    );
+    const record = {
+      name: session.name,
+      ip,
+      mac: session.mac || "",
+      oldDeviceId: session.deviceId || "",
+      preset: session.preset || presetField.value,
+      wasActive: active === session,
+      waitForNewId: false,
+      expiresAt,
+      trying: false,
+    };
+    if (existing) {
+      Object.assign(existing, record);
+    } else {
+      pendingReconnects.push(record);
+    }
+  }
+  persistPendingReconnects();
+  if (pendingReconnects.length > 0) {
+    logClient("reconnect", `saved ${pendingReconnects.length} session(s) for auto-reconnect after update`);
+  }
+}
+
+function queueHostUpdatingReconnect(session, nextVersion) {
+  session.updating = true;
+  const ip = extractIP(session.address || session.invite);
+  const label = nextVersion ? `v${nextVersion}` : "新版本";
+  const notice = `${session.name} 正在安装 ${label} 并自动重启，完成后将自动重连…`;
+  logClient("update", `host-updating received version=${nextVersion || "?"}`, session.name);
+  showSwitchToast(notice, false);
+  showError(notice);
+
+  const expiresAt = Date.now() + 120_000;
+  const existing = pendingReconnects.find((r) => r.oldDeviceId && r.oldDeviceId === session.deviceId);
+  const record = {
+    name: session.name,
+    ip,
+    mac: session.mac || "",
+    oldDeviceId: session.deviceId || "",
+    preset: session.preset || presetField.value,
+    wasActive: active === session,
+    waitForNewId: true,
+    expiresAt,
+    trying: false,
+  };
+  if (existing) {
+    Object.assign(existing, record);
+  } else {
+    pendingReconnects.push(record);
+  }
+  persistPendingReconnects();
+}
+
+function matchPendingDevice(entry, deviceList) {
+  const entryMac = (entry.mac || "").toLowerCase();
+  const candidates = deviceList.filter((dev) => {
+    if (sessions.has(dev.id)) {
+      return false;
+    }
+    if (entry.waitForNewId && entry.oldDeviceId && dev.id === entry.oldDeviceId) {
+      return false;
+    }
+    return true;
+  });
+  if (entryMac) {
+    const byMac = candidates.find((dev) => (dev.mac || "").toLowerCase() === entryMac);
+    if (byMac) {
+      return byMac;
+    }
+  }
+  if (entry.ip) {
+    const byIpAndName = candidates.find((dev) => extractIP(dev.address) === entry.ip && dev.name === entry.name);
+    if (byIpAndName) {
+      return byIpAndName;
+    }
+  }
+  return candidates.find((dev) => dev.name === entry.name) || null;
+}
+
+function processPendingReconnects(discovered) {
+  if (pendingReconnects.length === 0) {
+    return;
+  }
+  const now = Date.now();
+  const before = pendingReconnects.length;
+  pendingReconnects = pendingReconnects.filter((entry) => entry.expiresAt > now);
+  if (pendingReconnects.length !== before) {
+    persistPendingReconnects();
+  }
+  for (const entry of pendingReconnects) {
+    if (entry.trying) {
+      continue;
+    }
+    const dev = matchPendingDevice(entry, discovered);
+    if (!dev) {
+      continue;
+    }
+    entry.trying = true;
+    logClient("reconnect", `device back online (${dev.address}), auto-reconnecting`, dev.name);
+    showSwitchToast(`${dev.name} 已重启上线，正在自动重连…`);
+    void (async () => {
+      // Wait briefly for the newly launched host to finish initializing its listener.
+      await new Promise((r) => setTimeout(r, 450));
+      const ok = await connectDiscoveredDevice(dev, entry.preset || "");
+      if (ok) {
+        pendingReconnects = pendingReconnects.filter((item) => item !== entry);
+        persistPendingReconnects();
+      } else {
+        entry.trying = false;
+      }
+    })();
+  }
+}
 
 function showStatus(label, live = false) {
   status.textContent = label;
@@ -657,10 +830,10 @@ function monitorSession(session) {
         session.recoveryTimer = setTimeout(() => endSession(session, `${session.name} 连接已中断`), 5000);
         break;
       case "failed":
-        endSession(session, `${session.name} 远程连接未建立，请确认同一局域网并检查防火墙`);
+        endSession(session, session.updating ? `${session.name} 正在重启更新，等待自动重连…` : `${session.name} 远程连接未建立，请确认同一局域网并检查防火墙`);
         break;
       case "closed":
-        endSession(session, `${session.name} 远程连接已关闭`);
+        endSession(session, session.updating ? `${session.name} 正在重启更新，等待自动重连…` : `${session.name} 远程连接已关闭`);
         break;
     }
   });
@@ -697,8 +870,8 @@ function monitorSession(session) {
     enableInputWhenReady(session);
   });
   session.control.addEventListener("close", () => {
-    logClient("webrtc", "control DataChannel closed", session.name, "warn");
-    endSession(session, `${session.name} 已断开连接`);
+    logClient("webrtc", `control DataChannel closed updating=${Boolean(session.updating)}`, session.name, session.updating ? "info" : "warn");
+    endSession(session, session.updating ? `${session.name} 正在重启更新，等待自动重连…` : `${session.name} 已断开连接`);
   });
   session.control.addEventListener("message", (event) => {
     if (!sessions.has(session.key) || typeof event.data !== "string" || event.data.length > 60 * 1024) {
@@ -706,7 +879,9 @@ function monitorSession(session) {
     }
     try {
       const message = JSON.parse(event.data);
-      if (message.type === "error" && typeof message.message === "string") {
+      if (message.type === "host-updating") {
+        queueHostUpdatingReconnect(session, typeof message.version === "string" ? message.version : "");
+      } else if (message.type === "error" && typeof message.message === "string") {
         endSession(session, message.message);
       } else if (message.type === "audio-error") {
         audioError(session, message.message);
@@ -825,6 +1000,9 @@ async function connect(invite, preset, meta = {}) {
   const session = {
     key,
     deviceId: meta.deviceId || "",
+    mac: meta.mac || "",
+    address: meta.address || "",
+    preset,
     name: deriveName(invite, meta.name),
     peer,
     invite,
@@ -836,6 +1014,7 @@ async function connect(invite, preset, meta = {}) {
     sequence: 0,
     lastControlSequence: 0,
     hasFrame: false,
+    updating: false,
     statusLabel: "正在连接",
     statusLive: false,
     statsText: "",
@@ -1393,11 +1572,15 @@ window.addEventListener("unhandledrejection", (event) => {
 });
 
 initializeDesktop(
-  (invite, meta) => connect(invite, presetField.value, meta),
+  (invite, meta) => connect(invite, meta?.presetOverride || presetField.value, meta),
   (deviceId) => {
     const existing = sessions.get(deviceId);
     if (existing) {
       activateSession(existing);
     }
+  },
+  {
+    onDevicesUpdated: processPendingReconnects,
+    onBeforeLocalRestart: saveSessionsForAutoReconnect,
   },
 );

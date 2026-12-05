@@ -73,7 +73,7 @@ func run() error {
 	defer cancel()
 	go update.CleanupOldStages()
 	go host.CleanupClipboardCache()
-	launchURL, stop, err := viewer.StartDesktop(ctx)
+	launchURL, desktopHost, stop, err := viewer.StartDesktop(ctx)
 	if err != nil {
 		return fmt.Errorf("无法启动本机界面：%w", err)
 	}
@@ -113,10 +113,11 @@ func run() error {
 		return err
 	}
 	defer stopKeyboardHook()
-	stopUpdate, err := bindUpdate(ctx, window, launchURL)
+	stopUpdate, updater, err := bindUpdate(ctx, window, launchURL, desktopHost)
 	if err != nil {
 		return err
 	}
+	desktopHost.SetUpdater(updater)
 	defer stopUpdate()
 	hwnd := uintptr(window.Window())
 	stopWatch := make(chan struct{})
