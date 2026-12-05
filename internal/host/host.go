@@ -19,6 +19,7 @@ import (
 
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/nack"
+	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v4"
 
 	"lanremote/internal/capture"
@@ -124,6 +125,22 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 		return err
 	}
 	if err := webrtc.ConfigureSimulcastExtensionHeaders(mediaEngine); err != nil {
+		return err
+	}
+	// Register sdes:mid for audio so trackless sendrecv audio transceivers
+	// (attached later via replaceTrack) demux cleanly to OnTrack.
+	if err := mediaEngine.RegisterHeaderExtension(
+		webrtc.RTPHeaderExtensionCapability{URI: sdp.SDESMidURI},
+		webrtc.RTPCodecTypeAudio,
+	); err != nil {
+		return err
+	}
+	// Negotiate Chromium's playout-delay RTP header extension so the host can
+	// request min=0/max=0 jitter-buffer rendering instead of 100-150 ms buffering.
+	if err := mediaEngine.RegisterHeaderExtension(
+		webrtc.RTPHeaderExtensionCapability{URI: playoutDelayURI},
+		webrtc.RTPCodecTypeVideo,
+	); err != nil {
 		return err
 	}
 	if err := webrtc.ConfigureStatsInterceptor(interceptorRegistry); err != nil {

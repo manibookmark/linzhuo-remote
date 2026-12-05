@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 
 	"lanremote/internal/capture"
@@ -61,9 +62,14 @@ type session struct {
 	rtcpStats     videoRTCPStats
 	lastTelemetry atomic.Int64
 	controlDC     atomic.Pointer[webrtc.DataChannel]
-	viewerFreezes atomic.Uint64
-	viewerLink    atomic.Value
+	viewerFreezes   atomic.Uint64
+	viewerLink      atomic.Value
+	playoutDelayExt uint8
 }
+
+const playoutDelayURI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
+
+var playoutDelayZero = []byte{0, 0, 0}
 
 type videoRTCPStats struct {
 	nack     atomic.Uint64
@@ -128,6 +134,7 @@ func (s *session) negotiate(parent context.Context, offer webrtc.SessionDescript
 	select {
 	case <-gathered:
 		local := *pc.LocalDescription()
+		s.playoutDelayExt = videoExtMapID(local, playoutDelayURI)
 		s.logNegotiatedVideo(local)
 		return local, nil
 	case <-timer.C:
@@ -268,9 +275,36 @@ func (s *session) logNegotiatedVideo(desc webrtc.SessionDescription) {
 				}
 			}
 		}
-		s.host.logger.Printf("[video-sdp] from=%s h264=%d rtx=%d fb=[%s]", s.source, len(h264), len(rtx), strings.Join(fb, ","))
+		s.host.logger.Printf("[video-sdp] from=%s h264=%d rtx=%d playoutDelayExt=%d fb=[%s]", s.source, len(h264), len(rtx), s.playoutDelayExt, strings.Join(fb, ","))
 		return
 	}
+}
+
+func videoExtMapID(desc webrtc.SessionDescription, uri string) uint8 {
+	parsed, err := desc.Unmarshal()
+	if err != nil {
+		return 0
+	}
+	for _, m := range parsed.MediaDescriptions {
+		if m.MediaName.Media != "video" {
+			continue
+		}
+		for _, attr := range m.Attributes {
+			if attr.Key != "extmap" {
+				continue
+			}
+			fields := strings.Fields(attr.Value)
+			if len(fields) < 2 || fields[1] != uri {
+				continue
+			}
+			idStr, _, _ := strings.Cut(fields[0], "/")
+			var id int
+			if _, err := fmt.Sscanf(idStr, "%d", &id); err == nil && id >= 1 && id <= 14 {
+				return uint8(id)
+			}
+		}
+	}
+	return 0
 }
 
 func (s *session) handleTelemetry(msgType string, data []byte) bool {
@@ -545,8 +579,7 @@ func (s *session) run(config capture.Config) {
 					return captureCtx.Err()
 				}
 			}
-			_, err := s.track.Write(packet)
-			return err
+			return s.writeVideoPacket(packet)
 		})
 		cancelCapture()
 		if s.ctx.Err() != nil || restartKbps == 0 {
@@ -560,6 +593,23 @@ func (s *session) run(config capture.Config) {
 		s.host.logger.Printf("画面采集失败: %v", err)
 		s.sendCaptureError()
 	}
+}
+
+func (s *session) writeVideoPacket(raw []byte) error {
+	if s.playoutDelayExt == 0 {
+		_, err := s.track.Write(raw)
+		return err
+	}
+	var pkt rtp.Packet
+	if err := pkt.Unmarshal(raw); err != nil {
+		_, writeErr := s.track.Write(raw)
+		return writeErr
+	}
+	if err := pkt.SetExtension(s.playoutDelayExt, playoutDelayZero); err != nil {
+		_, writeErr := s.track.Write(raw)
+		return writeErr
+	}
+	return s.track.WriteRTP(&pkt)
 }
 
 func (s *session) sendCaptureError() {
