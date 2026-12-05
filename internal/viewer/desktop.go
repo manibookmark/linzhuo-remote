@@ -75,6 +75,7 @@ func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
 	}))
 	routes.HandleFunc("POST /api/host/start", d.authorized(origin, desktopAction(d.host.Start)))
 	routes.HandleFunc("POST /api/host/stop", d.authorized(origin, desktopAction(d.host.Stop)))
+	routes.HandleFunc("POST /api/host/name", d.authorized(origin, d.rename))
 	routes.HandleFunc("POST /api/host/request", d.authorized(origin, d.request))
 	routes.HandleFunc("POST /api/host/approve", d.authorized(origin, d.approve))
 	routes.HandleFunc("POST /api/host/wake", d.authorized(origin, d.wake))
@@ -88,6 +89,22 @@ func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
 	routes.HandleFunc("POST /api/host/vdd/install", d.authorized(origin, d.installVirtualDisplay))
 	routes.HandleFunc("POST /api/host/headless/setup", d.authorized(origin, d.setupHeadless))
 	routes.HandleFunc("POST /api/host/headless/uninstall", d.authorized(origin, d.uninstallService))
+}
+
+func (d *desktopEndpoints) rename(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := signaling.ReadJSON(w, r, &req); err != nil {
+		signaling.Error(w, http.StatusBadRequest, "设备名称参数无效")
+		return
+	}
+	status, err := d.host.SetDeviceName(r.Context(), req.Name)
+	if err != nil {
+		signaling.Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeDesktopStatus(w, status)
 }
 
 func (d *desktopEndpoints) installVirtualDisplay(w http.ResponseWriter, r *http.Request) {

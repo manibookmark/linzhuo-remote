@@ -48,7 +48,7 @@ func (d *Desktop) RequestConnection(ctx context.Context, id string) (string, err
 		defer cancel()
 		stop := context.AfterFunc(parentCtx, cancel)
 		defer stop()
-		invite, reqErr := requestConnection(ctx, peer, d.name)
+		invite, reqErr := requestConnection(ctx, peer, d.DeviceName())
 		if reqErr != nil {
 			log.Printf("[viewer] 请求连接 %s (%s) 失败: %v", device.Name, device.Address, reqErr)
 		} else {

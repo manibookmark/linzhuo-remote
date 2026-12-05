@@ -1,3 +1,4 @@
+import { displayDeviceName, onAliasesChange } from "./aliases.js";
 import { connectDiscoveredDevice, initializeDesktop, setViewerActive } from "./host.js";
 import { logClient } from "./logs.js";
 import {
@@ -1148,6 +1149,7 @@ async function connect(invite, preset, meta = {}) {
     serviceMode: false,
     bitrateLevel: 0,
     perfLevel: 0,
+    rawName: deriveName(invite, meta.rawName || meta.name),
     name: deriveName(invite, meta.name),
     peer,
     invite,
@@ -1610,6 +1612,19 @@ onSwitchShortcutsChange((next) => {
   switchShortcuts = next;
   if (shortcutSwitchKeys) {
     shortcutSwitchKeys.textContent = formatShortcutPair(next.prev, next.next);
+  }
+});
+onAliasesChange(() => {
+  let changed = false;
+  for (const session of sessions.values()) {
+    const nextName = displayDeviceName({ id: session.deviceId, mac: session.mac, name: session.rawName || session.name });
+    if (nextName && nextName !== session.name) {
+      session.name = nextName;
+      changed = true;
+    }
+  }
+  if (changed) {
+    renderSessionTabs();
   }
 });
 syncNativeSwitchShortcuts(switchShortcuts);

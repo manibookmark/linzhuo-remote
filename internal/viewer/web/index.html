@@ -49,7 +49,16 @@
       <!-- 顶部本机状态与画质条 -->
       <div id="local-bar" class="local-bar" hidden>
         <div class="local-identity">
-          <span class="local-label" id="local-name">本机</span>
+          <div id="local-name-view" class="local-name-view">
+            <span class="local-label" id="local-name">本机</span>
+            <button id="local-name-edit" class="local-name-edit" type="button" title="编辑本机设备名称" aria-label="编辑本机设备名称">✎</button>
+          </div>
+          <form id="local-name-form" class="local-name-form" hidden>
+            <label class="sr-only" for="local-name-input">本机设备名称</label>
+            <input id="local-name-input" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="留空恢复默认电脑名">
+            <button id="local-name-save" class="btn-primary btn-xs" type="submit">保存</button>
+            <button id="local-name-cancel" class="btn-ghost btn-xs" type="button">取消</button>
+          </form>
           <span class="local-status" id="local-state" data-state="starting" role="status">
             <span class="state-dot" aria-hidden="true"></span>
             <span id="local-state-text">正在启动</span>
@@ -253,6 +262,25 @@
     </section>
   </div>
 
+  <!-- 设备备注名编辑弹窗 -->
+  <div id="alias-backdrop" class="modal-backdrop" hidden>
+    <section id="alias-modal" class="modal modal-compact" role="dialog" aria-modal="true" aria-labelledby="alias-title">
+      <div class="modal-header">
+        <h2 id="alias-title">编辑设备备注名</h2>
+        <button id="close-alias" class="icon-btn" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="alias-origin" class="section-desc"></p>
+        <form id="alias-form" class="link-row">
+          <label class="sr-only" for="alias-input">设备备注名</label>
+          <input id="alias-input" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="输入自定义名称（留空恢复对方原名）…">
+          <button id="alias-save" class="btn-primary btn-sm" type="submit">保存</button>
+          <button id="alias-reset" class="btn-subtle btn-sm" type="button" hidden>恢复原名</button>
+        </form>
+      </div>
+    </section>
+  </div>
+
   <!-- 设置与软件更新弹窗 -->
   <div id="settings-backdrop" class="modal-backdrop" hidden>
     <section id="settings-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
@@ -280,6 +308,21 @@
             <button id="update-manual-download" class="btn-ghost" type="button">官网手动下载</button>
           </div>
           <ul id="update-peers" class="update-peers" hidden></ul>
+        </section>
+
+        <section id="device-name-settings" class="settings-block" aria-labelledby="device-name-title">
+          <div class="settings-block-head">
+            <h3 id="device-name-title">本机设备名称</h3>
+            <span id="device-name-default-tag" class="version-tag" hidden></span>
+          </div>
+          <p class="section-desc">修改后会立即保存并广播给局域网内的其他电脑，方便在多台设备中区分。留空或点「恢复默认」可改回系统电脑名。</p>
+          <form id="settings-name-form" class="link-row">
+            <label class="sr-only" for="settings-name-input">本机设备名称</label>
+            <input id="settings-name-input" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="输入便于辨认的设备名称…">
+            <button id="settings-name-save" class="btn-primary btn-sm" type="submit">保存</button>
+            <button id="settings-name-reset" class="btn-subtle btn-sm" type="button" hidden>恢复默认</button>
+          </form>
+          <p id="settings-name-msg" class="copy-feedback" role="status" hidden></p>
         </section>
 
         <section id="mic-settings" class="settings-block" aria-labelledby="mic-title">

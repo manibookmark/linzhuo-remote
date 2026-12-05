@@ -185,6 +185,9 @@ func (*winServiceBridge) SetupHeadless(ctx context.Context, installVDD, installS
 		if ffmpegPath != "" {
 			args = append(args, "--ffmpeg", ffmpegPath)
 		}
+		if customName := host.LoadUserDeviceName(); customName != "" {
+			args = append(args, "--device-name", customName)
+		}
 	}
 	resultFile := filepath.Join(workDir, "result.txt")
 	args = append(args, "--result", resultFile)
@@ -354,6 +357,7 @@ func runElevatedSetupHeadless(args []string) error {
 	seedVDDRes := fs.Bool("seed-vdd-res", false, "seed optimal VDD resolutions in registry")
 	installSvc := fs.Bool("install-service", false, "install and start LinzhuoService")
 	ffmpegPath := fs.String("ffmpeg", "", "existing ffmpeg.exe path")
+	deviceName := fs.String("device-name", "", "custom device name to sync to service")
 	resultPath := fs.String("result", "", "result output file")
 	if err := fs.Parse(args); err != nil {
 		writeResultFile(*resultPath, err)
@@ -370,6 +374,9 @@ func runElevatedSetupHeadless(args []string) error {
 		_ = capture.ConfigureVDDResolutions()
 	}
 	if setupErr == nil && *installSvc {
+		if *deviceName != "" {
+			_ = host.SaveServiceDeviceName(*deviceName)
+		}
 		setupErr = installAndStartLinzhuoService(*ffmpegPath)
 	}
 	if setupErr != nil {

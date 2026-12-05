@@ -1,3 +1,5 @@
+import { displayDeviceName, normalizeMac, onAliasesChange } from "./aliases.js";
+
 const STORAGE_KEY = "linzhuo.knownDevices.v1";
 const section = document.querySelector("#offline-section");
 const list = document.querySelector("#offline-list");
@@ -5,18 +7,13 @@ const feedback = document.querySelector("#wake-feedback");
 
 const remembered = new Map();
 let sendWake = null;
+let editAlias = null;
 let wakeEnabled = false;
 let renderedKey = "";
 let feedbackTimer = 0;
 
 function macAddress(value) {
-  const address = String(value || "").trim().toLowerCase().replaceAll("-", ":");
-  const hex = address.replaceAll(":", "");
-  if (!/^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$|^[0-9a-f]{12}$/.test(address)
-      || hex === "000000000000" || (Number.parseInt(hex.slice(0, 2), 16) & 1)) {
-    return "";
-  }
-  return hex.match(/.{2}/g).join(":");
+  return normalizeMac(value);
 }
 
 function loadRemembered() {
@@ -67,14 +64,18 @@ function showFeedback(message = "", failed = false) {
 }
 
 function renderOffline(offline) {
-  const nextKey = JSON.stringify(offline);
-  section.hidden = !wakeEnabled || offline.length === 0;
+  const labeled = offline.map(([mac, device]) => [
+    mac,
+    { ...device, displayName: displayDeviceName({ mac, name: device.name }) },
+  ]);
+  const nextKey = JSON.stringify(labeled);
+  section.hidden = !wakeEnabled || labeled.length === 0;
   if (nextKey === renderedKey) {
     return;
   }
   renderedKey = nextKey;
   const fragment = new DocumentFragment();
-  for (const [mac, device] of offline) {
+  for (const [mac, device] of labeled) {
     const item = document.createElement("li");
     item.className = "offline-card";
     item.dataset.mac = mac;
@@ -87,7 +88,8 @@ function renderOffline(offline) {
     info.className = "offline-info";
     const name = document.createElement("span");
     name.className = "device-name";
-    name.textContent = device.name;
+    name.textContent = device.displayName;
+    name.title = device.displayName !== device.name ? `${device.displayName}（原名：${device.name}）` : device.name;
     const address = document.createElement("span");
     address.className = "device-address";
     address.textContent = device.address ? `${device.address} · 离线` : "离线";
@@ -102,15 +104,23 @@ function renderOffline(offline) {
     wakeBtn.dataset.wakeAction = "wake";
     wakeBtn.textContent = "唤醒";
 
+    const renameBtn = document.createElement("button");
+    renameBtn.type = "button";
+    renameBtn.className = "offline-rename";
+    renameBtn.dataset.wakeAction = "rename";
+    renameBtn.title = "编辑备注名";
+    renameBtn.setAttribute("aria-label", `编辑离线设备 ${device.displayName} 的备注名`);
+    renameBtn.textContent = "✎";
+
     const forgetBtn = document.createElement("button");
     forgetBtn.type = "button";
     forgetBtn.className = "offline-forget";
     forgetBtn.dataset.wakeAction = "forget";
     forgetBtn.title = "移除此记录";
-    forgetBtn.setAttribute("aria-label", `移除离线设备 ${device.name}`);
+    forgetBtn.setAttribute("aria-label", `移除离线设备 ${device.displayName}`);
     forgetBtn.textContent = "✕";
 
-    actions.append(wakeBtn, forgetBtn);
+    actions.append(wakeBtn, renameBtn, forgetBtn);
     item.append(icon, info, actions);
     fragment.append(item);
   }
@@ -148,9 +158,14 @@ export function updateWake(status) {
   renderOffline(offline);
 }
 
-export function initializeWake(send) {
+export function initializeWake(send, onEditAlias = null) {
   sendWake = send;
+  editAlias = typeof onEditAlias === "function" ? onEditAlias : null;
   loadRemembered();
+  onAliasesChange(() => {
+    const offline = [...remembered].filter(([mac]) => !lastOnline.has(mac)).reverse();
+    renderOffline(offline);
+  });
 
   list.addEventListener("click", async (event) => {
     const button = event.target.closest("button[data-wake-action]");
@@ -161,6 +176,10 @@ export function initializeWake(send) {
     }
     const device = remembered.get(mac);
     if (!device) {
+      return;
+    }
+    if (button.dataset.wakeAction === "rename") {
+      editAlias?.({ mac, name: device.name, address: device.address || "" });
       return;
     }
     if (button.dataset.wakeAction === "forget") {

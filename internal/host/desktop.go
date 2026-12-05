@@ -58,6 +58,8 @@ type DesktopStatus struct {
 	RuntimeProgress  *capture.RuntimeProgress `json:"runtimeProgress,omitempty"`
 	Address          string                   `json:"address,omitempty"`
 	Name             string                   `json:"name"`
+	DefaultName      string                   `json:"defaultName,omitempty"`
+	CustomName       string                   `json:"customName,omitempty"`
 	Devices          []discovery.Device       `json:"devices"`
 	Request          *ApprovalRequest         `json:"request,omitempty"`
 	DiscoveryError   string                   `json:"discoveryError,omitempty"`
@@ -75,6 +77,8 @@ type DesktopStatus struct {
 type Desktop struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
+	defaultName    string
+	customName     string
 	name           string
 	mu             sync.Mutex
 	run            *desktopRun
@@ -102,7 +106,15 @@ type desktopRun struct {
 
 func NewDesktop(ctx context.Context) *Desktop {
 	ctx, cancel := context.WithCancel(ctx)
-	d := &Desktop{ctx: ctx, cancel: cancel, name: computerName()}
+	defName := computerName()
+	custom := loadCustomDeviceName(false)
+	d := &Desktop{
+		ctx:         ctx,
+		cancel:      cancel,
+		defaultName: defName,
+		customName:  custom,
+		name:        effectiveDeviceName(custom, defName),
+	}
 	d.status = d.statusFor("idle")
 	// Undo speaker/default-device changes left by a session that was killed.
 	go capture.RestorePendingAudioRouting()
@@ -121,6 +133,13 @@ func (d *Desktop) SetServiceBridge(b ServiceBridge) {
 func (d *Desktop) SetServiceMode(enabled bool) {
 	d.mu.Lock()
 	d.serviceMode = enabled
+	if enabled {
+		d.customName = loadCustomDeviceName(true)
+		d.name = effectiveDeviceName(d.customName, d.defaultName)
+		d.status.Name = d.name
+		d.status.CustomName = d.customName
+		d.status.DefaultName = d.defaultName
+	}
 	d.mu.Unlock()
 }
 
@@ -181,6 +200,14 @@ func (d *Desktop) Status() DesktopStatus {
 				status.State = snap.State
 			} else {
 				status.State = "waiting"
+			}
+			if snap.Name != "" {
+				status.Name = snap.Name
+				if snap.Name != status.DefaultName {
+					status.CustomName = snap.Name
+				} else {
+					status.CustomName = ""
+				}
 			}
 			status.Address = snap.Address
 			status.Invite = snap.Invite
@@ -422,7 +449,14 @@ func writeServiceStatusSnapshot(path string, snap ServiceStatusSnapshot) {
 }
 
 func (d *Desktop) statusFor(state string) DesktopStatus {
-	return DesktopStatus{Available: true, State: state, Name: d.name, Devices: []discovery.Device{}}
+	return DesktopStatus{
+		Available:   true,
+		State:       state,
+		Name:        d.name,
+		DefaultName: d.defaultName,
+		CustomName:  d.customName,
+		Devices:     []discovery.Device{},
+	}
 }
 
 func (d *Desktop) Close() {
@@ -487,12 +521,14 @@ func (d *Desktop) runHost(run *desktopRun) string {
 	if ctx.Err() != nil {
 		return ""
 	}
+	currentName := d.DeviceName()
 	options := Options{
 		Listen:     netip.AddrPortFrom(ip, 0),
 		FFmpeg:     ffmpeg,
 		Encoder:    "auto",
 		approvals:  true,
-		deviceName: d.name,
+		deviceName: currentName,
+		onRename:   d.applyLocalRename,
 		peers: func() []diag.PeerInfo {
 			d.mu.Lock()
 			var search *discovery.Service
@@ -522,10 +558,11 @@ func (d *Desktop) runHost(run *desktopRun) string {
 	var searchMu sync.Mutex
 	var search *discovery.Service
 	err = serve(ctx, options, device, capture.Start, log.Default(), func(invite pairing.Invite, listener *host) {
+		curName := d.DeviceName()
 		localDev := discovery.Device{
-			Name: d.name, Address: invite.Address.String(), Fingerprint: hex.EncodeToString(invite.Fingerprint[:]),
+			Name: curName, Address: invite.Address.String(), Fingerprint: hex.EncodeToString(invite.Fingerprint[:]),
 		}
-		self := selfPeerInfo(d.name, invite.Address.String(), invite.Fingerprint)
+		self := selfPeerInfo(curName, invite.Address.String(), invite.Fingerprint)
 		started, searchErr := discovery.Start(ctx, localDev)
 		if searchErr == nil {
 			searchMu.Lock()

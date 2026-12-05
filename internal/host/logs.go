@@ -50,10 +50,7 @@ func (h *host) nodeReport(mode string, linesLimit int) diag.NodeReport {
 	}
 	h.mu.Unlock()
 
-	name := h.options.deviceName
-	if name == "" {
-		name = computerName()
-	}
+	name := h.currentDeviceName()
 	micDevice, micProblem := capture.MicStatus()
 	displayInfo := capture.DesktopDiagnostics().Format()
 	_, vddDetail := capture.VDDStatus()
@@ -136,6 +133,8 @@ func (d *Desktop) syncPeersSnapshot(ctx context.Context, self diag.PeerInfo, sea
 	writeIfNeeded := func(force bool) {
 		devs := search.Devices()
 		peers := discoveryPeers(search)
+		curName := d.DeviceName()
+		self.Name = curName
 		if svcStatusPath != "" {
 			d.mu.Lock()
 			st := d.status
@@ -147,11 +146,14 @@ func (d *Desktop) syncPeersSnapshot(ctx context.Context, self diag.PeerInfo, sea
 				State:     st.State,
 				Address:   st.Address,
 				Invite:    st.Invite,
-				Name:      d.name,
+				Name:      curName,
 				Devices:   devs,
 			})
 		}
-		keyBytes, _ := json.Marshal(peers)
+		keyBytes, _ := json.Marshal(struct {
+			Name  string          `json:"name"`
+			Peers []diag.PeerInfo `json:"peers"`
+		}{Name: curName, Peers: peers})
 		key := string(keyBytes)
 		if !force && key == lastKey && time.Since(lastWrite) < 30*time.Second {
 			return
@@ -209,7 +211,7 @@ func (d *Desktop) CollectLogs(ctx context.Context, target, mode string, linesLim
 		lines, total := diag.ReadLines(mode, linesLimit)
 		micDevice, micProblem := capture.MicStatus()
 		localReport = diag.NodeReport{
-			Device:     d.name,
+			Device:     d.DeviceName(),
 			Version:    update.BuildVersion,
 			OS:         runtime.GOOS,
 			Arch:       runtime.GOARCH,

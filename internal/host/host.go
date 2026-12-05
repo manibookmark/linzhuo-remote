@@ -45,6 +45,7 @@ type Options struct {
 	mic        micStartFunc
 	routing    func() func()
 	onSession  func(connected bool, problem string)
+	onRename   func(custom string) string
 }
 
 type inputDevice interface {
@@ -67,10 +68,11 @@ type host struct {
 	// routeAudio prepares host speakers and the virtual mic for a session and
 	// returns a function that restores them; nil when audio is simulated.
 	routeAudio func() func()
-	mu      sync.Mutex
-	active  *session
-	pending *pendingApproval
-	grant   *approvalGrant
+	mu         sync.Mutex
+	deviceName string
+	active     *session
+	pending    *pendingApproval
+	grant      *approvalGrant
 }
 
 func Serve(ctx context.Context, options Options, output io.Writer, logger *log.Logger) error {
@@ -163,7 +165,7 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 			webrtc.WithSettingEngine(settings),
 		),
 		invite: invite, options: options, input: device, capture: runCapture, logger: logger,
-		link: netinfo.LinkOf(address.Addr()),
+		link: netinfo.LinkOf(address.Addr()), deviceName: options.deviceName,
 	}
 	h.audio = options.audio
 	h.routeAudio = options.routing
@@ -181,6 +183,7 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 	routes.HandleFunc("POST /update", h.postUpdate)
 	if options.approvals {
 		routes.HandleFunc("POST /request", h.requestApproval)
+		routes.HandleFunc("POST /rename", h.rename)
 		routes.HandleFunc("POST "+transfer.UploadPath, h.upload)
 		routes.HandleFunc("GET "+FileInboxPath, h.fileInbox)
 		routes.HandleFunc("GET "+FileDownloadPath, h.fileDownload)

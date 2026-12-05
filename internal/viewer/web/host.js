@@ -1,3 +1,4 @@
+import { displayDeviceName, getDeviceAlias, onAliasesChange, setDeviceAlias } from "./aliases.js";
 import { initializeWake, updateWake } from "./wake.js";
 import { updateTargetShare } from "./file-inbox.js";
 import { initializeUpdates, setNearbyPeerCount, setUpdateBusy } from "./updates.js";
@@ -15,6 +16,12 @@ const cliManualHost = document.querySelector("#cli-manual-host");
 const deviceCount = document.querySelector("#device-count");
 const nearby = document.querySelector("#nearby");
 const localName = document.querySelector("#local-name");
+const localNameView = document.querySelector("#local-name-view");
+const localNameEditBtn = document.querySelector("#local-name-edit");
+const localNameForm = document.querySelector("#local-name-form");
+const localNameInput = document.querySelector("#local-name-input");
+const localNameSaveBtn = document.querySelector("#local-name-save");
+const localNameCancelBtn = document.querySelector("#local-name-cancel");
 const localState = document.querySelector("#local-state");
 const localStateText = document.querySelector("#local-state-text");
 const deviceList = document.querySelector("#device-list");
@@ -54,6 +61,18 @@ const dragRegion = document.querySelector("#title-drag");
 const openSettingsBtn = document.querySelector("#open-settings");
 const closeSettingsBtn = document.querySelector("#close-settings");
 const settingsBackdrop = document.querySelector("#settings-backdrop");
+const deviceNameDefaultTag = document.querySelector("#device-name-default-tag");
+const settingsNameForm = document.querySelector("#settings-name-form");
+const settingsNameInput = document.querySelector("#settings-name-input");
+const settingsNameSaveBtn = document.querySelector("#settings-name-save");
+const settingsNameResetBtn = document.querySelector("#settings-name-reset");
+const settingsNameMsg = document.querySelector("#settings-name-msg");
+const aliasBackdrop = document.querySelector("#alias-backdrop");
+const closeAliasBtn = document.querySelector("#close-alias");
+const aliasOrigin = document.querySelector("#alias-origin");
+const aliasForm = document.querySelector("#alias-form");
+const aliasInput = document.querySelector("#alias-input");
+const aliasResetBtn = document.querySelector("#alias-reset");
 const quitAppBtn = document.querySelector("#app-quit");
 const openLogsBtn = document.querySelector("#open-logs");
 const micBadge = document.querySelector("#mic-badge");
@@ -109,6 +128,9 @@ let hostAction = "";
 let hostActionError = "";
 let micInstalling = false;
 let headlessBusy = false;
+let localNameEditing = false;
+let localNameSaving = false;
+let aliasTarget = null;
 let initialized = false;
 let pageAvailable = true;
 let switchShortcuts = loadSwitchShortcuts();
@@ -154,10 +176,108 @@ function setSettingsOpen(open) {
       switchShortcuts = loadSwitchShortcuts();
       renderShortcutControls();
       showMessage(shortcutError);
+      showMessage(settingsNameMsg);
+      if (settingsNameInput) {
+        settingsNameInput.value = status.customName || status.name || "";
+      }
       void syncAutoStart();
     } else {
       stopShortcutRecording(true);
     }
+  }
+}
+
+function setLocalNameEditing(editing) {
+  localNameEditing = Boolean(editing);
+  if (localNameView) {
+    localNameView.hidden = localNameEditing;
+  }
+  if (localNameForm) {
+    localNameForm.hidden = !localNameEditing;
+  }
+  if (localNameEditing && localNameInput) {
+    localNameInput.value = status.customName || status.name || "";
+    localNameInput.focus();
+    localNameInput.select();
+  }
+}
+
+function openAliasModal(device) {
+  if (!aliasBackdrop || !aliasInput || !device) {
+    return;
+  }
+  aliasTarget = device;
+  const currentAlias = getDeviceAlias(device);
+  if (aliasOrigin) {
+    aliasOrigin.textContent = `对方广播名称：${device.name || "未知设备"}（仅在当前主控端显示，不影响对方设备）`;
+  }
+  aliasInput.value = currentAlias;
+  if (aliasResetBtn) {
+    aliasResetBtn.hidden = !currentAlias;
+  }
+  aliasBackdrop.hidden = false;
+  aliasInput.focus();
+  aliasInput.select();
+}
+
+function closeAliasModal() {
+  aliasTarget = null;
+  if (aliasBackdrop) {
+    aliasBackdrop.hidden = true;
+  }
+}
+
+async function saveLocalDeviceName(rawName, feedbackEl = null) {
+  if (localNameSaving) {
+    return;
+  }
+  localNameSaving = true;
+  if (localNameSaveBtn) {
+    localNameSaveBtn.disabled = true;
+  }
+  if (settingsNameSaveBtn) {
+    settingsNameSaveBtn.disabled = true;
+  }
+  if (settingsNameResetBtn) {
+    settingsNameResetBtn.disabled = true;
+  }
+  const version = ++statusVersion;
+  try {
+    const next = await hostRequest("name", { name: String(rawName || "").trim() }, AbortSignal.timeout(8000));
+    if (version === statusVersion) {
+      statusVersion++;
+      updateStatus(next);
+    }
+    setLocalNameEditing(false);
+    if (settingsNameInput) {
+      settingsNameInput.value = next.customName || next.name || "";
+    }
+    if (feedbackEl) {
+      feedbackEl.dataset.error = "false";
+      showMessage(feedbackEl, next.customName
+        ? `已将本机名称修改为「${next.name}」，并已同步广播给局域网设备。`
+        : `已恢复默认系统电脑名「${next.name}」。`);
+    }
+  } catch (error) {
+    const msg = errorText(error, "保存本机设备名称失败，请重试。");
+    if (feedbackEl) {
+      feedbackEl.dataset.error = "true";
+      showMessage(feedbackEl, msg);
+    } else {
+      showMessage(connectError, msg);
+    }
+  } finally {
+    localNameSaving = false;
+    if (localNameSaveBtn) {
+      localNameSaveBtn.disabled = false;
+    }
+    if (settingsNameSaveBtn) {
+      settingsNameSaveBtn.disabled = false;
+    }
+    if (settingsNameResetBtn) {
+      settingsNameResetBtn.disabled = false;
+    }
+    void refresh();
   }
 }
 
@@ -220,7 +340,7 @@ function installWindowControls() {
 
 function updateButtons() {
   const requesting = Boolean(connectionRequest);
-  for (const button of deviceList.querySelectorAll("button")) {
+  for (const button of deviceList.querySelectorAll("button.device-card")) {
     const isConnected = connectedDeviceIds.has(button.dataset.device);
     button.disabled = requesting && !isConnected;
     const badge = button.querySelector(".device-connect");
@@ -241,13 +361,20 @@ export function setViewerActive(active, deviceIds = []) {
   if (active) {
     setManualOpen(false);
     setSettingsOpen(false);
+    closeAliasModal();
+    setLocalNameEditing(false);
   }
   updateButtons();
 }
 
-function updateDevices(next) {
-  const unchanged = next.length === devices.length && next.every((device, index) =>
+function updateDevices(next, forceRender = false) {
+  const labeled = next.map((device) => ({
+    ...device,
+    displayName: displayDeviceName(device),
+  }));
+  const unchanged = !forceRender && labeled.length === devices.length && labeled.every((device, index) =>
     device.id === devices[index].id && device.name === devices[index].name
+    && device.displayName === devices[index].displayName
     && device.address === devices[index].address && (device.mac || "") === (devices[index].mac || "")
   );
   if (unchanged) {
@@ -255,16 +382,20 @@ function updateDevices(next) {
     return;
   }
 
-  devices = next;
+  devices = labeled;
   setNearbyPeerCount(devices.length);
   const cards = new DocumentFragment();
   for (const device of devices) {
     const item = document.createElement("li");
+    item.className = "device-item";
+
     const button = document.createElement("button");
     button.className = "device-card";
     button.type = "button";
     button.dataset.device = device.id;
-    button.title = device.name;
+    button.title = device.displayName !== device.name
+      ? `${device.displayName}（原名：${device.name}）`
+      : device.name;
 
     const icon = document.createElement("span");
     icon.className = "computer-icon";
@@ -272,7 +403,7 @@ function updateDevices(next) {
     const label = document.createElement("span");
     const name = document.createElement("span");
     name.className = "device-name";
-    name.textContent = device.name;
+    name.textContent = device.displayName;
     const address = document.createElement("span");
     address.className = "device-address";
     address.textContent = device.address;
@@ -281,7 +412,16 @@ function updateDevices(next) {
     connect.className = "device-connect";
     connect.textContent = "连接";
     button.append(icon, label, connect);
-    item.append(button);
+
+    const renameBtn = document.createElement("button");
+    renameBtn.className = "device-rename";
+    renameBtn.type = "button";
+    renameBtn.dataset.renameDevice = device.id;
+    renameBtn.title = "编辑备注名";
+    renameBtn.setAttribute("aria-label", `编辑 ${device.displayName} 的备注名`);
+    renameBtn.textContent = "✎";
+
+    item.append(button, renameBtn);
     cards.append(item);
   }
   deviceList.replaceChildren(cards);
@@ -311,7 +451,22 @@ function render() {
   const name = status.name || "本机";
   if (localName.textContent !== name) {
     localName.textContent = name;
-    localName.title = name;
+    localName.title = status.defaultName && status.customName
+      ? `${name}（默认电脑名：${status.defaultName}）`
+      : name;
+  }
+  if (deviceNameDefaultTag) {
+    const hasCustom = Boolean(status.customName && status.defaultName && status.customName !== status.defaultName);
+    deviceNameDefaultTag.hidden = !hasCustom;
+    if (hasCustom) {
+      deviceNameDefaultTag.textContent = `原名：${status.defaultName}`;
+    }
+  }
+  if (settingsNameResetBtn) {
+    settingsNameResetBtn.hidden = !status.customName;
+  }
+  if (settingsNameInput && document.activeElement !== settingsNameInput && settingsBackdrop?.hidden) {
+    settingsNameInput.value = status.customName || status.name || "";
   }
   const label = status.serviceManaged
     ? (phase === "connected" ? "正在被控制（系统服务）" : phase === "starting" ? "系统服务启动中" : "无人值守服务运行中")
@@ -612,10 +767,11 @@ async function requestDevice(device, connect) {
   const current = { deviceId: device.id, abort: new AbortController() };
   connectionRequest = current;
   showMessage(connectError);
-  outgoingState.textContent = "正在连接 " + device.name + "…";
+  const label = displayDeviceName(device);
+  outgoingState.textContent = "正在连接 " + label + "…";
   outgoing.hidden = false;
   updateButtons();
-  logClient("request", `requestDevice start address=${device.address}`, device.name);
+  logClient("request", `requestDevice start address=${device.address}`, label);
   const timeout = setTimeout(() => current.abort.abort(new Error("连接对方设备超时。")), 15000);
   let invite;
   try {
@@ -629,7 +785,7 @@ async function requestDevice(device, connect) {
     invite = result.invite;
   } catch (error) {
     const msg = errorText(error, "连接请求失败，请重试。");
-    logClient("request", `requestDevice failed: ${msg}`, device.name, "error");
+    logClient("request", `requestDevice failed: ${msg}`, label, "error");
     if (connectionRequest === current) {
       showMessage(connectError, msg);
     }
@@ -641,10 +797,10 @@ async function requestDevice(device, connect) {
   }
   if (invite) {
     try {
-      await connect(invite, { deviceId: device.id, name: device.name, mac: device.mac || "", address: device.address || "" });
+      await connect(invite, { deviceId: device.id, name: label, rawName: device.name, mac: device.mac || "", address: device.address || "" });
     } catch (error) {
       const msg = errorText(error, "无法开启远程桌面。");
-      logClient("request", `connect threw: ${msg}`, device.name, "error");
+      logClient("request", `connect threw: ${msg}`, label, "error");
       showMessage(connectError, msg);
     }
   }
@@ -661,7 +817,8 @@ export async function connectDiscoveredDevice(device, presetOverride = "") {
     }
     await connectHandler(result.invite, {
       deviceId: device.id,
-      name: device.name,
+      name: displayDeviceName(device),
+      rawName: device.name,
       mac: device.mac || "",
       address: device.address || "",
       presetOverride,
@@ -744,6 +901,45 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
     }
   });
 
+  localNameEditBtn?.addEventListener("click", () => setLocalNameEditing(true));
+  localName?.addEventListener("dblclick", () => setLocalNameEditing(true));
+  localNameCancelBtn?.addEventListener("click", () => setLocalNameEditing(false));
+  localNameForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void saveLocalDeviceName(localNameInput?.value || "");
+  });
+  settingsNameForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void saveLocalDeviceName(settingsNameInput?.value || "", settingsNameMsg);
+  });
+  settingsNameResetBtn?.addEventListener("click", () => {
+    void saveLocalDeviceName("", settingsNameMsg);
+  });
+
+  closeAliasBtn?.addEventListener("click", closeAliasModal);
+  aliasBackdrop?.addEventListener("click", (event) => {
+    if (event.target === aliasBackdrop) {
+      closeAliasModal();
+    }
+  });
+  aliasForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (aliasTarget) {
+      setDeviceAlias(aliasTarget, aliasInput?.value || "");
+    }
+    closeAliasModal();
+  });
+  aliasResetBtn?.addEventListener("click", () => {
+    if (aliasTarget) {
+      setDeviceAlias(aliasTarget, "");
+    }
+    closeAliasModal();
+  });
+  onAliasesChange(() => {
+    updateDevices(status.devices || [], true);
+    updateButtons();
+  });
+
   document.addEventListener("keydown", (event) => {
     if (recordingSlot) {
       event.preventDefault();
@@ -770,6 +966,12 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
       return;
     }
     if (event.key === "Escape") {
+      if (localNameEditing) {
+        setLocalNameEditing(false);
+      }
+      if (aliasBackdrop && !aliasBackdrop.hidden) {
+        closeAliasModal();
+      }
       if (settingsBackdrop && !settingsBackdrop.hidden) {
         setSettingsOpen(false);
       }
@@ -956,6 +1158,15 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
   installWindowControls();
   window.addEventListener("load", installWindowControls, { once: true });
   deviceList.addEventListener("click", (event) => {
+    const renameBtn = event.target.closest(".device-rename");
+    if (renameBtn) {
+      event.stopPropagation();
+      const target = devices.find(({ id }) => id === renameBtn.dataset.renameDevice);
+      if (target) {
+        openAliasModal(target);
+      }
+      return;
+    }
     const card = event.target.closest(".device-card");
     const device = card && devices.find(({ id }) => id === card.dataset.device);
     if (device) {
@@ -967,7 +1178,7 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
   stopButton.addEventListener("click", () => void changeHost("stop"));
   copyButton.addEventListener("click", () => void copyInvite(copyFeedback));
   hostCopyQuick?.addEventListener("click", () => void copyInvite(hostQuickFeedback));
-  initializeWake((payload) => hostRequest("wake", payload, AbortSignal.timeout(5000)));
+  initializeWake((payload) => hostRequest("wake", payload, AbortSignal.timeout(5000)), openAliasModal);
   allowButton.addEventListener("click", () => void approve(true));
   rejectButton.addEventListener("click", () => void approve(false));
   window.addEventListener("focus", () => void refresh());

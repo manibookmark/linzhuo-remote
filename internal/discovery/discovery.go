@@ -64,11 +64,13 @@ type seenDevice struct {
 
 // Service receives and sends discovery announcements until closed.
 type Service struct {
-	conn   *net.UDPConn
-	cancel context.CancelFunc
-	done   chan struct{}
+	conn        *net.UDPConn
+	cancel      context.CancelFunc
+	done        chan struct{}
+	announceNow chan struct{}
 
 	mu      sync.Mutex
+	name    string
 	devices map[string]seenDevice
 	subnets []subnet
 }
@@ -150,14 +152,36 @@ func start(ctx context.Context, local Device, port int) (*Service, error) {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	s := &Service{
-		conn:    conn.(*net.UDPConn),
-		cancel:  cancel,
-		done:    make(chan struct{}),
-		devices: make(map[string]seenDevice),
-		subnets: localSubnets(),
+		conn:        conn.(*net.UDPConn),
+		cancel:      cancel,
+		done:        make(chan struct{}),
+		announceNow: make(chan struct{}, 1),
+		name:        name,
+		devices:     make(map[string]seenDevice),
+		subnets:     localSubnets(),
 	}
 	go s.run(ctx, addr.Addr(), msg)
 	return s, nil
+}
+
+// SetName updates the advertised host name and immediately broadcasts a fresh
+// LAN discovery packet so nearby devices reflect the new name within a second.
+func (s *Service) SetName(raw string) bool {
+	if s == nil {
+		return false
+	}
+	name, ok := deviceName(raw)
+	if !ok {
+		return false
+	}
+	s.mu.Lock()
+	s.name = name
+	s.mu.Unlock()
+	select {
+	case s.announceNow <- struct{}{}:
+	default:
+	}
+	return true
 }
 
 // Devices returns a snapshot of hosts heard from in the last seven seconds.
@@ -211,6 +235,7 @@ func (s *Service) run(ctx context.Context, bind netip.Addr, msg announcement) {
 		}
 		s.mu.Lock()
 		networks := s.subnets
+		msg.Name = s.name
 		s.mu.Unlock()
 		for _, network := range networks {
 			if ctx.Err() != nil {
@@ -228,6 +253,8 @@ func (s *Service) run(ctx context.Context, bind netip.Addr, msg announcement) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.announceNow:
+			continue
 		case <-ticker.C:
 		}
 		networks = localSubnets()
