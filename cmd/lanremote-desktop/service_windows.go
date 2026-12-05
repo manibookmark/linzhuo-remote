@@ -190,14 +190,17 @@ func (*winServiceBridge) SetupHeadless(ctx context.Context, installVDD, installS
 	args = append(args, "--result", resultFile)
 
 	log.Printf("[headless] 正在请求管理员权限执行配置 (vdd=%v service=%v)...", installVDD, installService)
-	if err := runSelfElevated(ctx, exe, args); err != nil {
-		return err
-	}
+	runErr := runSelfElevated(ctx, exe, args)
 	if raw, err := os.ReadFile(resultFile); err == nil {
 		msg := strings.TrimSpace(string(raw))
 		if msg != "" && msg != "OK" {
+			log.Printf("[headless] 管理员配置返回错误: %s", msg)
 			return errors.New(msg)
 		}
+	}
+	if runErr != nil {
+		log.Printf("[headless] 管理员配置执行失败: %v", runErr)
+		return runErr
 	}
 	if installVDD {
 		deadline := time.Now().Add(8 * time.Second)
@@ -246,14 +249,17 @@ func (*winServiceBridge) UninstallService(ctx context.Context) error {
 	}
 	defer os.RemoveAll(workDir)
 	resultFile := filepath.Join(workDir, "result.txt")
-	if err := runSelfElevated(ctx, exe, []string{"--uninstall-service", "--result", resultFile}); err != nil {
-		return err
-	}
+	runErr := runSelfElevated(ctx, exe, []string{"--uninstall-service", "--result", resultFile})
 	if raw, err := os.ReadFile(resultFile); err == nil {
 		msg := strings.TrimSpace(string(raw))
 		if msg != "" && msg != "OK" {
+			log.Printf("[headless] 卸载无人值守服务返回错误: %s", msg)
 			return errors.New(msg)
 		}
+	}
+	if runErr != nil {
+		log.Printf("[headless] 卸载无人值守服务执行失败: %v", runErr)
+		return runErr
 	}
 	return nil
 }
@@ -341,6 +347,8 @@ func writeResultFile(path string, err error) {
 }
 
 func runElevatedSetupHeadless(args []string) error {
+	closeLog := initServiceLog("service.log")
+	defer closeLog()
 	fs := flag.NewFlagSet("setup-headless", flag.ContinueOnError)
 	vddExe := fs.String("vdd-exe", "", "verified Parsec VDD setup path")
 	seedVDDRes := fs.Bool("seed-vdd-res", false, "seed optimal VDD resolutions in registry")
@@ -364,11 +372,18 @@ func runElevatedSetupHeadless(args []string) error {
 	if setupErr == nil && *installSvc {
 		setupErr = installAndStartLinzhuoService(*ffmpegPath)
 	}
+	if setupErr != nil {
+		log.Printf("[setup-headless] 执行失败: %v", setupErr)
+	} else {
+		log.Printf("[setup-headless] 配置完成 (vdd=%v service=%v)", *vddExe != "" || *seedVDDRes, *installSvc)
+	}
 	writeResultFile(*resultPath, setupErr)
 	return setupErr
 }
 
 func runElevatedUninstallService(args []string) error {
+	closeLog := initServiceLog("service.log")
+	defer closeLog()
 	fs := flag.NewFlagSet("uninstall-service", flag.ContinueOnError)
 	resultPath := fs.String("result", "", "result output file")
 	if err := fs.Parse(args); err != nil {
@@ -376,6 +391,11 @@ func runElevatedUninstallService(args []string) error {
 		return err
 	}
 	err := uninstallLinzhuoService()
+	if err != nil {
+		log.Printf("[uninstall-service] 执行失败: %v", err)
+	} else {
+		log.Printf("[uninstall-service] 无人值守服务已卸载")
+	}
 	writeResultFile(*resultPath, err)
 	return err
 }
@@ -417,8 +437,16 @@ func installAndStartLinzhuoService(ffmpegPath string) error {
 	}
 
 	if !strings.EqualFold(filepath.Clean(srcExe), filepath.Clean(dstExe)) {
-		if err := copyFileAtomic(srcExe, dstExe); err != nil {
-			return fmt.Errorf("复制服务程序失败：%w", err)
+		var copyErr error
+		for attempt := 0; attempt < 15; attempt++ {
+			copyErr = copyFileAtomic(srcExe, dstExe)
+			if copyErr == nil {
+				break
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		if copyErr != nil {
+			return fmt.Errorf("复制服务程序失败：%w", copyErr)
 		}
 	}
 
@@ -426,9 +454,11 @@ func installAndStartLinzhuoService(ffmpegPath string) error {
 	ensureServiceFirewallRule(dstExe)
 
 	svcConfig := mgr.Config{
+		ServiceType:      windows.SERVICE_WIN32_OWN_PROCESS,
+		StartType:        mgr.StartAutomatic,
+		ErrorControl:     mgr.ErrorNormal,
 		DisplayName:      linzhuoServiceDisplayName,
 		Description:      linzhuoServiceDescription,
-		StartType:        mgr.StartAutomatic,
 		ServiceStartName: "LocalSystem",
 		BinaryPathName:   fmt.Sprintf(`"%s" --service`, dstExe),
 	}
