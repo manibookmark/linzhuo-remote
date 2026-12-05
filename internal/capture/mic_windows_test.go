@@ -1,8 +1,11 @@
 package capture
 
 import (
+	"archive/zip"
 	"encoding/binary"
+	"net/url"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -93,5 +96,63 @@ func TestProcessAlive(t *testing.T) {
 	}
 	if processAlive(0) || processAlive(-1) {
 		t.Fatal("invalid PID must not be reported alive")
+	}
+}
+
+func TestIsOfficialVBAudioHost(t *testing.T) {
+	for _, good := range []string{
+		"https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip",
+		"https://vb-audio.com/Cable/",
+	} {
+		u, _ := url.Parse(good)
+		if !isOfficialVBAudioHost(u) {
+			t.Fatalf("expected official host for %s", good)
+		}
+	}
+	for _, bad := range []string{
+		"http://download.vb-audio.com/a.zip",
+		"https://evil-vb-audio.com/a.zip",
+		"https://example.com/VBCABLE.zip",
+	} {
+		u, _ := url.Parse(bad)
+		if isOfficialVBAudioHost(u) {
+			t.Fatalf("rejected host %s was wrongly accepted", bad)
+		}
+	}
+}
+
+func TestExtractSafeZipRejectsTraversal(t *testing.T) {
+	dir := t.TempDir()
+	goodZip := filepath.Join(dir, "good.zip")
+	f, err := os.Create(goodZip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("VBCABLE_Setup_x64.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte("ok"))
+	_ = zw.Close()
+	_ = f.Close()
+
+	out := filepath.Join(dir, "out")
+	if err := extractSafeZip(goodZip, out); err != nil {
+		t.Fatalf("valid zip failed: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(out, "VBCABLE_Setup_x64.exe")); err != nil || string(data) != "ok" {
+		t.Fatalf("extracted file mismatch: %q, %v", data, err)
+	}
+
+	badZip := filepath.Join(dir, "bad.zip")
+	bf, _ := os.Create(badZip)
+	bzw := zip.NewWriter(bf)
+	bw, _ := bzw.Create("../escape.txt")
+	_, _ = bw.Write([]byte("nope"))
+	_ = bzw.Close()
+	_ = bf.Close()
+	if err := extractSafeZip(badZip, filepath.Join(dir, "badout")); err == nil {
+		t.Fatal("zip traversal path was not rejected")
 	}
 }

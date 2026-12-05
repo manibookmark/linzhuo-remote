@@ -59,6 +59,8 @@ const openLogsBtn = document.querySelector("#open-logs");
 const micBadge = document.querySelector("#mic-badge");
 const micStatus = document.querySelector("#mic-status");
 const micActions = document.querySelector("#mic-actions");
+const installVBCableBtn = document.querySelector("#install-vbcable");
+const micInstallMsg = document.querySelector("#mic-install-msg");
 const openVBCableBtn = document.querySelector("#open-vbcable");
 const shortcutPrevBtn = document.querySelector("#shortcut-prev-btn");
 const shortcutNextBtn = document.querySelector("#shortcut-next-btn");
@@ -98,6 +100,7 @@ let approval = null;
 let observedRequest = "";
 let hostAction = "";
 let hostActionError = "";
+let micInstalling = false;
 let initialized = false;
 let pageAvailable = true;
 let switchShortcuts = loadSwitchShortcuts();
@@ -379,13 +382,17 @@ function render() {
     } else if (status.micDevice) {
       micBadge.textContent = "已就绪";
       micBadge.style.color = "var(--success)";
-      micStatus.textContent = `已检测到虚拟麦克风驱动（${status.micDevice}）。被控时自动使用主控电脑的麦克风作为语音输入，本机声音转到主控电脑播放（本机扬声器临时静音），断开后自动恢复原设备。`;
+      micStatus.textContent = `已检测到虚拟麦克风驱动（${status.micDevice}）。作为主控端时直接使用本机麦克风；作为被控端时自动接收主控端语音输入，本机声音转到主控电脑播放，断开后自动还原。`;
       micActions.hidden = true;
     } else {
-      micBadge.textContent = "未安装驱动";
-      micBadge.style.color = "var(--warning)";
-      micStatus.textContent = "本机作为被控端接收主控电脑语音输入时，需要安装免费虚拟声卡驱动 VB-Audio Virtual Cable（安装后无需重启邻桌即可自动识别）。";
+      micBadge.textContent = "仅被控时需要";
+      micBadge.style.color = "var(--muted)";
+      micStatus.textContent = "主控电脑无需安装任何驱动，连上对方即可直接说话。仅当这台电脑作为「被控端」需要接收远端语音时，点下方一键自动下载安装免费驱动（1.3 MB，在系统弹窗点一次「是」即可）。";
       micActions.hidden = false;
+      if (installVBCableBtn) {
+        installVBCableBtn.disabled = micInstalling;
+        installVBCableBtn.textContent = micInstalling ? "正在下载并安装…" : "一键安装虚拟麦克风";
+      }
     }
   }
   renderIncoming(status.request);
@@ -671,6 +678,34 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
   }, true);
   quitAppBtn?.addEventListener("click", () => windowAction("quit"));
   openLogsBtn?.addEventListener("click", () => windowAction("open-logs"));
+  installVBCableBtn?.addEventListener("click", async () => {
+    if (micInstalling) {
+      return;
+    }
+    micInstalling = true;
+    if (micInstallMsg) {
+      micInstallMsg.dataset.error = "false";
+      showMessage(micInstallMsg, "正在从官方源下载并安装虚拟声卡（请在弹出的管理员授权窗口点「是」）…");
+    }
+    render();
+    try {
+      const next = await hostRequest("mic/install", {}, AbortSignal.timeout(80000));
+      updateStatus(next);
+      if (micInstallMsg) {
+        micInstallMsg.dataset.error = "false";
+        showMessage(micInstallMsg, "虚拟麦克风驱动安装成功，已自动识别且原默认扬声器未受影响。");
+      }
+    } catch (error) {
+      if (micInstallMsg) {
+        micInstallMsg.dataset.error = "true";
+        showMessage(micInstallMsg, errorText(error, "自动安装未完成，可点击「官网手动下载」安装。"));
+      }
+    } finally {
+      micInstalling = false;
+      render();
+      void refresh();
+    }
+  });
   openVBCableBtn?.addEventListener("click", () => windowAction("open-vbcable"));
   shortcutPrevBtn?.addEventListener("click", () => beginShortcutRecording("prev"));
   shortcutNextBtn?.addEventListener("click", () => beginShortcutRecording("next"));

@@ -45,13 +45,14 @@ type Desktop struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	name       string
-	mu         sync.Mutex
-	run        *desktopRun
-	status     DesktopStatus
-	updater    UpdateController
-	micChecked time.Time
-	micDevice  string
-	micProblem string
+	mu            sync.Mutex
+	run           *desktopRun
+	status        DesktopStatus
+	updater       UpdateController
+	micInstalling bool
+	micChecked    time.Time
+	micDevice     string
+	micProblem    string
 }
 
 type desktopRun struct {
@@ -135,6 +136,26 @@ func (d *Desktop) Approve(id string, allow bool) error {
 		return errors.New("本机已停止接受连接")
 	}
 	return listener.approve(id, allow)
+}
+
+// InstallVirtualMic downloads and installs the official VB-Audio Virtual Cable
+// driver on this Windows host, then refreshes cached microphone status.
+func (d *Desktop) InstallVirtualMic(ctx context.Context) (DesktopStatus, error) {
+	d.mu.Lock()
+	if d.micInstalling {
+		d.mu.Unlock()
+		return d.Status(), errors.New("虚拟麦克风驱动正在安装中，请稍候")
+	}
+	d.micInstalling = true
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		d.micInstalling = false
+		d.micChecked = time.Time{} // Force fresh WASAPI probe on next Status().
+		d.mu.Unlock()
+	}()
+	err := capture.InstallVBCable(ctx)
+	return d.Status(), err
 }
 
 func (d *Desktop) statusFor(state string) DesktopStatus {
@@ -235,29 +256,70 @@ func (d *Desktop) runHost(run *desktopRun) string {
 			}
 		},
 	}
+	var searchMu sync.Mutex
 	var search *discovery.Service
 	err = serve(ctx, options, device, capture.Start, log.Default(), func(invite pairing.Invite, listener *host) {
-		var searchErr error
-		search, searchErr = discovery.Start(ctx, discovery.Device{
+		localDev := discovery.Device{
 			Name: d.name, Address: invite.Address.String(), Fingerprint: hex.EncodeToString(invite.Fingerprint[:]),
-		})
+		}
+		self := selfPeerInfo(d.name, invite.Address.String(), invite.Fingerprint)
+		started, searchErr := discovery.Start(ctx, localDev)
+		if searchErr == nil {
+			searchMu.Lock()
+			search = started
+			searchMu.Unlock()
+		}
 		d.mu.Lock()
-		defer d.mu.Unlock()
 		if ctx.Err() == nil {
-			run.host, run.search = listener, search
+			run.host, run.search = listener, started
 			d.status = d.statusFor("waiting")
 			d.status.Invite, d.status.Address = invite.String(), invite.Address.String()
 			if searchErr != nil {
-				log.Printf("局域网自动发现启动失败: %v", searchErr)
-				d.status.DiscoveryError = "无法开启自动发现，可通过配对链接手动连接。"
+				log.Printf("局域网自动发现启动失败（将在后台自动重试）: %v", searchErr)
+				d.status.DiscoveryError = "正在重试开启局域网自动发现，也可先用配对链接连接。"
 			} else {
-				self := selfPeerInfo(d.name, invite.Address.String(), invite.Fingerprint)
-				go d.syncPeersSnapshot(ctx, self, search)
+				go d.syncPeersSnapshot(ctx, self, started)
 			}
 		}
+		d.mu.Unlock()
+		if searchErr != nil {
+			go func() {
+				for attempt := 1; attempt <= 5; attempt++ {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(1500 * time.Millisecond):
+					}
+					retry, retryErr := discovery.Start(ctx, localDev)
+					if retryErr != nil {
+						continue
+					}
+					searchMu.Lock()
+					search = retry
+					searchMu.Unlock()
+					d.mu.Lock()
+					if ctx.Err() == nil && d.run == run {
+						run.search = retry
+						d.status.DiscoveryError = ""
+					}
+					d.mu.Unlock()
+					log.Printf("局域网自动发现已自动恢复（第 %d 次重试）", attempt)
+					go d.syncPeersSnapshot(ctx, self, retry)
+					return
+				}
+				d.mu.Lock()
+				if ctx.Err() == nil && d.run == run {
+					d.status.DiscoveryError = "无法开启自动发现，可通过配对链接手动连接。"
+				}
+				d.mu.Unlock()
+			}()
+		}
 	})
-	if search != nil {
-		search.Close()
+	searchMu.Lock()
+	activeSearch := search
+	searchMu.Unlock()
+	if activeSearch != nil {
+		activeSearch.Close()
 	}
 	if err != nil {
 		log.Printf("局域网被控端退出: %v", err)

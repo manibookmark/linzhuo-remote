@@ -66,6 +66,24 @@ func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
 	routes.HandleFunc("GET /api/host/logs", d.authorized(origin, d.logs))
 	routes.HandleFunc("GET /api/host/sync-update", d.authorized(origin, d.syncUpdateStatus))
 	routes.HandleFunc("POST /api/host/sync-update", d.authorized(origin, d.syncUpdateTrigger))
+	routes.HandleFunc("POST /api/host/mic/install", d.authorized(origin, d.installVirtualMic))
+}
+
+func (d *desktopEndpoints) installVirtualMic(w http.ResponseWriter, r *http.Request) {
+	var payload *struct{}
+	if err := signaling.ReadJSON(w, r, &payload); err != nil || payload == nil {
+		signaling.Error(w, http.StatusBadRequest, "请求内容无效")
+		return
+	}
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(80 * time.Second))
+	ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
+	defer cancel()
+	status, err := d.host.InstallVirtualMic(ctx)
+	if err != nil {
+		signaling.Error(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeDesktopStatus(w, status)
 }
 
 func (d *desktopEndpoints) syncUpdateStatus(w http.ResponseWriter, r *http.Request) {

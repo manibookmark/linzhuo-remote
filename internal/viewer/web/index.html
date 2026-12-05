@@ -251,12 +251,14 @@
 
         <section id="mic-settings" class="settings-block" aria-labelledby="mic-title">
           <div class="settings-block-head">
-            <h3 id="mic-title">远程语音输入（麦克风）</h3>
+            <h3 id="mic-title">远程语音输入（仅被控端需要）</h3>
             <span id="mic-badge" class="version-tag">检测中…</span>
           </div>
-          <p id="mic-status" class="section-desc">默认开启。远控时主控电脑的麦克风会作为被控电脑的语音输入，被控电脑的声音从主控电脑播放；按 Ctrl+Alt+M 可随时开关。</p>
+          <p id="mic-status" class="section-desc">主控电脑无需安装任何驱动，直接用本机麦克风即可向对方说话。仅当本机作为被控端需要接收语音输入时，才需安装免费虚拟声卡驱动。</p>
+          <p id="mic-install-msg" class="copy-feedback" role="status" hidden></p>
           <div id="mic-actions" class="update-actions" hidden>
-            <button id="open-vbcable" class="btn-subtle" type="button">下载 VB-Audio Virtual Cable</button>
+            <button id="install-vbcable" class="btn-primary btn-sm" type="button">一键安装虚拟麦克风</button>
+            <button id="open-vbcable" class="btn-ghost btn-sm" type="button">官网手动下载</button>
           </div>
         </section>
 
