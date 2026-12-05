@@ -62,9 +62,16 @@ type session struct {
 	source        netip.Addr
 	rtcpStats     videoRTCPStats
 	lastTelemetry atomic.Int64
-	controlDC     atomic.Pointer[webrtc.DataChannel]
+	controlDC       atomic.Pointer[webrtc.DataChannel]
 	viewerFreezes   atomic.Uint64
+	viewerDropped   atomic.Uint64
+	viewerRTTMs     atomic.Int32
+	viewerDecMs     atomic.Int32
 	viewerLink      atomic.Value
+	preset          string
+	qualityMu       sync.Mutex
+	qualityReq      string
+	captureCancel   context.CancelFunc
 	playoutDelayExt uint8
 }
 
@@ -171,7 +178,8 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 				MicDevice       string `json:"micDevice,omitempty"`
 				MicProblem      string `json:"micProblem,omitempty"`
 				HostLink        string `json:"hostLink"`
-			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, micAvailable, micDevice, micProblem, string(s.host.link)}
+				LiveQuality     bool   `json:"liveQuality"`
+			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, micAvailable, micDevice, micProblem, string(s.host.link), true}
 			payload, _ := json.Marshal(capabilities)
 			_ = channel.SendText(string(payload))
 			s.controlDC.Store(channel)
@@ -193,6 +201,7 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 				s.handleClipboard(channel, clipboard, header, message.Data) ||
 				s.handleAudio(channel, header.Type, len(message.Data)) ||
 				s.handleMic(channel, header.Type, len(message.Data)) ||
+				s.handleQuality(header.Type, message.Data) ||
 				s.handleTelemetry(header.Type, message.Data) {
 				return
 			}
@@ -348,6 +357,9 @@ func (s *session) handleTelemetry(msgType string, data []byte) bool {
 		return true
 	}
 	s.viewerFreezes.Store(t.Freezes)
+	s.viewerDropped.Store(t.Dropped)
+	s.viewerRTTMs.Store(int32(t.RTTMs))
+	s.viewerDecMs.Store(int32(t.DecMs))
 	if t.Link != "" && len(t.Link) <= 16 {
 		s.viewerLink.Store(t.Link)
 	}
@@ -368,18 +380,51 @@ func (s *session) viewerLinkName() string {
 	return ""
 }
 
-func (s *session) notifyStream(kbps, maxKbps int, reason string) {
+func (s *session) handleQuality(msgType string, data []byte) bool {
+	if msgType != "quality-set" {
+		return false
+	}
+	if len(data) > 512 {
+		return true
+	}
+	var req struct {
+		Preset string `json:"preset"`
+	}
+	if json.Unmarshal(data, &req) != nil || req.Preset == "" {
+		return true
+	}
+	if _, err := s.host.profile(req.Preset); err != nil {
+		return true
+	}
+	s.qualityMu.Lock()
+	s.qualityReq = req.Preset
+	cancel := s.captureCancel
+	s.qualityMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return true
+}
+
+func (s *session) notifyStream(cfg capture.Config, maxKbps int, preset string, autoMode bool, bitrateLevel, perfLevel int, reason string) {
 	channel := s.controlDC.Load()
 	if channel == nil || channel.ReadyState() != webrtc.DataChannelStateOpen {
 		return
 	}
 	payload, _ := json.Marshal(struct {
-		Type     string `json:"type"`
-		Kbps     int    `json:"kbps"`
-		MaxKbps  int    `json:"maxKbps"`
-		HostLink string `json:"hostLink"`
-		Reason   string `json:"reason,omitempty"`
-	}{"stream", kbps, maxKbps, string(s.host.link), reason})
+		Type         string `json:"type"`
+		Preset       string `json:"preset,omitempty"`
+		AutoMode     bool   `json:"autoMode"`
+		Width        int    `json:"width,omitempty"`
+		Height       int    `json:"height,omitempty"`
+		FPS          int    `json:"fps,omitempty"`
+		Kbps         int    `json:"kbps"`
+		MaxKbps      int    `json:"maxKbps"`
+		BitrateLevel int    `json:"bitrateLevel"`
+		PerfLevel    int    `json:"perfLevel"`
+		HostLink     string `json:"hostLink"`
+		Reason       string `json:"reason,omitempty"`
+	}{"stream", preset, autoMode, cfg.Width, cfg.Height, cfg.FPS, cfg.BitrateKbps, maxKbps, bitrateLevel, perfLevel, string(s.host.link), reason})
 	_ = channel.SendText(string(payload))
 }
 
@@ -495,28 +540,57 @@ func (s *session) run(config capture.Config) {
 	if s.host.options.onSession != nil {
 		s.host.options.onSession(true, "")
 	}
-	baseKbps := config.BitrateKbps
+	currentPreset := s.preset
+	if currentPreset == "" {
+		currentPreset = "auto"
+	}
+	autoMode := isAutoPreset(currentPreset)
+	baseConfig := config
 	// Always start at the full preset: a later step up restarts the encoder,
-	// which is a visible hiccup. The controller only steps down on real loss.
-	startLevel := 0
-	controller := newBitrateController(startLevel, time.Now())
-	config.BitrateKbps = scaledBitrate(baseKbps, controller.level)
-	s.host.logger.Printf("远控已连接，来源 %s，本机网络 %s，画质上限 %d×%d %d fps，码率 %d/%d kbps",
-		s.source, s.host.link, config.Width, config.Height, config.FPS, config.BitrateKbps, baseKbps)
-	s.notifyStream(config.BitrateKbps, baseKbps, "")
+	// which is a visible hiccup. The controller only steps down on real loss
+	// or sustained host/viewer encode-decode overload.
+	controller := newBitrateController(0, time.Now())
+	config = applyAdaptiveConfig(baseConfig, controller.level, controller.perfLevel)
+	s.host.logger.Printf("远控已连接，来源 %s，本机网络 %s，画质档位 %s（%d×%d %d fps），码率 %d/%d kbps",
+		s.source, s.host.link, currentPreset, config.Width, config.Height, config.FPS, config.BitrateKbps, baseConfig.BitrateKbps)
+	s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, controller.level, controller.perfLevel, "")
 	pacer := newBurstPacer(s.host.link == netinfo.Wired)
 	defer pacer.close()
 	var rewriter rtpRewriter
 	lastLog := time.Now()
 	var winPkts, winBytes, winFrames, winGaps uint64
-	var prevNack, prevPLI, prevFIR, prevRR, prevFreezes uint64
-	var freezeBaseline, announced bool
+	var prevNack, prevPLI, prevFIR, prevRR, prevFreezes, prevDropped uint64
+	var freezeBaseline, dropBaseline, announced bool
 	var haveSeq bool
 	var lastSeq uint16
 	var err error
 	for {
 		captureCtx, cancelCapture := context.WithCancel(s.ctx)
-		restartKbps := 0
+		s.qualityMu.Lock()
+		pendingEarly := s.qualityReq
+		if pendingEarly != "" {
+			s.qualityReq = ""
+		} else {
+			s.captureCancel = cancelCapture
+		}
+		s.qualityMu.Unlock()
+		if pendingEarly != "" {
+			cancelCapture()
+			if nextBase, pErr := s.host.profile(pendingEarly); pErr == nil {
+				currentPreset = pendingEarly
+				autoMode = isAutoPreset(currentPreset)
+				baseConfig = nextBase
+				controller = newBitrateController(0, time.Now())
+				config = applyAdaptiveConfig(baseConfig, 0, 0)
+				s.host.logger.Printf("[quality] 实时切换画质 preset=%s -> %d×%d@%dfps %dkbps",
+					currentPreset, config.Width, config.Height, config.FPS, config.BitrateKbps)
+				s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, 0, 0, "手动切换画质")
+			}
+			continue
+		}
+
+		var nextAdaptCfg *capture.Config
+		var adaptReason string
 		err = s.host.capture(captureCtx, config, func(packet []byte) error {
 			now := time.Now()
 			rewriter.rewrite(packet, now)
@@ -542,11 +616,16 @@ func (s *session) run(config capture.Config) {
 			}
 			if now.Sub(lastLog) >= 2*time.Second {
 				dt := now.Sub(lastLog).Seconds()
+				actualFPS := float64(winFrames) / dt
+				actualKbps := float64(winBytes*8) / dt / 1000
 				curNack := s.rtcpStats.nack.Load()
 				curPLI := s.rtcpStats.pli.Load()
 				curFIR := s.rtcpStats.fir.Load()
 				curRR := s.rtcpStats.rrCount.Load()
 				curFreezes := s.viewerFreezes.Load()
+				curDropped := s.viewerDropped.Load()
+				rttMs := int(s.viewerRTTMs.Load())
+				decMs := int(s.viewerDecMs.Load())
 				rrFrac := float64(s.rtcpStats.rrFrac.Load()) / 256.0
 				if curRR == prevRR {
 					rrFrac = 0 // no fresh receiver report in this window
@@ -558,40 +637,88 @@ func (s *session) run(config capture.Config) {
 				}
 				stalled := freezeBaseline && curFreezes > prevFreezes
 				prevFreezes, freezeBaseline = curFreezes, true
+				viewerDropped := dropBaseline && curDropped > prevDropped
+				prevDropped, dropBaseline = curDropped, true
 				if !announced {
 					announced = true
-					s.notifyStream(config.BitrateKbps, baseKbps, "")
+					s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, controller.level, controller.perfLevel, "")
 				}
 				s.host.logger.Printf(
-					"[video-tx] fps=%.1f pkts/s=%.0f kbps=%.0f cap=%d gaps=%d rtcp(nack=%d pli=%d fir=%d rrLost=%d frac=%.1f%% jitter=%d) viewer=%s",
-					float64(winFrames)/dt, float64(winPkts)/dt, float64(winBytes*8)/dt/1000, config.BitrateKbps, winGaps,
+					"[video-tx] fps=%.1f pkts/s=%.0f kbps=%.0f cap=%d gaps=%d rtcp(nack=%d pli=%d fir=%d rrLost=%d frac=%.1f%% jitter=%d) rtt=%dms decMs=%dms perf=%d viewer=%s",
+					actualFPS, float64(winPkts)/dt, actualKbps, config.BitrateKbps, winGaps,
 					curNack-prevNack, curPLI-prevPLI, curFIR-prevFIR, s.rtcpStats.rrLost.Load(), rrFrac*100,
-					s.rtcpStats.rrJitter.Load(), s.viewerLinkName(),
+					s.rtcpStats.rrJitter.Load(), rttMs, decMs, controller.perfLevel, s.viewerLinkName(),
 				)
-				if level, reason, changed := controller.observe(now, loss, stalled); changed {
-					restartKbps = scaledBitrate(baseKbps, level)
-					s.host.logger.Printf("[adapt] 码率上限 %d → %d kbps（%s）", config.BitrateKbps, restartKbps, reason)
-					cancelCapture()
+				if level, perf, reason, changed := controller.observeSample(adaptSample{
+					now:           now,
+					loss:          loss,
+					winPkts:       winPkts,
+					actualKbps:    actualKbps,
+					capKbps:       config.BitrateKbps,
+					actualFPS:     actualFPS,
+					targetFPS:     config.FPS,
+					rttMs:         rttMs,
+					decMs:         decMs,
+					viewerDropped: viewerDropped,
+					stalled:       stalled,
+					allowPerf:     autoMode,
+					maxPerf:       maxPerfLevel(baseConfig),
+				}); changed {
+					candidate := applyAdaptiveConfig(baseConfig, level, perf)
+					if candidate.Width != config.Width || candidate.Height != config.Height ||
+						candidate.FPS != config.FPS || candidate.BitrateKbps != config.BitrateKbps {
+						nextAdaptCfg = &candidate
+						adaptReason = reason
+						s.host.logger.Printf("[adapt] 画质调整 %d×%d@%dfps %dkbps → %d×%d@%dfps %dkbps（%s）",
+							config.Width, config.Height, config.FPS, config.BitrateKbps,
+							candidate.Width, candidate.Height, candidate.FPS, candidate.BitrateKbps, reason)
+						cancelCapture()
+					}
 				}
 				lastLog = now
 				winPkts, winBytes, winFrames, winGaps = 0, 0, 0, 0
 				prevNack, prevPLI, prevFIR, prevRR = curNack, curPLI, curFIR, curRR
-				if restartKbps != 0 {
+				if nextAdaptCfg != nil {
 					return captureCtx.Err()
 				}
 			}
 			return s.writeVideoPacket(packet)
 		})
 		cancelCapture()
-		if s.ctx.Err() != nil || restartKbps == 0 {
+		s.qualityMu.Lock()
+		s.captureCancel = nil
+		pendingPreset := s.qualityReq
+		s.qualityReq = ""
+		s.qualityMu.Unlock()
+
+		if s.ctx.Err() != nil {
 			break
 		}
-		config.BitrateKbps = restartKbps
-		s.notifyStream(restartKbps, baseKbps, "")
+		if pendingPreset != "" {
+			if nextBase, pErr := s.host.profile(pendingPreset); pErr == nil {
+				currentPreset = pendingPreset
+				autoMode = isAutoPreset(currentPreset)
+				baseConfig = nextBase
+				controller = newBitrateController(0, time.Now())
+				config = applyAdaptiveConfig(baseConfig, 0, 0)
+				lastLog = time.Now()
+				winPkts, winBytes, winFrames, winGaps = 0, 0, 0, 0
+				s.host.logger.Printf("[quality] 实时切换画质 preset=%s -> %d×%d@%dfps %dkbps",
+					currentPreset, config.Width, config.Height, config.FPS, config.BitrateKbps)
+				s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, 0, 0, "手动切换画质")
+				continue
+			}
+		}
+		if nextAdaptCfg == nil {
+			break
+		}
+		config = *nextAdaptCfg
+		s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, controller.level, controller.perfLevel, adaptReason)
 	}
 	if err != nil && s.ctx.Err() == nil {
-		s.problem = "无法采集画面。请解锁被控设备，检查 FFmpeg 及系统屏幕录制权限，再重新连接。"
-		s.host.logger.Printf("画面采集失败: %v", err)
+		diagSummary := capture.DesktopDiagnostics().Format()
+		s.problem = capture.DescribeCaptureFailure(err)
+		s.host.logger.Printf("画面采集失败 [%s]: %v", diagSummary, err)
 		s.sendCaptureError()
 	}
 }

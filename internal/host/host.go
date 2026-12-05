@@ -302,7 +302,9 @@ func (h *host) connect(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(h.ctx)
 	s := &session{host: h, id: rand.Text(), ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		connected: make(chan struct{}), control: make(chan *webrtc.DataChannel, 1), source: source, token: token}
+		connected: make(chan struct{}), control: make(chan *webrtc.DataChannel, 1), source: source, token: token, preset: request.Preset}
+	s.viewerRTTMs.Store(-1)
+	s.viewerDecMs.Store(-1)
 	h.mu.Lock()
 	if h.ctx.Err() != nil {
 		h.mu.Unlock()
@@ -392,12 +394,13 @@ func (h *host) profile(preset string) (capture.Config, error) {
 			viewerLink = netinfo.WiFi
 		}
 		dispW, dispH, gpu := capture.PrimaryDisplayInfo()
+		diagInfo := capture.DesktopDiagnostics()
 		chosen := chooseAutoProfile(h.link, viewerLink, dispW, dispH, gpu)
 		chosen.FFmpeg = h.options.FFmpeg
 		chosen.Encoder = h.options.Encoder
 		if h.logger != nil {
-			h.logger.Printf("[auto-quality] host=%s viewer=%s display=%dx%d gpu=%q -> %dx%d@%dfps %dkbps L%d",
-				h.link, viewerLink, dispW, dispH, gpu, chosen.Width, chosen.Height, chosen.FPS, chosen.BitrateKbps, chosen.H264Level)
+			h.logger.Printf("[auto-quality] host=%s viewer=%s display=%dx%d gpu=%q adapters=%q -> %dx%d@%dfps %dkbps L%d",
+				h.link, viewerLink, dispW, dispH, gpu, strings.Join(diagInfo.Adapters, ","), chosen.Width, chosen.Height, chosen.FPS, chosen.BitrateKbps, chosen.H264Level)
 		}
 		return chosen, nil
 	case "quality":

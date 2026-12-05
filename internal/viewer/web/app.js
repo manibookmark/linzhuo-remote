@@ -40,6 +40,26 @@ const shortcutMic = document.querySelector("#shortcut-mic");
 const shortcutMicLabel = document.querySelector("#shortcut-mic-label");
 const stats = document.querySelector("#stats");
 const streamTelemetry = document.querySelector("#stream-telemetry");
+const remoteHud = document.querySelector("#remote-hud");
+const hudQualityBtn = document.querySelector("#hud-quality-btn");
+const hudQualityLabel = document.querySelector("#hud-quality-label");
+const hudQualityPopover = document.querySelector("#hud-quality-popover");
+const hudQualityOptions = [...document.querySelectorAll(".hud-quality-opt")];
+
+const PRESET_NAMES = {
+  auto: "自动（推荐）",
+  quality: "原画优先",
+  wired: "高清流畅",
+  balanced: "均衡",
+  wifi: "流畅省资源",
+};
+const PRESET_SHORT = {
+  auto: "自动",
+  quality: "原画",
+  wired: "高清",
+  balanced: "均衡",
+  wifi: "省流",
+};
 
 const RECONNECT_KEY = "linzhuo.autoReconnect.v1";
 const sessions = new Map(); // key -> session
@@ -438,7 +458,71 @@ function renderSessionTabs() {
   }
 }
 
+function normalizePresetKey(preset) {
+  if (preset === "auto-wifi") {
+    return "auto";
+  }
+  return PRESET_NAMES[preset] ? preset : "auto";
+}
+
+function setQualityMenuOpen(open) {
+  if (!hudQualityPopover || !hudQualityBtn) {
+    return;
+  }
+  hudQualityPopover.hidden = !open;
+  hudQualityBtn.setAttribute("aria-expanded", String(open));
+  if (remoteHud) {
+    if (open) {
+      remoteHud.dataset.menuOpen = "true";
+    } else {
+      delete remoteHud.dataset.menuOpen;
+    }
+  }
+}
+
+function renderQualityHud(session) {
+  if (!hudQualityBtn || !hudQualityLabel) {
+    return;
+  }
+  const key = normalizePresetKey(session?.preset);
+  const adapted = key === "auto" && Boolean((session?.bitrateLevel || 0) > 0 || (session?.perfLevel || 0) > 0);
+  hudQualityLabel.textContent = adapted ? "自动·调节中" : (PRESET_SHORT[key] || "自动");
+  hudQualityBtn.dataset.adapted = String(adapted);
+  for (const opt of hudQualityOptions) {
+    opt.setAttribute("aria-checked", String(opt.dataset.preset === key));
+  }
+}
+
+function applyLiveQuality(preset) {
+  const chosen = normalizePresetKey(preset);
+  setQualityMenuOpen(false);
+  if (!active || !sessions.has(active.key)) {
+    return;
+  }
+  if (active.control.readyState !== "open") {
+    showSwitchToast("正在等待连接就绪，请稍后再切换画质", true);
+    return;
+  }
+  if (!active.liveQualitySupported) {
+    showSwitchToast("对方版本低于 v0.6.0，请先同步升级后使用在线画质切换", true);
+    return;
+  }
+  const wirePreset = chosen === "auto" && active.viewerLink === "wifi" ? "auto-wifi" : chosen;
+  if (!send(active.control, { type: "quality-set", preset: wirePreset })) {
+    showSwitchToast("发送画质切换指令失败", true);
+    return;
+  }
+  active.preset = chosen;
+  active.autoMode = chosen === "auto";
+  active.bitrateLevel = 0;
+  active.perfLevel = 0;
+  renderQualityHud(active);
+  logClient("quality", `live switch preset=${wirePreset}`, active.name);
+  showSwitchToast(`已切换画质：${PRESET_NAMES[chosen] || chosen}`);
+}
+
 function showHome(message = "") {
+  setQualityMenuOpen(false);
   if (fullscreen.active) {
     void fullscreen.leave();
   }
@@ -461,6 +545,7 @@ function showHome(message = "") {
 }
 
 function activateSession(session) {
+  setQualityMenuOpen(false);
   if (!session || !sessions.has(session.key)) {
     return;
   }
@@ -491,6 +576,7 @@ function activateSession(session) {
   showStatus(session.statusLabel, session.statusLive);
   stats.textContent = session.statsText;
   stats.hidden = !session.statsText;
+  renderQualityHud(session);
   syncTelemetry(session);
 
   attachClipboard(session.control, session);
@@ -561,6 +647,7 @@ function endSession(session, message = "", focus = true) {
   }
   const wasActive = active === session;
   if (wasActive) {
+    setQualityMenuOpen(false);
     releaseInput();
   }
   sessions.delete(session.key);
@@ -718,9 +805,14 @@ async function updateStats(session) {
     parts.push(`解码 ${decMs}ms`);
   }
   if (mbps !== null) {
-    const cap = session.capKbps && session.maxKbps && session.capKbps < session.maxKbps
-      ? `（自适应上限 ${(session.capKbps / 1000).toFixed(1)}）`
-      : "";
+    const adaptNotes = [];
+    if (session.capKbps && session.maxKbps && session.capKbps < session.maxKbps) {
+      adaptNotes.push(`上限 ${(session.capKbps / 1000).toFixed(1)}`);
+    }
+    if (session.perfLevel > 0) {
+      adaptNotes.push("自动降载");
+    }
+    const cap = adaptNotes.length ? `（${adaptNotes.join(" · ")}）` : "";
     parts.push(`${mbps.toFixed(1)} Mbps${cap}`);
   }
   parts.push(`丢包 ${pktsLost}`);
@@ -890,14 +982,29 @@ function monitorSession(session) {
       } else if (message.type === "stream") {
         session.capKbps = Number(message.kbps) || 0;
         session.maxKbps = Number(message.maxKbps) || 0;
+        session.bitrateLevel = Number(message.bitrateLevel) || 0;
+        session.perfLevel = Number(message.perfLevel) || 0;
+        if (typeof message.autoMode === "boolean") {
+          session.autoMode = message.autoMode;
+        }
+        if (typeof message.preset === "string" && message.preset) {
+          session.preset = normalizePresetKey(message.preset);
+        }
         if (typeof message.hostLink === "string") {
           session.hostLink = message.hostLink;
+        }
+        if (typeof message.reason === "string" && message.reason && !message.reason.includes("手动")) {
+          logClient("adapt", `${message.width || "?"}x${message.height || "?"}@${message.fps || "?"}fps ${session.capKbps}kbps (${message.reason})`, session.name);
+        }
+        if (active === session) {
+          renderQualityHud(session);
         }
       } else if (message.type === "capabilities" || message.type === "clipboard-result") {
         if (message.type === "capabilities") {
           if (typeof message.hostLink === "string") {
             session.hostLink = message.hostLink;
           }
+          session.liveQualitySupported = message.liveQuality === true;
           session.positionedWheel = message.positionedWheel === true;
           session.filesSupported = message.files === true;
           session.fileReceiveSupported = message.fileReceive === true;
@@ -1002,7 +1109,11 @@ async function connect(invite, preset, meta = {}) {
     deviceId: meta.deviceId || "",
     mac: meta.mac || "",
     address: meta.address || "",
-    preset,
+    preset: normalizePresetKey(preset),
+    autoMode: preset === "auto" || preset === "auto-wifi",
+    liveQualitySupported: false,
+    bitrateLevel: 0,
+    perfLevel: 0,
     name: deriveName(invite, meta.name),
     peer,
     invite,
@@ -1281,6 +1392,26 @@ shortcutMic?.addEventListener("click", () => {
   toggleVoiceInput();
   renderMicHint();
 });
+hudQualityBtn?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  const nextOpen = Boolean(hudQualityPopover?.hidden);
+  if (nextOpen && captured) {
+    releaseInput();
+  }
+  renderQualityHud(active);
+  setQualityMenuOpen(nextOpen);
+});
+for (const opt of hudQualityOptions) {
+  opt.addEventListener("click", (event) => {
+    event.stopPropagation();
+    applyLiveQuality(opt.dataset.preset || "auto");
+  });
+}
+document.addEventListener("pointerdown", (event) => {
+  if (hudQualityPopover && !hudQualityPopover.hidden && !event.target?.closest?.(".hud-quality-slot")) {
+    setQualityMenuOpen(false);
+  }
+}, true);
 renderMicHint();
 
 screen.addEventListener("pointerdown", (event) => {
@@ -1452,6 +1583,11 @@ function isEditableTarget(target) {
 
 window.addEventListener("keydown", (event) => {
   const { code } = event;
+  if (code === "Escape" && hudQualityPopover && !hudQualityPopover.hidden) {
+    event.preventDefault();
+    setQualityMenuOpen(false);
+    return;
+  }
   if (code === "F11" && (canCapture() || fullscreen.active)) {
     event.preventDefault();
     if (!event.repeat) {

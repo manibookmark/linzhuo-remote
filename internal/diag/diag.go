@@ -62,6 +62,7 @@ type NodeReport struct {
 	Link       string     `json:"link,omitempty"`
 	State      string     `json:"state,omitempty"`
 	ActivePeer string     `json:"activePeer,omitempty"`
+	Display    string     `json:"display,omitempty"`
 	MicDevice  string     `json:"micDevice,omitempty"`
 	MicProblem string     `json:"micProblem,omitempty"`
 	UptimeSec  int64      `json:"uptimeSec"`
@@ -493,6 +494,9 @@ func FormatBundle(reports []NodeReport) string {
 			r.Version, r.OS, r.Arch, r.Link, r.State, r.PID, r.UptimeSec)
 		if r.ActivePeer != "" {
 			fmt.Fprintf(&b, "当前接入主控: %s\n", r.ActivePeer)
+		}
+		if r.Display != "" {
+			fmt.Fprintf(&b, "显示与桌面: %s\n", r.Display)
 		}
 		if r.MicDevice != "" || r.MicProblem != "" {
 			fmt.Fprintf(&b, "虚拟麦克风: %s (问题: %s)\n", r.MicDevice, r.MicProblem)

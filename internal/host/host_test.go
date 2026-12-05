@@ -1559,3 +1559,209 @@ func TestRemoteUpdateEndpoint(t *testing.T) {
 		t.Fatalf("POST /update did not trigger install: %+v", triggered)
 	}
 }
+
+// TestLiveQualitySwitchMidSession verifies that sending {"type":"quality-set"}
+// on the control DataChannel restarts capture with the new preset seamlessly
+// without disconnecting WebRTC, while keeping RTP packets flowing.
+func TestLiveQualitySwitchMidSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	ready := make(chan pairing.Invite, 1)
+	stopped := make(chan error, 1)
+	startedConfigs := make(chan capture.Config, 4)
+	var captureRun int
+	captureFn := func(cctx context.Context, cfg capture.Config, write func([]byte) error) error {
+		captureRun++
+		ssrcByte := byte(captureRun)
+		startedConfigs <- cfg
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		pkt := []byte{0x80, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ssrcByte, 0x65, ssrcByte}
+		for {
+			select {
+			case <-cctx.Done():
+				return cctx.Err()
+			case <-ticker.C:
+				pkt[3]++
+				if err := write(pkt); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	device := &testInput{events: make(chan input.Event, 4), released: make(chan struct{}, 1)}
+	options := Options{
+		Listen:  netip.MustParseAddrPort("127.0.0.1:0"),
+		routing: func() func() { return func() {} },
+	}
+	go func() {
+		stopped <- serve(ctx, options, device, captureFn, log.New(io.Discard, "", 0), func(invite pairing.Invite, _ *host) {
+			ready <- invite
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-stopped:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(4 * time.Second):
+			t.Error("host did not shut down")
+		}
+	})
+
+	invite := <-ready
+
+	settings := webrtc.SettingEngine{}
+	settings.SetIncludeLoopbackCandidate(true)
+	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	settings.SetIPFilter(func(ip net.IP) bool { return ip.IsLoopback() })
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
+	peer, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+
+	videoTags := make(chan byte, 16)
+	peer.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		for {
+			pkt, _, err := track.ReadRTP()
+			if err != nil {
+				return
+			}
+			if len(pkt.Payload) >= 2 {
+				select {
+				case videoTags <- pkt.Payload[1]:
+				default:
+				}
+			}
+		}
+	})
+	if _, err := peer.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
+		t.Fatal(err)
+	}
+	control, err := peer.CreateDataChannel("control", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies := make(chan []byte, 8)
+	control.OnMessage(func(msg webrtc.DataChannelMessage) { replies <- msg.Data })
+
+	offer, err := peer.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gathered := webrtc.GatheringCompletePromise(peer)
+	if err := peer.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	<-gathered
+
+	resp, err := post(ctx, invite, "/connect", signaling.Offer{Preset: "wifi", Offer: *peer.LocalDescription()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer signaling.Answer
+	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+		_ = resp.Body.Close()
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if err := peer.SetRemoteDescription(answer.Answer); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify capabilities advertise liveQuality.
+	select {
+	case raw := <-replies:
+		var caps struct {
+			Type        string `json:"type"`
+			LiveQuality bool   `json:"liveQuality"`
+		}
+		if err := json.Unmarshal(raw, &caps); err != nil || caps.Type != "capabilities" || !caps.LiveQuality {
+			t.Fatalf("unexpected capabilities: %s", raw)
+		}
+	case <-ctx.Done():
+		t.Fatal("capabilities not received")
+	}
+
+	// Verify initial capture config is wifi (1280x720@30fps, 2500kbps).
+	select {
+	case cfg1 := <-startedConfigs:
+		if cfg1.Width != 1280 || cfg1.Height != 720 || cfg1.FPS != 30 || cfg1.BitrateKbps != 2500 {
+			t.Fatalf("initial capture config = %+v, want 1280x720@30 2500kbps", cfg1)
+		}
+	case <-ctx.Done():
+		t.Fatal("initial capture did not start")
+	}
+
+	// Wait for first RTP packet from capture run 1.
+	select {
+	case tag := <-videoTags:
+		if tag != 1 {
+			t.Fatalf("initial video tag = %d, want 1", tag)
+		}
+	case <-ctx.Done():
+		t.Fatal("initial RTP did not arrive")
+	}
+
+	// Send an invalid preset first: must be ignored without restarting capture.
+	if err := control.SendText(`{"type":"quality-set","preset":"bogus"}`); err != nil {
+		t.Fatal(err)
+	}
+	// Request live switch to wired (1920x1080@60fps, 10000kbps).
+	if err := control.SendText(`{"type":"quality-set","preset":"wired"}`); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case cfg2 := <-startedConfigs:
+		if cfg2.Width != 1920 || cfg2.Height != 1080 || cfg2.FPS != 60 || cfg2.BitrateKbps != 10000 {
+			t.Fatalf("switched capture config = %+v, want 1920x1080@60 10000kbps", cfg2)
+		}
+	case <-ctx.Done():
+		t.Fatal("capture did not restart after quality-set")
+	}
+
+	// Expect a stream notification confirming the new preset.
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case raw := <-replies:
+			var msg struct {
+				Type   string `json:"type"`
+				Preset string `json:"preset"`
+				Width  int    `json:"width"`
+				Height int    `json:"height"`
+				FPS    int    `json:"fps"`
+				Kbps   int    `json:"kbps"`
+			}
+			if json.Unmarshal(raw, &msg) == nil && msg.Type == "stream" && msg.Preset == "wired" {
+				if msg.Width != 1920 || msg.Height != 1080 || msg.FPS != 60 || msg.Kbps != 10000 {
+					t.Fatalf("unexpected stream notice: %+v", msg)
+				}
+				goto gotNotice
+			}
+		case <-deadline:
+			t.Fatal("did not receive stream notice for wired preset")
+		}
+	}
+gotNotice:
+
+	// Verify RTP packets from the restarted capture (run 2) keep arriving over the same PeerConnection.
+	deadline = time.After(3 * time.Second)
+	for {
+		select {
+		case tag := <-videoTags:
+			if tag == 2 {
+				return
+			}
+		case <-deadline:
+			t.Fatal("restarted video RTP did not arrive after mid-session quality switch")
+		}
+	}
+}

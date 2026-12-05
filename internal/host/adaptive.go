@@ -4,13 +4,16 @@ import (
 	"encoding/binary"
 	"fmt"
 	"time"
+
+	"lanremote/internal/capture"
 )
 
 // rtpRewriter keeps the outgoing RTP sequence numbers and timestamps
-// continuous when FFmpeg restarts (bitrate changes, capture fallback, display
-// changes). Each FFmpeg process picks a random SSRC, sequence and timestamp
-// base; forwarding those jumps makes WebRTC receivers discard frames as stale
-// or wait on a huge sequence gap, which shows up as a frozen picture.
+// continuous when FFmpeg restarts (bitrate changes, live quality switches,
+// capture fallback, display changes). Each FFmpeg process picks a random SSRC,
+// sequence and timestamp base; forwarding those jumps makes WebRTC receivers
+// discard frames as stale or wait on a huge sequence gap, which shows up as a
+// frozen picture.
 type rtpRewriter struct {
 	started  bool
 	inSSRC   uint32
@@ -51,53 +54,155 @@ func (r *rtpRewriter) rewrite(packet []byte, now time.Time) {
 // bitrateLevels scale the preset bitrate cap. Level 0 is the full preset.
 var bitrateLevels = []float64{1.0, 0.75, 0.55, 0.4, 0.28}
 
-// bitrateController lowers the encoder bitrate cap when the receiver reports
-// sustained packet loss (typical of congested or weak Wi-Fi) and raises it
-// again after a long clean period. Wired LANs normally never leave level 0.
+// adaptSample captures one ~2s observation window across network, host encoder,
+// and viewer decoder dimensions.
+type adaptSample struct {
+	now           time.Time
+	loss          float64 // 0..1 packet loss ratio
+	winPkts       uint64  // RTP packets sent in this window
+	actualKbps    float64 // actual average sent bitrate in this window (kbps)
+	capKbps       int     // currently configured bitrate cap (kbps)
+	actualFPS     float64 // actual captured/sent FPS in this window
+	targetFPS     int     // currently configured target FPS
+	rttMs         int     // viewer-reported WebRTC RTT in ms (-1 if unknown)
+	decMs         int     // viewer-reported average decode time per frame in ms (-1 if unknown)
+	viewerDropped bool    // viewer framesDropped incremented in this window
+	stalled       bool    // viewer freezeCount incremented in this window
+	allowPerf     bool    // true in auto mode: allow automatic FPS/resolution downscaling
+	maxPerf       int     // maximum perfLevel available for the current preset (0..2)
+}
+
+// bitrateController monitors network loss/RTT alongside host capture FPS and
+// viewer decode latency. It suppresses false encoder restarts on quiet/static
+// desktops, lowers bitrate cap on real network congestion, lowers FPS or
+// resolution (perfLevel) only in auto mode when host encoding or viewer
+// decoding cannot keep up, and recovers smoothly after sustained stability.
 type bitrateController struct {
-	level      int
-	warmupEnd  time.Time
-	lastChange time.Time
-	cleanSince time.Time
-	badWindows int
+	level          int
+	perfLevel      int
+	warmupEnd      time.Time
+	lastChange     time.Time
+	cleanSince     time.Time
+	perfCleanSince time.Time
+	badWindows     int
+	perfBadWindows int
 }
 
 func newBitrateController(startLevel int, now time.Time) *bitrateController {
-	return &bitrateController{level: startLevel, warmupEnd: now.Add(5 * time.Second), lastChange: now, cleanSince: now}
+	return &bitrateController{
+		level:          startLevel,
+		warmupEnd:      now.Add(5 * time.Second),
+		lastChange:     now,
+		cleanSince:     now,
+		perfCleanSince: now,
+	}
 }
 
-// observe evaluates one ~2 s window. loss is the fraction of packets the
-// receiver reported lost (0-1); stalled reports viewer-side freezes.
-// Because changing FFmpeg bitrate requires restarting the encoder process,
-// never step down on zero-loss viewer freezes (which usually come from host
-// load or static frames and are made far worse by an encoder restart).
+// observe evaluates a legacy network-only sample assuming active video traffic.
 func (c *bitrateController) observe(now time.Time, loss float64, stalled bool) (int, string, bool) {
-	if now.Before(c.warmupEnd) {
-		return c.level, "", false
+	level, _, reason, changed := c.observeSample(adaptSample{
+		now:        now,
+		loss:       loss,
+		winPkts:    500,
+		actualKbps: 6000,
+		capKbps:    10000,
+		rttMs:      5,
+		decMs:      4,
+		stalled:    stalled,
+		allowPerf:  false,
+	})
+	return level, reason, changed
+}
+
+// observeSample evaluates one ~2s window across network, host compute, and
+// viewer decode signals.
+func (c *bitrateController) observeSample(s adaptSample) (bitrateLevel, perfLevel int, reason string, changed bool) {
+	if s.now.Before(c.warmupEnd) {
+		return c.level, c.perfLevel, "", false
 	}
-	bad := loss >= 0.04 || (stalled && loss >= 0.02)
-	if !bad {
+
+	// Anti-false-restart guard: on idle/static desktops (e.g. ~75 kbps, ~110
+	// packets in 2s), losing a single packet can produce a burst of NACKs and
+	// make loss look like 10%+. Restarting FFmpeg there only adds a visible
+	// hiccup without relieving any bandwidth pressure.
+	minTrafficKbps := max(800.0, float64(s.capKbps)*0.25)
+	lowTraffic := s.winPkts < 180 || (s.actualKbps > 0 && s.actualKbps < minTrafficKbps)
+
+	var netBad, netSevere bool
+	if lowTraffic {
+		netBad = (s.loss >= 0.25 && s.winPkts >= 80) || (s.rttMs >= 100 && s.winPkts >= 60)
+		netSevere = s.loss >= 0.35 && s.winPkts >= 120
+	} else {
+		netBad = s.loss >= 0.04 || (s.stalled && s.loss >= 0.02) || s.rttMs >= 65
+		netSevere = s.loss >= 0.12 && s.winPkts >= 220
+	}
+
+	if !netBad {
 		c.badWindows = 0
-		if loss >= 0.015 {
-			c.cleanSince = now
+		if (s.loss >= 0.015 && s.winPkts >= 80) || s.rttMs >= 40 {
+			c.cleanSince = s.now
 		}
 	} else {
 		c.badWindows++
-		c.cleanSince = now
+		c.cleanSince = s.now
 	}
-	last := len(bitrateLevels) - 1
+
+	// Compute / decode dimension (auto mode only).
+	var hostOverload, viewerOverload bool
+	if s.allowPerf && s.maxPerf > 0 {
+		hostOverload = s.targetFPS >= 45 && s.actualFPS > 0 && s.actualFPS < float64(s.targetFPS)*0.62 && s.winPkts >= 40
+		viewerOverload = (s.targetFPS >= 45 && s.decMs >= 25) ||
+			(s.targetFPS > 0 && s.targetFPS < 45 && s.decMs >= 38) ||
+			(s.viewerDropped && s.loss < 0.01)
+		if hostOverload || viewerOverload {
+			c.perfBadWindows++
+			c.perfCleanSince = s.now
+		} else {
+			c.perfBadWindows = 0
+			if (s.targetFPS >= 45 && s.actualFPS > 0 && s.actualFPS < float64(s.targetFPS)*0.85) ||
+				s.decMs >= 16 || s.viewerDropped {
+				c.perfCleanSince = s.now
+			}
+		}
+	} else {
+		c.perfBadWindows = 0
+	}
+
+	lastBitrate := len(bitrateLevels) - 1
 	switch {
-	case c.level < last && (loss >= 0.12 || c.badWindows >= 2):
+	case c.level < lastBitrate && (netSevere || c.badWindows >= 2):
 		c.level++
 		c.badWindows = 0
-		c.lastChange, c.cleanSince, c.warmupEnd = now, now, now.Add(6*time.Second)
-		return c.level, fmt.Sprintf("丢包 %.1f%% 卡顿=%v", loss*100, stalled), true
-	case c.level > 0 && now.Sub(c.cleanSince) >= 45*time.Second && now.Sub(c.lastChange) >= 45*time.Second:
+		c.lastChange, c.cleanSince, c.warmupEnd = s.now, s.now, s.now.Add(6*time.Second)
+		if s.rttMs >= 65 && s.loss < 0.04 {
+			return c.level, c.perfLevel, fmt.Sprintf("局域网延迟过高 RTT=%dms", s.rttMs), true
+		}
+		return c.level, c.perfLevel, fmt.Sprintf("丢包 %.1f%% RTT=%dms 卡顿=%v", s.loss*100, max(s.rttMs, 0), s.stalled), true
+
+	case s.allowPerf && c.perfLevel < s.maxPerf && c.perfBadWindows >= 3:
+		c.perfLevel++
+		c.perfBadWindows = 0
+		c.lastChange, c.perfCleanSince, c.warmupEnd = s.now, s.now, s.now.Add(8*time.Second)
+		if hostOverload {
+			return c.level, c.perfLevel, fmt.Sprintf("被控端编码帧率不足 %.0f/%d fps", s.actualFPS, s.targetFPS), true
+		}
+		if s.decMs >= 25 {
+			return c.level, c.perfLevel, fmt.Sprintf("主控端解码耗时较高 %dms", s.decMs), true
+		}
+		return c.level, c.perfLevel, "主控端持续掉帧，自动降低画质档位", true
+
+	case c.level > 0 && s.now.Sub(c.cleanSince) >= 45*time.Second && s.now.Sub(c.lastChange) >= 45*time.Second:
 		c.level--
-		c.lastChange, c.cleanSince, c.warmupEnd = now, now, now.Add(6*time.Second)
-		return c.level, "网络稳定 45 秒", true
+		c.lastChange, c.cleanSince, c.warmupEnd = s.now, s.now, s.now.Add(6*time.Second)
+		return c.level, c.perfLevel, "网络稳定 45 秒", true
+
+	case s.allowPerf && c.perfLevel > 0 && c.level == 0 &&
+		s.now.Sub(c.perfCleanSince) >= 90*time.Second && s.now.Sub(c.lastChange) >= 90*time.Second:
+		c.perfLevel--
+		c.lastChange, c.perfCleanSince, c.warmupEnd = s.now, s.now, s.now.Add(8*time.Second)
+		return c.level, c.perfLevel, "编解码性能持续稳定 90 秒", true
 	}
-	return c.level, "", false
+	return c.level, c.perfLevel, "", false
 }
 
 func scaledBitrate(base, level int) int {
@@ -108,4 +213,64 @@ func scaledBitrate(base, level int) int {
 		level = len(bitrateLevels) - 1
 	}
 	return max(int(float64(base)*bitrateLevels[level]), min(base, 1500))
+}
+
+func maxPerfLevel(base capture.Config) int {
+	if base.FPS > 30 {
+		if base.Width > 1280 || base.Height > 720 {
+			return 2
+		}
+		return 1
+	}
+	if base.Width > 1280 || base.Height > 720 {
+		return 1
+	}
+	return 0
+}
+
+// applyAdaptiveConfig produces the effective capture configuration for a base
+// preset combined with the active network bitrateLevel and compute perfLevel.
+func applyAdaptiveConfig(base capture.Config, bitrateLevel, perfLevel int) capture.Config {
+	cfg := base
+	if perfLevel < 0 {
+		perfLevel = 0
+	}
+	if maxP := maxPerfLevel(base); perfLevel > maxP {
+		perfLevel = maxP
+	}
+	if perfLevel >= 1 {
+		if cfg.FPS > 30 {
+			cfg.FPS = 30
+		} else if cfg.Width > 1920 || cfg.Height > 1080 {
+			cfg.Width, cfg.Height = 1920, 1080
+		} else if cfg.Width > 1280 || cfg.Height > 720 {
+			cfg.Width, cfg.Height = 1280, 720
+		}
+	}
+	if perfLevel >= 2 {
+		if cfg.Width > 1920 || cfg.Height > 1080 {
+			cfg.Width, cfg.Height = 1920, 1080
+		} else if cfg.Width > 1280 || cfg.Height > 720 {
+			cfg.Width, cfg.Height = 1280, 720
+		}
+	}
+	cfg.BitrateKbps = scaledBitrate(base.BitrateKbps, bitrateLevel)
+	if perfLevel >= 2 && cfg.Width <= 1920 && cfg.Height <= 1080 && cfg.FPS <= 30 {
+		cfg.BitrateKbps = min(cfg.BitrateKbps, 6000)
+	}
+	switch {
+	case cfg.Width <= 1280 && cfg.Height <= 720 && cfg.FPS <= 30:
+		cfg.H264Level = 31
+	case cfg.Width <= 1920 && cfg.Height <= 1080 && cfg.FPS <= 30:
+		cfg.H264Level = 40
+	case cfg.Width <= 1920 && cfg.Height <= 1080:
+		cfg.H264Level = 42
+	default:
+		cfg.H264Level = 52
+	}
+	return cfg
+}
+
+func isAutoPreset(preset string) bool {
+	return preset == "auto" || preset == "auto-wifi"
 }

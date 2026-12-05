@@ -13,7 +13,43 @@ var captureKernel32 = syscall.NewLazyDLL("kernel32.dll")
 var captureMonitorCount = captureUser32.NewProc("GetSystemMetrics")
 var captureDisplayMode = captureUser32.NewProc("EnumDisplaySettingsW")
 var captureDisplayDevice = captureUser32.NewProc("EnumDisplayDevicesW")
+var captureOpenInputDesktop = captureUser32.NewProc("OpenInputDesktop")
+var captureGetUserObjectInfo = captureUser32.NewProc("GetUserObjectInformationW")
+var captureCloseDesktop = captureUser32.NewProc("CloseDesktop")
+var captureSendInput = captureUser32.NewProc("SendInput")
 var captureSetExecState = captureKernel32.NewProc("SetThreadExecutionState")
+var captureProcToSession = captureKernel32.NewProc("ProcessIdToSessionId")
+var captureConsoleSession = captureKernel32.NewProc("WTSGetActiveConsoleSessionId")
+
+type wakeMouseInput struct {
+	x, y      int32
+	mouseData uint32
+	flags     uint32
+	timestamp uint32
+	extraInfo uintptr
+}
+
+type wakeInput struct {
+	kind uint32
+	data wakeMouseInput
+}
+
+// WakeDisplay nudges Windows' display power manager so an unlocked monitor
+// that timed out into power-saving sleep turns back on before DXGI/GDI capture.
+func WakeDisplay() {
+	const (
+		esSystemRequired  = 0x00000001
+		esDisplayRequired = 0x00000002
+		inputMouse        = 0
+		mouseEventMove    = 0x0001
+	)
+	_, _, _ = captureSetExecState.Call(esSystemRequired | esDisplayRequired)
+	in := wakeInput{
+		kind: inputMouse,
+		data: wakeMouseInput{flags: mouseEventMove},
+	}
+	_, _, _ = captureSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+}
 
 // keepDisplayAwake prevents Windows from turning off the display during an
 // active remote capture session, which otherwise pauses DXGI Desktop Duplication.
@@ -115,9 +151,84 @@ func classifyGPUVendor(name string) string {
 		return "amd"
 	case strings.Contains(low, "intel"):
 		return "intel"
-	case strings.Contains(low, "microsoft basic"), strings.Contains(low, "llvmpipe"):
+	case strings.Contains(low, "microsoft basic"), strings.Contains(low, "microsoft remote display"), strings.Contains(low, "rdpdd"), strings.Contains(low, "llvmpipe"):
 		return "software"
 	default:
 		return ""
 	}
+}
+
+// DesktopDiagnostics queries the active Windows desktop, session IDs, RDP
+// status, monitor count, primary resolution, and active display adapters.
+func DesktopDiagnostics() DesktopDiag {
+	const (
+		smCMonitors         = 80
+		smRemoteSession     = 0x1000
+		desktopReadObjects  = 0x0001
+		uoiName             = 2
+		displayDeviceActive = 0x00000001
+	)
+	w, h, _ := PrimaryDisplayInfo()
+	monitors, _, _ := captureMonitorCount.Call(smCMonitors)
+	remoteSession, _, _ := captureMonitorCount.Call(smRemoteSession)
+
+	d := DesktopDiag{
+		RemoteSession: remoteSession != 0,
+		Monitors:      int(monitors),
+		Width:         w,
+		Height:        h,
+	}
+
+	var sid uint32
+	if ok, _, _ := captureProcToSession.Call(uintptr(windows.GetCurrentProcessId()), uintptr(unsafe.Pointer(&sid))); ok != 0 {
+		console, _, _ := captureConsoleSession.Call()
+		d.SessionID = sid
+		d.ConsoleSessionID = uint32(console)
+		d.HasSessionIDs = true
+	}
+
+	hDesk, _, openErr := captureOpenInputDesktop.Call(0, 0, desktopReadObjects)
+	if hDesk != 0 {
+		defer captureCloseDesktop.Call(hDesk)
+		var buf [128]uint16
+		var needed uint32
+		if ok, _, _ := captureGetUserObjectInfo.Call(
+			hDesk,
+			uoiName,
+			uintptr(unsafe.Pointer(&buf[0])),
+			uintptr(len(buf)*2),
+			uintptr(unsafe.Pointer(&needed)),
+		); ok != 0 {
+			d.DesktopName = windows.UTF16ToString(buf[:])
+			if d.DesktopName != "" && !strings.EqualFold(d.DesktopName, "Default") {
+				d.Locked = true
+			}
+		}
+	} else if openErr != nil {
+		d.DesktopError = openErr.Error()
+		// OpenInputDesktop returns ERROR_ACCESS_DENIED (5) when the active
+		// desktop is the Windows lock screen (Winlogon) or a UAC secure prompt.
+		if !d.DisconnectedSession() && openErr == syscall.ERROR_ACCESS_DENIED {
+			d.Locked = true
+		}
+	}
+
+	seen := map[string]bool{}
+	var dev displayDeviceW
+	for i := uintptr(0); i < 16; i++ {
+		dev = displayDeviceW{cb: uint32(unsafe.Sizeof(dev))}
+		ok, _, _ := captureDisplayDevice.Call(0, i, uintptr(unsafe.Pointer(&dev)), 0)
+		if ok == 0 {
+			break
+		}
+		if dev.stateFlags&displayDeviceActive == 0 {
+			continue
+		}
+		name := strings.TrimSpace(windows.UTF16ToString(dev.deviceString[:]))
+		if name != "" && !seen[name] {
+			seen[name] = true
+			d.Adapters = append(d.Adapters, name)
+		}
+	}
+	return d
 }

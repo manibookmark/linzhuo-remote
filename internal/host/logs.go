@@ -55,6 +55,7 @@ func (h *host) nodeReport(mode string, linesLimit int) diag.NodeReport {
 		name = computerName()
 	}
 	micDevice, micProblem := capture.MicStatus()
+	displayInfo := capture.DesktopDiagnostics().Format()
 	var peers []diag.PeerInfo
 	if h.options.peers != nil {
 		peers = h.options.peers()
@@ -70,6 +71,7 @@ func (h *host) nodeReport(mode string, linesLimit int) diag.NodeReport {
 		Link:       string(h.link),
 		State:      state,
 		ActivePeer: activePeer,
+		Display:    displayInfo,
 		MicDevice:  micDevice,
 		MicProblem: micProblem,
 		UptimeSec:  diag.UptimeSeconds(),
@@ -180,6 +182,7 @@ func (d *Desktop) CollectLogs(ctx context.Context, target, mode string, linesLim
 			PID:        os.Getpid(),
 			Address:    status.Address,
 			State:      status.State,
+			Display:    capture.DesktopDiagnostics().Format(),
 			MicDevice:  micDevice,
 			MicProblem: micProblem,
 			UptimeSec:  diag.UptimeSeconds(),

@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"testing"
 	"time"
+
+	"lanremote/internal/capture"
 )
 
 func rtpPacket(ssrc uint32, seq uint16, ts uint32) []byte {
@@ -81,5 +83,142 @@ func TestBitrateControllerStepsDownOnLossAndRecovers(t *testing.T) {
 	}
 	if got := scaledBitrate(2500, 4); got != 1500 {
 		t.Fatalf("scaledBitrate floor = %d", got)
+	}
+}
+
+func TestBitrateControllerSuppressesStaticDesktopFalseRestart(t *testing.T) {
+	start := time.Now()
+	c := newBitrateController(0, start)
+	at := func(s float64) time.Time { return start.Add(time.Duration(s * float64(time.Second))) }
+	// Reproduce real idle-desktop Wi-Fi telemetry: 75 kbps, 114 packets, 12.2% NACK ratio.
+	for _, sec := range []float64{6, 8, 10, 12} {
+		lvl, perf, reason, changed := c.observeSample(adaptSample{
+			now:        at(sec),
+			loss:       0.122,
+			winPkts:    114,
+			actualKbps: 75,
+			capKbps:    10000,
+			actualFPS:  60,
+			targetFPS:  60,
+			rttMs:      6,
+			decMs:      4,
+			allowPerf:  true,
+			maxPerf:    2,
+		})
+		if changed {
+			t.Fatalf("idle static desktop triggered false restart at %.0fs: level=%d perf=%d reason=%q", sec, lvl, perf, reason)
+		}
+	}
+}
+
+func TestBitrateControllerRespondsToHighRTT(t *testing.T) {
+	start := time.Now()
+	c := newBitrateController(0, start)
+	at := func(s float64) time.Time { return start.Add(time.Duration(s * float64(time.Second))) }
+
+	sample := adaptSample{
+		winPkts:    600,
+		actualKbps: 5200,
+		capKbps:    10000,
+		actualFPS:  60,
+		targetFPS:  60,
+		rttMs:      78,
+		decMs:      5,
+		allowPerf:  true,
+		maxPerf:    2,
+	}
+	sample.now = at(6)
+	if _, _, _, changed := c.observeSample(sample); changed {
+		t.Fatal("single high-RTT window should not step down immediately")
+	}
+	sample.now = at(8)
+	lvl, perf, _, changed := c.observeSample(sample)
+	if !changed || lvl != 1 || perf != 0 {
+		t.Fatalf("expected bitrate step-down on sustained high RTT, got level=%d perf=%d changed=%v", lvl, perf, changed)
+	}
+}
+
+func TestBitrateControllerScalesPerfOnHostAndViewerOverload(t *testing.T) {
+	start := time.Now()
+	c := newBitrateController(0, start)
+	at := func(s float64) time.Time { return start.Add(time.Duration(s * float64(time.Second))) }
+
+	// Host encoder can only sustain 25 fps out of 60 fps -> perfLevel steps 0 -> 1 after 3 windows.
+	for _, sec := range []float64{6, 8} {
+		if _, _, _, changed := c.observeSample(adaptSample{
+			now: at(sec), winPkts: 260, actualKbps: 3500, capKbps: 10000,
+			actualFPS: 25, targetFPS: 60, rttMs: 5, decMs: 5, allowPerf: true, maxPerf: 2,
+		}); changed {
+			t.Fatalf("host overload stepped down too early at %.0fs", sec)
+		}
+	}
+	lvl, perf, _, changed := c.observeSample(adaptSample{
+		now: at(10), winPkts: 260, actualKbps: 3500, capKbps: 10000,
+		actualFPS: 25, targetFPS: 60, rttMs: 5, decMs: 5, allowPerf: true, maxPerf: 2,
+	})
+	if !changed || lvl != 0 || perf != 1 {
+		t.Fatalf("expected perfLevel 1 on sustained host FPS drop, got level=%d perf=%d changed=%v", lvl, perf, changed)
+	}
+
+	// Now running at 30 fps, viewer decoder takes 42 ms/frame -> perfLevel steps 1 -> 2 after 3 windows.
+	for _, sec := range []float64{20, 22} {
+		if _, _, _, changed := c.observeSample(adaptSample{
+			now: at(sec), winPkts: 260, actualKbps: 3500, capKbps: 10000,
+			actualFPS: 30, targetFPS: 30, rttMs: 5, decMs: 42, allowPerf: true, maxPerf: 2,
+		}); changed {
+			t.Fatalf("viewer decode overload stepped down too early at %.0fs", sec)
+		}
+	}
+	lvl, perf, _, changed = c.observeSample(adaptSample{
+		now: at(24), winPkts: 260, actualKbps: 3500, capKbps: 10000,
+		actualFPS: 30, targetFPS: 30, rttMs: 5, decMs: 42, allowPerf: true, maxPerf: 2,
+	})
+	if !changed || lvl != 0 || perf != 2 {
+		t.Fatalf("expected perfLevel 2 on sustained viewer decode overload, got level=%d perf=%d changed=%v", lvl, perf, changed)
+	}
+
+	// Manual mode must never change perfLevel.
+	manual := newBitrateController(0, start)
+	for _, sec := range []float64{6, 8, 10, 12} {
+		if _, _, _, changed := manual.observeSample(adaptSample{
+			now: at(sec), winPkts: 260, actualKbps: 3500, capKbps: 10000,
+			actualFPS: 22, targetFPS: 60, rttMs: 5, decMs: 32, allowPerf: false, maxPerf: 2,
+		}); changed {
+			t.Fatalf("manual preset altered perfLevel at %.0fs", sec)
+		}
+	}
+
+	// Sustained 90 s clean performance recovers perfLevel 2 -> 1.
+	for sec := 34.0; sec < 114; sec += 2 {
+		if _, _, _, changed := c.observeSample(adaptSample{
+			now: at(sec), winPkts: 300, actualKbps: 3000, capKbps: 6000,
+			actualFPS: 30, targetFPS: 30, rttMs: 4, decMs: 5, allowPerf: true, maxPerf: 2,
+		}); changed {
+			t.Fatalf("perfLevel recovered too early at %.0fs", sec)
+		}
+	}
+	_, perf, _, changed = c.observeSample(adaptSample{
+		now: at(116), winPkts: 300, actualKbps: 3000, capKbps: 6000,
+		actualFPS: 30, targetFPS: 30, rttMs: 4, decMs: 5, allowPerf: true, maxPerf: 2,
+	})
+	if !changed || perf != 1 {
+		t.Fatalf("expected perfLevel recovery to 1 after 90s clean, got perf=%d changed=%v", perf, changed)
+	}
+}
+
+func TestApplyAdaptiveConfig(t *testing.T) {
+	base2K := capture.Config{Width: 2560, Height: 1440, FPS: 60, BitrateKbps: 14000, H264Level: 52}
+	p1 := applyAdaptiveConfig(base2K, 0, 1)
+	if p1.Width != 2560 || p1.Height != 1440 || p1.FPS != 30 || p1.BitrateKbps != 14000 || p1.H264Level != 52 {
+		t.Fatalf("2K perfLevel 1 = %+v", p1)
+	}
+	p2 := applyAdaptiveConfig(base2K, 0, 2)
+	if p2.Width != 1920 || p2.Height != 1080 || p2.FPS != 30 || p2.BitrateKbps != 6000 || p2.H264Level != 40 {
+		t.Fatalf("2K perfLevel 2 = %+v", p2)
+	}
+	base1080 := capture.Config{Width: 1920, Height: 1080, FPS: 60, BitrateKbps: 10000, H264Level: 42}
+	q2 := applyAdaptiveConfig(base1080, 1, 2)
+	if q2.Width != 1280 || q2.Height != 720 || q2.FPS != 30 || q2.BitrateKbps != 6000 || q2.H264Level != 31 {
+		t.Fatalf("1080p60 (bitrate=1, perf=2) = %+v", q2)
 	}
 }

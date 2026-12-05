@@ -40,12 +40,12 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
   }
 
   function scheduleHideHud() {
-    if (!autoHide) {
+    if (!autoHide || hud.dataset.menuOpen === "true") {
       return;
     }
     clearTimeout(hideTimer);
     hideTimer = setTimeout(() => {
-      if (autoHide) {
+      if (autoHide && hud.dataset.menuOpen !== "true") {
         delete hud.dataset.peek;
       }
     }, 350);
@@ -167,7 +167,7 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
     const rect = screen.getBoundingClientRect();
     if (event.clientY - rect.top <= 4) {
       peekHud();
-    } else if (hud.dataset.peek === "true" && !event.target.closest("#remote-hud")) {
+    } else if (hud.dataset.peek === "true" && hud.dataset.menuOpen !== "true" && !event.target.closest("#remote-hud")) {
       scheduleHideHud();
     }
   });

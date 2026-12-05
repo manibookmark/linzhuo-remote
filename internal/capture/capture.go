@@ -70,6 +70,7 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 
 	defer keepDisplayAwake()()
 	defer beginLowLatencyTimer()()
+	WakeDisplay()
 	var order []encoderSettings
 	for _, name := range encoderOrder(runtime.GOOS, config.Encoder) {
 		if available[name] {
@@ -93,6 +94,7 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 	}
 	var failures []error
 	preferGDI := false
+	wakeRetried := false
 	for ctx.Err() == nil {
 		progressed := false
 		for _, encoder := range order {
@@ -123,7 +125,25 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 				preferGDI = false
 				continue
 			}
-			return fmt.Errorf("start desktop capture: %w", errors.Join(failures...))
+			joined := errors.Join(failures...)
+			// If a sleeping unlocked monitor had not finished waking up yet,
+			// nudge Windows once more and retry before giving up.
+			if runtime.GOOS == "windows" && !wakeRetried && isAccessDeniedError(joined) {
+				diag := DesktopDiagnostics()
+				if !diag.Locked && !diag.DisconnectedSession() {
+					wakeRetried = true
+					failures = nil
+					slog.Warn("capture access denied on unlocked desktop; waking display and retrying", "display", diag.Format())
+					WakeDisplay()
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(450 * time.Millisecond):
+					}
+					continue
+				}
+			}
+			return fmt.Errorf("start desktop capture: %w", joined)
 		}
 		select {
 		case <-ctx.Done():

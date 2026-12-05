@@ -840,6 +840,74 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
   cursor: pointer;
 }
 .stats:hover { color: #edf3fc; }
+.hud-quality-slot { position: relative; display: inline-flex; align-items: center; }
+.hud-quality-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 22px;
+  padding: 0 8px;
+  border: 1px solid rgba(154, 178, 218, 0.24);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #dce7f8;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.hud-quality-btn:hover,
+.hud-quality-btn[aria-expanded="true"] {
+  border-color: rgba(154, 178, 218, 0.48);
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+.hud-quality-btn[data-adapted="true"] {
+  border-color: rgba(242, 190, 114, 0.5);
+  color: #ffd596;
+}
+.hud-quality-caret { font-size: 9.5px; opacity: 0.78; }
+.hud-quality-popover {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 9px);
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: 196px;
+  padding: 5px;
+  border: 1px solid rgba(154, 178, 218, 0.28);
+  border-radius: 10px;
+  background: rgba(16, 23, 35, 0.96);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.hud-quality-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  width: 100%;
+  min-height: 0;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: #dbe6f7;
+  text-align: left;
+  cursor: pointer;
+}
+.hud-quality-opt:hover { background: rgba(255, 255, 255, 0.1); color: #ffffff; }
+.hud-quality-opt[aria-checked="true"] {
+  border-color: rgba(59, 110, 240, 0.55);
+  background: rgba(59, 110, 240, 0.24);
+  color: #ffffff;
+}
+.hud-quality-opt-main { font-size: 12px; font-weight: 600; line-height: 1.3; }
+.hud-quality-opt-sub { font-size: 10.5px; font-weight: 400; color: #9cb0ce; line-height: 1.3; }
+.hud-quality-opt[aria-checked="true"] .hud-quality-opt-sub { color: #c7d9f8; }
 .hud-shortcuts {
   gap: 7px;
   font-size: 11.5px;
