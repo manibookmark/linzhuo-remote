@@ -24,9 +24,12 @@ func TestNativeHardwareCaptureKeepsFullDisplay(t *testing.T) {
 	}
 	nvencCUDA := encoderSettings{name: "h264_nvenc", cudaScale: true}
 	cudaScaled := strings.Join(ffmpegArgs("windows", config, nvencCUDA, "127.0.0.1:50000"), " ")
-	for _, option := range []string{"-init_hw_device cuda=cu:0", "hwupload_cuda,scale_cuda=w=", "interp_algo=bilinear"} {
+	for _, option := range []string{"hwupload_cuda=device=0,scale_cuda=w=", "interp_algo=bilinear"} {
 		if !strings.Contains(cudaScaled, option) {
 			t.Errorf("CUDA scaled capture is missing %q", option)
 		}
+	}
+	if strings.Contains(cudaScaled, "-filter_hw_device") {
+		t.Error("CUDA scaled capture must not override ddagrab's D3D11VA filter_hw_device")
 	}
 }

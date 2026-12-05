@@ -810,11 +810,13 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
   transform: translate(-50%, -180%);
   opacity: 0;
   pointer-events: none;
+  backdrop-filter: none;
 }
 .remote-hud[data-autohide="true"][data-peek="true"] {
   transform: translateX(-50%);
   opacity: 1;
   pointer-events: auto;
+  backdrop-filter: blur(14px);
 }
 .hud-hotzone {
   position: absolute;

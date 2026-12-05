@@ -91,8 +91,9 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 				}
 				graph += ",setsar=1"
 			case encoder.cudaScale:
-				args = append(args, "-init_hw_device", "cuda=cu:0", "-filter_hw_device", "cu")
-				graph += fmt.Sprintf(",hwdownload,format=bgra,hwupload_cuda,scale_cuda=w='%s':h='%s':interp_algo=bilinear,setsar=1", width, height)
+				// Let ddagrab create its own D3D11VA device and bind CUDA only on
+				// hwupload_cuda=device=0 so the two hardware contexts do not clash.
+				graph += fmt.Sprintf(",hwdownload,format=bgra,hwupload_cuda=device=0,scale_cuda=w='%s':h='%s':interp_algo=bilinear,setsar=1", width, height)
 			default:
 				args = append(args, "-filter_threads", "4")
 				graph += ",hwdownload,format=bgra," + scale
