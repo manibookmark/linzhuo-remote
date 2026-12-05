@@ -22,6 +22,8 @@ type DesktopDiag struct {
 	Width            int
 	Height           int
 	Adapters         []string
+	DXGI             string
+	WTSSessions      []string
 }
 
 // DisconnectedSession reports whether the current process is running in a
@@ -65,6 +67,12 @@ func (d DesktopDiag) Format() string {
 	}
 	if len(d.Adapters) > 0 {
 		parts = append(parts, "adapters=["+strings.Join(d.Adapters, ", ")+"]")
+	}
+	if d.DXGI != "" {
+		parts = append(parts, "dxgi="+d.DXGI)
+	}
+	if len(d.WTSSessions) > 0 {
+		parts = append(parts, "wts=["+strings.Join(d.WTSSessions, ", ")+"]")
 	}
 	return strings.Join(parts, " ")
 }

@@ -22,7 +22,10 @@ var captureSetExecState = captureKernel32.NewProc("SetThreadExecutionState")
 var captureProcToSession = captureKernel32.NewProc("ProcessIdToSessionId")
 var captureConsoleSession = captureKernel32.NewProc("WTSGetActiveConsoleSessionId")
 var captureWTSQueryInfo = captureWtsapi32.NewProc("WTSQuerySessionInformationW")
+var captureWTSEnumSessions = captureWtsapi32.NewProc("WTSEnumerateSessionsW")
 var captureWTSFreeMemory = captureWtsapi32.NewProc("WTSFreeMemory")
+
+const maxDisplayDeviceEnum = 128
 
 type wakeMouseInput struct {
 	x, y      int32
@@ -88,6 +91,14 @@ type displayMode struct {
 }
 
 func canCaptureAtNativeSize(config Config) bool {
+	target, ok := resolveDXGITarget(config.Display)
+	return canCaptureAtNativeSizeForOutput(config, target, ok)
+}
+
+func canCaptureAtNativeSizeForOutput(config Config, target DXGIOutputInfo, hasTarget bool) bool {
+	if hasTarget && target.Width >= 2 && target.Height >= 2 && target.Width%2 == 0 && target.Height%2 == 0 {
+		return target.Width <= config.Width && target.Height <= config.Height
+	}
 	var result bool
 	withActiveInputDesktop(func() {
 		const smCMonitors = 80
@@ -132,7 +143,7 @@ func PrimaryDisplayInfo() (width, height int, gpuVendor string) {
 		const displayDeviceActive = 0x00000001
 		const displayDevicePrimary = 0x00000004
 		var dev displayDeviceW
-		for i := uintptr(0); i < 16; i++ {
+		for i := uintptr(0); i < maxDisplayDeviceEnum; i++ {
 			dev = displayDeviceW{cb: uint32(unsafe.Sizeof(dev))}
 			ok, _, _ := captureDisplayDevice.Call(0, i, uintptr(unsafe.Pointer(&dev)), 0)
 			if ok == 0 {
@@ -151,23 +162,31 @@ func PrimaryDisplayInfo() (width, height int, gpuVendor string) {
 			}
 		}
 	})
-	return width, height, gpuVendor
-}
-
-func classifyGPUVendor(name string) string {
-	low := strings.ToLower(name)
-	switch {
-	case strings.Contains(low, "nvidia"), strings.Contains(low, "geforce"), strings.Contains(low, "quadro"), strings.Contains(low, "rtx"):
-		return "nvidia"
-	case strings.Contains(low, "amd"), strings.Contains(low, "radeon"):
-		return "amd"
-	case strings.Contains(low, "intel"):
-		return "intel"
-	case strings.Contains(low, "microsoft basic"), strings.Contains(low, "microsoft remote display"), strings.Contains(low, "rdpdd"), strings.Contains(low, "llvmpipe"):
-		return "software"
-	default:
-		return ""
+	if width == 0 || height == 0 || gpuVendor == "" {
+		adapters := EnumerateDXGIAdapters()
+		var outputs []DXGIOutputInfo
+		for _, a := range adapters {
+			outputs = append(outputs, a.Outputs...)
+		}
+		if target, ok := selectDXGIOutput(outputs, "0"); ok {
+			if (width == 0 || height == 0) && target.Width >= 2 && target.Height >= 2 {
+				width = target.Width &^ 1
+				height = target.Height &^ 1
+			}
+			if gpuVendor == "" {
+				gpuVendor = dxgiVendorFromID(target.VendorID, target.AdapterName, target.Software)
+			}
+		}
+		if gpuVendor == "" {
+			for _, a := range adapters {
+				if v := dxgiVendorFromID(a.VendorID, a.Name, a.Software); v != "" && v != "software" {
+					gpuVendor = v
+					break
+				}
+			}
+		}
 	}
+	return width, height, gpuVendor
 }
 
 // DesktopDiagnostics queries the active Windows desktop, session IDs, RDP
@@ -230,7 +249,7 @@ func DesktopDiagnostics() DesktopDiag {
 	withActiveInputDesktop(func() {
 		seen := map[string]bool{}
 		var dev displayDeviceW
-		for i := uintptr(0); i < 16; i++ {
+		for i := uintptr(0); i < maxDisplayDeviceEnum; i++ {
 			dev = displayDeviceW{cb: uint32(unsafe.Sizeof(dev))}
 			ok, _, _ := captureDisplayDevice.Call(0, i, uintptr(unsafe.Pointer(&dev)), 0)
 			if ok == 0 {
@@ -246,7 +265,90 @@ func DesktopDiagnostics() DesktopDiag {
 			}
 		}
 	})
+	d.DXGI = formatDXGISummary(EnumerateDXGIAdapters())
+	d.WTSSessions = enumerateWTSSessions()
 	return d
+}
+
+type wtsSessionInfoW struct {
+	SessionID      uint32
+	WinStationName *uint16
+	State          uint32
+}
+
+func wtsStateName(st uint32) string {
+	switch st {
+	case 0:
+		return "active"
+	case 1:
+		return "connected"
+	case 2:
+		return "connect-query"
+	case 3:
+		return "shadow"
+	case 4:
+		return "disconnected"
+	case 5:
+		return "idle"
+	case 6:
+		return "listen"
+	case 7:
+		return "reset"
+	case 8:
+		return "down"
+	case 9:
+		return "init"
+	default:
+		return ""
+	}
+}
+
+func enumerateWTSSessions() []string {
+	if captureWTSEnumSessions.Find() != nil || captureWTSFreeMemory.Find() != nil {
+		return nil
+	}
+	var ptr *wtsSessionInfoW
+	var count uint32
+	ok, _, _ := captureWTSEnumSessions.Call(0, 0, 1, uintptr(unsafe.Pointer(&ptr)), uintptr(unsafe.Pointer(&count)))
+	if ok == 0 || ptr == nil || count == 0 {
+		return nil
+	}
+	defer captureWTSFreeMemory.Call(uintptr(unsafe.Pointer(ptr)))
+
+	sessions := unsafe.Slice(ptr, int(count))
+	var out []string
+	for _, s := range sessions {
+		if s.SessionID == 0 {
+			continue
+		}
+		st := wtsStateName(s.State)
+		if st == "listen" || st == "idle" || st == "down" || st == "init" {
+			continue
+		}
+		station := ""
+		if s.WinStationName != nil {
+			station = strings.TrimSpace(windows.UTF16PtrToString(s.WinStationName))
+		}
+		if station == "" {
+			station = "-"
+		}
+		out = append(out, strconvItoaU32(s.SessionID)+":"+station+":"+st)
+	}
+	return out
+}
+
+func strconvItoaU32(v uint32) string {
+	if v == 0 {
+		return "0"
+	}
+	var buf [12]byte
+	i := len(buf)
+	for v > 0 {
+		i--
+		buf[i] = byte('0' + v%10)
+		v /= 10
+	}
+	return string(buf[i:])
 }
 
 func queryWTSSessionState() (station, stateName string, disconnected bool) {

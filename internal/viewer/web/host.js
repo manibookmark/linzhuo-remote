@@ -581,7 +581,7 @@ function render() {
       headlessBadge.style.color = svcNeedsUpgrade ? "var(--warning)" : "var(--success)";
       headlessStatus.textContent = svcNeedsUpgrade
         ? `检测到桌面端已更新到 v${appVer}，但后台无人值守服务仍为旧版${svcVer ? "（v" + svcVer + "）" : ""}。点击下方一键同步升级系统服务并刷新局域网防火墙放行规则（兼容专用/公用/域网络）。`
-        : `无人值守系统服务运行中，且已就绪虚拟显示器（${vddInfo}）。支持开机自启、锁屏输密码、UAC 管理员弹窗及退出 RDP 后直连；无物理显示器时连接后自动按主控端最佳分辨率创建虚拟屏，断开后自动卸载。`;
+        : `无人值守系统服务运行中，且已就绪虚拟显示器（${vddInfo}）。支持开机自启、锁屏输密码、操作任务管理器/UAC 管理员窗口及退出 RDP 后直连；无物理显示器时连接后自动按主控端最佳分辨率创建虚拟屏，断开后自动卸载。`;
       if (headlessSetupAllBtn) {
         headlessSetupAllBtn.hidden = true;
       }
@@ -613,7 +613,7 @@ function render() {
     } else if (!svcRunning && vddOk) {
       headlessBadge.textContent = "虚拟屏已就绪";
       headlessBadge.style.color = "var(--accent-text)";
-      headlessStatus.textContent = `已检测到虚拟显示器驱动（${vddInfo}）。如需开机免登录、锁屏输密码、点击 UAC 弹窗或在退出 RDP 后仍可直接远控，建议点击下方开启无人值守系统服务。`;
+      headlessStatus.textContent = `已检测到虚拟显示器驱动（${vddInfo}）。如需开机免登录、锁屏输密码、远程操作任务管理器/UAC 管理员窗口，或在退出 RDP 后仍可直接远控，建议点击下方开启无人值守系统服务。`;
       if (headlessSetupAllBtn) {
         headlessSetupAllBtn.hidden = false;
         headlessSetupAllBtn.disabled = headlessBusy;
@@ -630,7 +630,7 @@ function render() {
     } else {
       headlessBadge.textContent = "仅被控时需要";
       headlessBadge.style.color = "var(--muted)";
-      headlessStatus.textContent = "主控电脑无需安装。当这台被控电脑无物理显示器、需要开机/锁屏/UAC 远程操作，或退出 RDP 后仍能直连时，点击下方一键安装微软 WHQL 签名虚拟显示器（505 KB）并开启系统服务（在管理员弹窗点一次「是」即可）。连接时按主控屏幕与网络自动匹配最佳分辨率，断开自动卸载。";
+      headlessStatus.textContent = "主控电脑无需安装。当这台被控电脑无物理显示器、需要远程操作任务管理器/管理员窗口、开机/锁屏/UAC 远程操作，或退出 RDP 后仍能直连时，点击下方一键安装微软 WHQL 签名虚拟显示器（505 KB）并开启系统服务（在管理员弹窗点一次「是」即可）。连接时按主控屏幕与网络自动匹配最佳分辨率，断开自动卸载。";
       if (headlessSetupAllBtn) {
         headlessSetupAllBtn.hidden = false;
         headlessSetupAllBtn.disabled = headlessBusy;

@@ -32,9 +32,13 @@ type Config struct {
 	Height      int
 	FPS         int
 	BitrateKbps   int
-	H264Level     int
-	VirtualTarget DisplayModeSpec
-	nativeSize    bool
+	H264Level      int
+	VirtualTarget  DisplayModeSpec
+	nativeSize     bool
+	useDXGIAdapter bool
+	dxgiAdapter    int
+	dxgiOutput     int
+	dxgiVendorID   uint32
 }
 
 // Start streams RTP until FFmpeg stops, write fails, or the context is canceled.
@@ -72,25 +76,40 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 	defer keepDisplayAwake()()
 	defer beginLowLatencyTimer()()
 	WakeDisplay()
-	var order []encoderSettings
-	for _, name := range encoderOrder(runtime.GOOS, config.Encoder) {
-		if available[name] {
+
+	buildOrder := func(cfg Config) []encoderSettings {
+		var ddaOrder, gdiOrder []encoderSettings
+		for _, name := range encoderOrder(runtime.GOOS, cfg.Encoder) {
+			if !available[name] {
+				continue
+			}
 			for _, candidate := range candidates[name] {
-				// Use zero-copy gpuFrames at native resolution and CUDA GPU scaling
-				// when downscaling, avoiding unnecessary filter fallback probes.
 				if runtime.GOOS == "windows" {
-					if candidate.gpuFrames && !config.nativeSize {
-						continue
+					if candidate.gpuFrames {
+						if !cfg.nativeSize {
+							continue
+						}
+						// Skip zero-copy NVENC directly on non-NVIDIA D3D11 adapters
+						// (e.g. hybrid Intel/AMD iGPU); hwdownload -> h264_nvenc still works.
+						if candidate.name == "h264_nvenc" && cfg.useDXGIAdapter && cfg.dxgiVendorID != 0 && cfg.dxgiVendorID != 0x10DE {
+							continue
+						}
 					}
-					if candidate.cudaScale && (config.nativeSize || cudaScaleBroken.Load()) {
+					if candidate.cudaScale && (cfg.nativeSize || cudaScaleBroken.Load()) {
 						continue
 					}
 				}
-				order = append(order, candidate)
+				if candidate.useGDI {
+					gdiOrder = append(gdiOrder, candidate)
+				} else {
+					ddaOrder = append(ddaOrder, candidate)
+				}
 			}
 		}
+		return append(ddaOrder, gdiOrder...)
 	}
-	if len(order) == 0 {
+
+	if len(buildOrder(config)) == 0 {
 		return fmt.Errorf("FFmpeg has no usable H.264 encoder for %s (requested %s)", runtime.GOOS, config.Encoder)
 	}
 	var failures []error
@@ -115,6 +134,47 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 				targetDesktop = `winsta0\` + activeDesk
 			}
 		}
+
+		iterConfig := config
+		if runtime.GOOS == "windows" {
+			target, ok := resolveDXGITarget(config.Display)
+			if !ok && fallbackLease == nil {
+				if installed, _ := VDDStatus(); installed {
+					vTarget := config.VirtualTarget
+					if vTarget.Width < 640 || vTarget.Height < 480 {
+						vTarget = DisplayModeSpec{Width: min(max(config.Width, 1280), 3840), Height: min(max(config.Height, 720), 2160), Hz: min(max(config.FPS, 30), 60)}
+					}
+					if lease, vErr := AttachVirtualDisplay(ctx, vTarget); vErr == nil {
+						fallbackLease = lease
+						target, ok = resolveDXGITarget(config.Display)
+					}
+				}
+			}
+			if ok {
+				iterConfig.nativeSize = canCaptureAtNativeSizeForOutput(iterConfig, target, true)
+				iterConfig.dxgiVendorID = target.VendorID
+				if target.AdapterIndex > 0 {
+					iterConfig.useDXGIAdapter = true
+					iterConfig.dxgiAdapter = target.AdapterIndex
+					iterConfig.dxgiOutput = target.OutputIndex
+				} else {
+					iterConfig.Display = strconv.Itoa(target.OutputIndex)
+				}
+				slog.Info("resolved DXGI capture target",
+					"adapter", target.AdapterIndex,
+					"output", target.OutputIndex,
+					"device", target.DeviceName,
+					"adapterName", target.AdapterName,
+					"size", fmt.Sprintf("%dx%d", target.Width, target.Height),
+					"native", iterConfig.nativeSize,
+					"desktop", targetDesktop,
+				)
+			} else {
+				iterConfig.nativeSize = canCaptureAtNativeSizeForOutput(iterConfig, DXGIOutputInfo{}, false)
+				slog.Warn("no active DXGI output enumerated before capture", "desktop", targetDesktop, "dxgi", formatDXGISummary(EnumerateDXGIAdapters()))
+			}
+		}
+		order := buildOrder(iterConfig)
 
 		// When running as LocalSystem, watch for desktop transitions
 		// (Winlogon <-> Default for lock-screen unlock or UAC prompts) and
@@ -146,11 +206,19 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 		}
 
 		progressed := false
+		sawNoDXGI := false
 		for _, encoder := range order {
 			if preferGDI && !encoder.useGDI && runtime.GOOS == "windows" {
 				continue
 			}
-			started, err := stream(iterCtx, config, encoder, targetDesktop, write)
+			// Before settling for black-screen gdigrab on a headless host whose
+			// ddagrab failed with no DXGI output, give Parsec VDD a chance first.
+			if encoder.useGDI && sawNoDXGI && fallbackLease == nil && runtime.GOOS == "windows" {
+				if installed, _ := VDDStatus(); installed {
+					break
+				}
+			}
+			started, err := stream(iterCtx, iterConfig, encoder, targetDesktop, write)
 			if ctx.Err() != nil {
 				iterCancel()
 				if watchDone != nil {
@@ -174,7 +242,10 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 				break
 			}
 			failures = append(failures, err)
-			if len(failures) <= 2 {
+			if isNoDXGIOutputError(err) {
+				sawNoDXGI = true
+			}
+			if len(failures) <= 6 {
 				slog.Warn("capture candidate failed, trying next", "encoder", encoder.name, "gdi", encoder.useGDI, "desktop", targetDesktop, "err", err)
 			}
 			if encoder.cudaScale {

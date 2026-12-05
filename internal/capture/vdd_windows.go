@@ -53,6 +53,7 @@ var (
 	setupDiGetInterfaceDetailW  = setupapiDLL.NewProc("SetupDiGetDeviceInterfaceDetailW")
 	setupDiDestroyDeviceInfo    = setupapiDLL.NewProc("SetupDiDestroyDeviceInfoList")
 	changeDisplaySettingsExW    = captureUser32.NewProc("ChangeDisplaySettingsExW")
+	setDisplayConfigFn          = captureUser32.NewProc("SetDisplayConfig")
 )
 
 type spDeviceInterfaceData struct {
@@ -216,8 +217,28 @@ func InstallVDD(ctx context.Context) error {
 }
 
 // NeedsVirtualDisplay reports whether the current Windows session appears to
-// lack any usable physical display output.
+// lack any usable physical or virtual DXGI display output.
 func NeedsVirtualDisplay() bool {
+	if adapters := EnumerateDXGIAdapters(); len(adapters) > 0 {
+		for _, a := range adapters {
+			if a.Software {
+				continue
+			}
+			for _, o := range a.Outputs {
+				if !o.Attached || o.Software || o.Width < 640 || o.Height < 480 {
+					continue
+				}
+				desc := strings.ToLower(deviceStringForName(o.DeviceName))
+				if strings.Contains(desc, "microsoft remote display") || strings.Contains(desc, "rdpdd") ||
+					strings.Contains(desc, "microsoft basic display") || strings.Contains(desc, "microsoft basic render") {
+					continue
+				}
+				return false
+			}
+		}
+		return true
+	}
+
 	need := false
 	withActiveInputDesktop(func() {
 		const (
@@ -232,7 +253,7 @@ func NeedsVirtualDisplay() bool {
 		}
 		activeReal := 0
 		var dev displayDeviceW
-		for i := uintptr(0); i < 16; i++ {
+		for i := uintptr(0); i < maxDisplayDeviceEnum; i++ {
 			dev = displayDeviceW{cb: uint32(unsafe.Sizeof(dev))}
 			ok, _, _ := captureDisplayDevice.Call(0, i, uintptr(unsafe.Pointer(&dev)), 0)
 			if ok == 0 {
@@ -257,6 +278,28 @@ func NeedsVirtualDisplay() bool {
 		need = activeReal == 0
 	})
 	return need
+}
+
+func deviceStringForName(deviceName string) string {
+	if deviceName == "" {
+		return ""
+	}
+	var desc string
+	withActiveInputDesktop(func() {
+		var dev displayDeviceW
+		for i := uintptr(0); i < maxDisplayDeviceEnum; i++ {
+			dev = displayDeviceW{cb: uint32(unsafe.Sizeof(dev))}
+			ok, _, _ := captureDisplayDevice.Call(0, i, uintptr(unsafe.Pointer(&dev)), 0)
+			if ok == 0 {
+				break
+			}
+			if strings.EqualFold(windows.UTF16ToString(dev.deviceName[:]), deviceName) {
+				desc = strings.TrimSpace(windows.UTF16ToString(dev.deviceString[:]))
+				return
+			}
+		}
+	})
+	return desc
 }
 
 // VirtualDisplayLease represents an active on-demand virtual monitor attached
@@ -324,13 +367,21 @@ func AttachVirtualDisplay(ctx context.Context, target DisplayModeSpec) (*Virtual
 		}
 	}()
 
-	// Wait up to 3s for Windows to register the newly plugged Parsec virtual output.
+	// Wait up to 3.5s for Windows to register the newly plugged Parsec virtual output.
 	var devName string
-	deadline := time.Now().Add(3 * time.Second)
+	topologyNudged := false
+	startWait := time.Now()
+	deadline := startWait.Add(3500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if name := findActiveVDDDeviceName(); name != "" {
 			devName = name
 			break
+		}
+		if !topologyNudged && time.Since(startWait) >= 900*time.Millisecond {
+			topologyNudged = true
+			if _, hasDXGI := resolveDXGITarget("0"); !hasDXGI {
+				activateVirtualDisplayTopology()
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -343,14 +394,16 @@ func AttachVirtualDisplay(ctx context.Context, target DisplayModeSpec) (*Virtual
 	if devName != "" && target.Width >= 640 && target.Height >= 480 {
 		if applied, err := applyBestDisplayMode(devName, target); err == nil {
 			lease.Width, lease.Height, lease.Hz = applied.Width, applied.Height, applied.Hz
-			log.Printf("[vdd] 已挂载虚拟显示器 %s (index=%d)，自动匹配最佳分辨率 %dx%d@%dHz（目标 %dx%d@%dHz）",
-				devName, lease.index, applied.Width, applied.Height, applied.Hz, target.Width, target.Height, target.Hz)
+			log.Printf("[vdd] 已挂载虚拟显示器 %s (index=%d)，自动匹配最佳分辨率 %dx%d@%dHz（目标 %dx%d@%dHz，dxgi=%s）",
+				devName, lease.index, applied.Width, applied.Height, applied.Hz, target.Width, target.Height, target.Hz,
+				formatDXGISummary(EnumerateDXGIAdapters()))
 		} else {
-			log.Printf("[vdd] 已挂载虚拟显示器 %s (index=%d)，切换分辨率 %dx%d 失败（保留默认）: %v",
-				devName, lease.index, target.Width, target.Height, err)
+			log.Printf("[vdd] 已挂载虚拟显示器 %s (index=%d)，切换分辨率 %dx%d 失败（保留默认，dxgi=%s）: %v",
+				devName, lease.index, target.Width, target.Height, formatDXGISummary(EnumerateDXGIAdapters()), err)
 		}
 	} else {
-		log.Printf("[vdd] 已挂载虚拟显示器 (index=%d, device=%q)", lease.index, devName)
+		log.Printf("[vdd] 已挂载虚拟显示器 (index=%d, device=%q, dxgi=%s)",
+			lease.index, devName, formatDXGISummary(EnumerateDXGIAdapters()))
 	}
 	// Give DWM a short beat to finalize the new desktop swapchain before ddagrab opens it.
 	select {
@@ -362,12 +415,37 @@ func AttachVirtualDisplay(ctx context.Context, target DisplayModeSpec) (*Virtual
 	return lease, nil
 }
 
+func activateVirtualDisplayTopology() {
+	if setDisplayConfigFn.Find() != nil {
+		return
+	}
+	const (
+		sdcTopologyInternal = 0x00000001
+		sdcTopologyExtend   = 0x00000004
+		sdcTopologyExternal = 0x00000008
+		sdcApply            = 0x00000080
+	)
+	withActiveInputDesktop(func() {
+		for _, flag := range []uintptr{
+			sdcTopologyExtend | sdcApply,
+			sdcTopologyExternal | sdcApply,
+			sdcTopologyInternal | sdcApply,
+		} {
+			ret, _, _ := setDisplayConfigFn.Call(0, 0, 0, 0, flag)
+			if ret == 0 {
+				log.Printf("[vdd] 已触发 Windows CCD 显示拓扑激活 (flags=0x%x)", flag)
+				return
+			}
+		}
+	})
+}
+
 func findActiveVDDDeviceName() string {
 	var found string
 	withActiveInputDesktop(func() {
 		const displayDeviceActive = 0x00000001
 		var dev displayDeviceW
-		for i := uintptr(0); i < 16; i++ {
+		for i := uintptr(0); i < maxDisplayDeviceEnum; i++ {
 			dev = displayDeviceW{cb: uint32(unsafe.Sizeof(dev))}
 			ok, _, _ := captureDisplayDevice.Call(0, i, uintptr(unsafe.Pointer(&dev)), 0)
 			if ok == 0 {

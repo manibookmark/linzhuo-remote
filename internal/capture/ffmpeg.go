@@ -83,7 +83,15 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 		if encoder.useGDI {
 			args = append(args, "-filter_threads", "4", "-f", "gdigrab", "-framerate", fps, "-draw_mouse", "1", "-i", "desktop", "-vf", scale)
 		} else {
-			graph := "ddagrab=output_idx=" + config.Display + ":framerate=" + fps + ":draw_mouse=1"
+			outputIdx := config.Display
+			if config.useDXGIAdapter {
+				// Bind ddagrab explicitly to the DXGI adapter that owns the active
+				// display output (essential for Parsec VDD / GameViewer IddCx and
+				// hybrid GPUs, which Windows exposes on Adapter 1..N instead of 0).
+				args = append(args, "-init_hw_device", fmt.Sprintf("d3d11va=dda:%d", config.dxgiAdapter), "-filter_hw_device", "dda")
+				outputIdx = strconv.Itoa(config.dxgiOutput)
+			}
+			graph := "ddagrab=output_idx=" + outputIdx + ":framerate=" + fps + ":draw_mouse=1"
 			switch {
 			case encoder.gpuFrames:
 				if !config.nativeSize {
