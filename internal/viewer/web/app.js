@@ -747,6 +747,7 @@ async function detectViewerLink(session) {
     const response = await fetch("/api/link", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(800),
       body: JSON.stringify({ invite: session.invite }),
     });
     if (response.ok) {
@@ -870,19 +871,32 @@ async function connect(invite, preset, meta = {}) {
 
     await peer.setLocalDescription(await peer.createOffer());
     await waitForIce(peer, session.abort.signal);
-    const response = await fetch("/api/connect", {
+    let requestedPreset = preset;
+    if (preset === "auto") {
+      await detectViewerLink(session);
+      requestedPreset = session.viewerLink === "wifi" ? "auto-wifi" : "auto";
+    }
+    const postOffer = (chosenPreset) => fetch("/api/connect", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: session.abort.signal,
-      body: JSON.stringify({ invite, preset, offer: peer.localDescription }),
+      body: JSON.stringify({ invite, preset: chosenPreset, offer: peer.localDescription }),
     });
-    const result = await response.json();
+    let response = await postOffer(requestedPreset);
+    let result = await response.json();
+    if (response.status === 400 && (requestedPreset === "auto" || requestedPreset === "auto-wifi")) {
+      // Backwards compatibility with <= v0.5.4 hosts that do not know "auto".
+      response = await postOffer(session.viewerLink === "wifi" ? "balanced" : "wired");
+      result = await response.json();
+    }
     if (!response.ok) {
       throw new Error(result.error || "被控电脑拒绝了连接");
     }
 
     session.id = result.session;
-    void detectViewerLink(session);
+    if (!session.viewerLink) {
+      void detectViewerLink(session);
+    }
     if (!sessions.has(session.key)) {
       postDisconnect(session);
       return;
@@ -1320,7 +1334,7 @@ window.addEventListener("pagehide", () => {
 });
 
 try {
-  const savedPreset = localStorage.getItem("linzhuo.preset");
+  const savedPreset = localStorage.getItem("linzhuo.preset.v2");
   if (savedPreset && [...presetField.options].some((opt) => opt.value === savedPreset)) {
     presetField.value = savedPreset;
   }
@@ -1329,7 +1343,7 @@ try {
 }
 presetField.addEventListener("change", () => {
   try {
-    localStorage.setItem("linzhuo.preset", presetField.value);
+    localStorage.setItem("linzhuo.preset.v2", presetField.value);
   } catch {
     // Ignore unavailable storage.
   }

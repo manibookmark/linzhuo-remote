@@ -358,6 +358,20 @@ func (h *host) disconnect(w http.ResponseWriter, r *http.Request) {
 func (h *host) profile(preset string) (capture.Config, error) {
 	config := capture.Config{FFmpeg: h.options.FFmpeg, Encoder: h.options.Encoder}
 	switch preset {
+	case "auto", "auto-wifi":
+		viewerLink := netinfo.Unknown
+		if preset == "auto-wifi" {
+			viewerLink = netinfo.WiFi
+		}
+		dispW, dispH, gpu := capture.PrimaryDisplayInfo()
+		chosen := chooseAutoProfile(h.link, viewerLink, dispW, dispH, gpu)
+		chosen.FFmpeg = h.options.FFmpeg
+		chosen.Encoder = h.options.Encoder
+		if h.logger != nil {
+			h.logger.Printf("[auto-quality] host=%s viewer=%s display=%dx%d gpu=%q -> %dx%d@%dfps %dkbps L%d",
+				h.link, viewerLink, dispW, dispH, gpu, chosen.Width, chosen.Height, chosen.FPS, chosen.BitrateKbps, chosen.H264Level)
+		}
+		return chosen, nil
 	case "quality":
 		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 3840, 2160, 60, 14000, 52
 	case "balanced":
@@ -370,4 +384,59 @@ func (h *host) profile(preset string) (capture.Config, error) {
 		return config, errors.New("无效的画质选项")
 	}
 	return config, nil
+}
+
+// chooseAutoProfile selects the lowest-latency, highest-clarity stream profile
+// for the host's display geometry, GPU vendor, and both ends' LAN links.
+// On NVIDIA GPUs with <= 2K displays, native resolution avoids GPU->CPU copies
+// completely (zero-copy ddagrab -> h264_nvenc) while VBR-CQ keeps desktop
+// bandwidth around 1-3 Mbps.
+func chooseAutoProfile(hostLink, viewerLink netinfo.Link, dispW, dispH int, gpuVendor string) capture.Config {
+	anyWiFi := hostLink == netinfo.WiFi || viewerLink == netinfo.WiFi
+	bothWired := hostLink == netinfo.Wired && (viewerLink == netinfo.Wired || viewerLink == netinfo.Unknown)
+
+	if gpuVendor == "software" {
+		if anyWiFi {
+			return capture.Config{Width: 1280, Height: 720, FPS: 30, BitrateKbps: 3000, H264Level: 31}
+		}
+		return capture.Config{Width: 1920, Height: 1080, FPS: 30, BitrateKbps: 5000, H264Level: 40}
+	}
+
+	if dispW > 0 && dispH > 0 {
+		// <= 2K (including 1920x1080 and 2560x1440): prefer native zero-copy capture.
+		if dispW <= 2560 && dispH <= 1600 {
+			if gpuVendor != "nvidia" && anyWiFi && (dispW > 1920 || dispH > 1080) {
+				return capture.Config{Width: 1920, Height: 1080, FPS: 60, BitrateKbps: 8000, H264Level: 42}
+			}
+			w, h := max(dispW, 1920), max(dispH, 1080)
+			level := 42
+			if w > 1920 || h > 1080 {
+				level = 52
+			}
+			kbps := 12000
+			if bothWired {
+				kbps = 14000
+			} else if anyWiFi {
+				kbps = 10000
+			}
+			return capture.Config{Width: w, Height: h, FPS: 60, BitrateKbps: kbps, H264Level: level}
+		}
+		// 4K+ display: native 4K60 on wired gigabit, 1080p60 on Wi-Fi to avoid huge IDR bursts.
+		if bothWired {
+			return capture.Config{Width: 3840, Height: 2160, FPS: 60, BitrateKbps: 16000, H264Level: 52}
+		}
+		if anyWiFi {
+			return capture.Config{Width: 1920, Height: 1080, FPS: 60, BitrateKbps: 8000, H264Level: 42}
+		}
+		return capture.Config{Width: 2560, Height: 1440, FPS: 60, BitrateKbps: 12000, H264Level: 52}
+	}
+
+	// Unknown display geometry (e.g. non-Windows host).
+	if bothWired {
+		return capture.Config{Width: 3840, Height: 2160, FPS: 60, BitrateKbps: 14000, H264Level: 52}
+	}
+	if anyWiFi {
+		return capture.Config{Width: 1920, Height: 1080, FPS: 60, BitrateKbps: 8000, H264Level: 42}
+	}
+	return capture.Config{Width: 1920, Height: 1080, FPS: 60, BitrateKbps: 10000, H264Level: 42}
 }

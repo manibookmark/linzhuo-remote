@@ -10,7 +10,9 @@ import (
 
 	"github.com/pion/rtp"
 
+	"lanremote/internal/capture"
 	"lanremote/internal/input"
+	"lanremote/internal/netinfo"
 )
 
 func TestPositionedInputWaitsForReliableControl(t *testing.T) {
@@ -109,4 +111,30 @@ func TestSessionLogsViewerTelemetry(t *testing.T) {
 	if !strings.Contains(buf.String(), "[viewer-rx]") || !strings.Contains(buf.String(), "rtx=2") {
 		t.Fatalf("expected telemetry log entry, got %q", buf.String())
 	}
+}
+
+func TestChooseAutoProfile(t *testing.T) {
+	// RTX 2K laptop over Wi-Fi: picks native 2560x1440@60 (triggers zero-copy NVENC).
+	got := chooseAutoProfile(netinfo.WiFi, netinfo.Wired, 2560, 1440, "nvidia")
+	if got.Width != 2560 || got.Height != 1440 || got.FPS != 60 || got.BitrateKbps != 10000 || got.H264Level != 52 {
+		t.Fatalf("nvidia 2K wifi = %+v", got)
+	}
+	// 4K monitor on gigabit wired LAN: native 4K60.
+	got = chooseAutoProfile(netinfo.Wired, netinfo.Wired, 3840, 2160, "nvidia")
+	if got.Width != 3840 || got.Height != 2160 || got.FPS != 60 || got.BitrateKbps != 16000 || got.H264Level != 52 {
+		t.Fatalf("nvidia 4K wired = %+v", got)
+	}
+	// 4K monitor when viewer is on Wi-Fi: cap to 1080p60 so Wi-Fi stays smooth.
+	got = chooseAutoProfile(netinfo.Wired, netinfo.WiFi, 3840, 2160, "nvidia")
+	if got.Width != 1920 || got.Height != 1080 || got.FPS != 60 || got.BitrateKbps != 8000 || got.H264Level != 42 {
+		t.Fatalf("nvidia 4K wifi = %+v", got)
+	}
+	// Software-only GPU over Wi-Fi: lightweight 720p30.
+	got = chooseAutoProfile(netinfo.WiFi, netinfo.WiFi, 1920, 1080, "software")
+	if got.Width != 1280 || got.Height != 720 || got.FPS != 30 || got.BitrateKbps != 3000 {
+		t.Fatalf("software wifi = %+v", got)
+	}
+	// Log live display/GPU probe on the local host.
+	w, h, gpu := capture.PrimaryDisplayInfo()
+	t.Logf("PrimaryDisplayInfo: %dx%d gpu=%q", w, h, gpu)
 }
