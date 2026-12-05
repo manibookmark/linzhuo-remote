@@ -563,6 +563,20 @@ func copyFileAtomic(src, dst string) error {
 		return closeErr
 	}
 	if err := os.Rename(tmp, dst); err != nil {
+		// On Windows NTFS, an active .exe cannot be overwritten or deleted,
+		// but renaming it aside (.old) succeeds even while running.
+		old := dst + ".old"
+		_ = os.Remove(old)
+		if renameOldErr := os.Rename(dst, old); renameOldErr == nil {
+			if err2 := os.Rename(tmp, dst); err2 == nil {
+				_ = os.Remove(old)
+				return nil
+			} else {
+				_ = os.Rename(old, dst)
+				_ = os.Remove(tmp)
+				return err2
+			}
+		}
 		_ = os.Remove(dst)
 		if err2 := os.Rename(tmp, dst); err2 != nil {
 			_ = os.Remove(tmp)

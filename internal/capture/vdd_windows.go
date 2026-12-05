@@ -233,6 +233,13 @@ func NeedsVirtualDisplay() bool {
 					strings.Contains(desc, "microsoft basic display") || strings.Contains(desc, "microsoft basic render") {
 					continue
 				}
+				// On headless Windows 11 hosts, unplugging the last Parsec VDD
+				// leaves a cached phantom DXGI output with zero enumerable
+				// display modes and zero DWM VSync frames. Treat it as headless
+				// immediately so we plug in a live virtual monitor in <1s.
+				if strings.Contains(desc, "parsec") && !deviceHasDisplayModes(o.DeviceName) {
+					continue
+				}
 				return false
 			}
 		}
@@ -454,21 +461,21 @@ func ResetAndAttachVirtualDisplay(ctx context.Context, target DisplayModeSpec) (
 	if !NeedsVirtualDisplay() && !HasOnlyParsecVirtualDisplay() {
 		return nil, errors.New("当前存在物理显示器，不重置虚拟显示器")
 	}
-	if handle, err := openVDDHandle(); err == nil {
-		for idx := 0; idx < 4; idx++ {
-			idxBytes := encodeVDDRemoveIndex(idx)
+	if findLiveVDDDeviceName() != "" {
+		if handle, err := openVDDHandle(); err == nil {
+			idxBytes := encodeVDDRemoveIndex(0)
 			_, _ = vddIOControl(handle, vddIOCTLRemove, idxBytes[:])
+			_, _ = vddIOControl(handle, vddIOCTLUpdate, nil)
+			time.Sleep(150 * time.Millisecond)
+			_, _ = vddIOControl(handle, vddIOCTLUpdate, nil)
+			_ = windows.CloseHandle(handle)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(250 * time.Millisecond):
+			}
+			log.Printf("[vdd] 已清理冻结的虚拟显示器槽位 0，准备重新挂载（dxgi=%s）", formatDXGISummary(EnumerateDXGIAdapters()))
 		}
-		_, _ = vddIOControl(handle, vddIOCTLUpdate, nil)
-		time.Sleep(200 * time.Millisecond)
-		_, _ = vddIOControl(handle, vddIOCTLUpdate, nil)
-		_ = windows.CloseHandle(handle)
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(350 * time.Millisecond):
-		}
-		log.Printf("[vdd] 已清理残留/冻结的虚拟显示器槽位，准备重新挂载（dxgi=%s）", formatDXGISummary(EnumerateDXGIAdapters()))
 	}
 	return AttachVirtualDisplay(ctx, target)
 }
@@ -509,13 +516,14 @@ func AttachVirtualDisplay(ctx context.Context, target DisplayModeSpec) (*Virtual
 		}
 	}()
 
-	// Wait up to 3.5s for Windows to register the newly plugged Parsec virtual output.
+	// Wait up to 3.5s for Windows to register the newly plugged Parsec virtual output
+	// with real enumerable display modes (ignoring Windows 11 phantom cached entries).
 	var devName string
 	topologyNudged := false
 	startWait := time.Now()
 	deadline := startWait.Add(3500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if name := findActiveVDDDeviceName(); name != "" {
+		if name := findLiveVDDDeviceName(); name != "" {
 			devName = name
 			break
 		}
@@ -604,6 +612,43 @@ func findActiveVDDDeviceName() string {
 		}
 	})
 	return found
+}
+
+func findLiveVDDDeviceName() string {
+	name := findActiveVDDDeviceName()
+	if name == "" || !deviceHasDisplayModes(name) {
+		return ""
+	}
+	return name
+}
+
+// deviceHasDisplayModes reports whether Windows currently exposes at least one
+// usable 32-bit resolution mode on deviceName. Unplugged Windows 11 phantom
+// Parsec outputs remain visible in DXGI/EnumDisplayDevicesW but expose 0 modes.
+func deviceHasDisplayModes(deviceName string) bool {
+	if deviceName == "" {
+		return false
+	}
+	has := false
+	withActiveInputDesktop(func() {
+		devPtr, err := windows.UTF16PtrFromString(deviceName)
+		if err != nil {
+			return
+		}
+		for i := uintptr(0); i < 32; i++ {
+			var mode displayMode
+			mode.size = uint16(unsafe.Sizeof(mode))
+			ok, _, _ := captureDisplayMode.Call(uintptr(unsafe.Pointer(devPtr)), i, uintptr(unsafe.Pointer(&mode)))
+			if ok == 0 {
+				break
+			}
+			if mode.bitsPerPixel == 32 && mode.width >= 640 && mode.height >= 480 {
+				has = true
+				return
+			}
+		}
+	})
+	return has
 }
 
 func applyBestDisplayMode(deviceName string, target DisplayModeSpec) (DisplayModeSpec, error) {
