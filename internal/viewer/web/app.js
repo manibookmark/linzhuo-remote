@@ -13,7 +13,6 @@ const form = document.querySelector("#connection-form");
 const inviteField = document.querySelector("#invite");
 const presetField = document.querySelector("#preset");
 const connectButton = document.querySelector("#connect");
-const disconnectButton = document.querySelector("#disconnect");
 const sessionBar = document.querySelector("#session-bar");
 const sessionTabs = document.querySelector("#session-tabs");
 const hudSwitcher = document.querySelector("#hud-switcher");
@@ -24,7 +23,6 @@ const remote = document.querySelector("#remote");
 const screen = document.querySelector("#screen");
 const screenStage = document.querySelector("#screen-stage");
 const loading = document.querySelector("#loading");
-const fullscreenButton = document.querySelector("#fullscreen");
 const inputHint = document.querySelector("#input-hint");
 const stats = document.querySelector("#stats");
 const streamTelemetry = document.querySelector("#stream-telemetry");
@@ -32,6 +30,7 @@ const streamTelemetry = document.querySelector("#stream-telemetry");
 const sessions = new Map(); // key -> session
 let active = null; // currently visible remote session (null = home device list)
 let captured = false;
+let telemetryVisible = false;
 let moveFrame = 0;
 let pendingMove = null;
 let dragPointer = null;
@@ -65,12 +64,29 @@ function setNativeKeyboardHook(enabled) {
 }
 
 function updateInputHint() {
+  screen.dataset.captured = String(captured);
   if (active?.picture) {
     active.picture.dataset.captured = String(captured);
   }
-  inputHint.textContent = captured
-    ? "键鼠已连接 · F8 释放"
-    : "点击画面操作键鼠";
+  if (!inputHint) {
+    return;
+  }
+  if (captured) {
+    const key = document.createElement("kbd");
+    key.textContent = "F8";
+    inputHint.replaceChildren(key, " 释放键鼠");
+  } else {
+    inputHint.textContent = "点击画面操作键鼠";
+  }
+}
+
+function syncTelemetry(session) {
+  if (!streamTelemetry) {
+    return;
+  }
+  streamTelemetry.textContent = session?.telemetryText || "";
+  streamTelemetry.dataset.warn = String(Boolean(session?.telemetryWarn));
+  streamTelemetry.hidden = !telemetryVisible || !session?.telemetryText;
 }
 
 function captureInput() {
@@ -246,17 +262,10 @@ function activateSession(session) {
 
   loading.hidden = session.hasFrame;
   sessionBar.hidden = false;
-  disconnectButton.hidden = false;
-  disconnectButton.textContent = session.hasFrame ? "断开" : "取消";
-  fullscreenButton.disabled = !session.hasFrame || !fullscreen.available();
   showStatus(session.statusLabel, session.statusLive);
   stats.textContent = session.statsText;
   stats.hidden = !session.statsText;
-  if (streamTelemetry) {
-    streamTelemetry.textContent = session.telemetryText || "";
-    streamTelemetry.dataset.warn = String(Boolean(session.telemetryWarn));
-    streamTelemetry.hidden = !session.telemetryText;
-  }
+  syncTelemetry(session);
 
   attachClipboard(session.control, session);
   attachFiles(session);
@@ -378,8 +387,6 @@ function enableInputWhenReady(session) {
   renderSessionTabs();
   if (active === session) {
     loading.hidden = true;
-    fullscreenButton.disabled = !fullscreen.available();
-    disconnectButton.textContent = "断开";
     showStatus("已连接", true);
     updateFiles(session, { supported: session.filesSupported, ready: true });
     updateInbox(session, { supported: session.fileReceiveSupported, ready: true });
@@ -487,11 +494,7 @@ async function updateStats(session) {
   if (active === session) {
     stats.textContent = session.statsText;
     stats.hidden = !session.statsText;
-    if (streamTelemetry) {
-      streamTelemetry.textContent = session.telemetryText;
-      streamTelemetry.dataset.warn = String(session.telemetryWarn);
-      streamTelemetry.hidden = false;
-    }
+    syncTelemetry(session);
   }
 
   // Report viewer-side WebRTC stats back to the host log every ~2.5s (or immediately when stalled).
@@ -925,14 +928,11 @@ form.addEventListener("submit", (event) => {
   void connect(invite, presetField.value).catch((error) => showError(error.message));
 });
 
-disconnectButton.addEventListener("click", () => {
-  if (active) {
-    endSession(active);
-  }
-});
-
 new ResizeObserver(sizePicture).observe(screen);
-fullscreenButton.addEventListener("click", () => void fullscreen.enter());
+stats?.addEventListener("click", () => {
+  telemetryVisible = !telemetryVisible;
+  syncTelemetry(active);
+});
 
 screen.addEventListener("pointerdown", (event) => {
   if (!canCapture() || event.pointerType !== "mouse" || !event.isPrimary || viewerControl(event.target)

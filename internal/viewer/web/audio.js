@@ -15,6 +15,9 @@ function show(message = "") {
 }
 
 function render() {
+  if (!button) {
+    return;
+  }
   const enabled = Boolean(activeAudio?.enabled);
   button.hidden = !activeAudio?.ready || !activeAudio.supported;
   button.setAttribute("aria-pressed", String(enabled));
@@ -202,7 +205,7 @@ export function audioError(session, message) {
   }
 }
 
-button.addEventListener("click", () => {
+button?.addEventListener("click", () => {
   show();
   if (activeAudio) {
     setSessionAudio(activeAudio, !activeAudio.enabled, true);

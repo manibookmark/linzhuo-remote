@@ -1,9 +1,8 @@
 const screen = document.querySelector("#screen");
-const enterButton = document.querySelector("#fullscreen");
-const exitButton = document.querySelector("#exit-fullscreen");
 const hud = document.querySelector("#remote-hud");
-const hudCollapse = document.querySelector("#hud-collapse");
 const hudHotzone = document.querySelector("#hud-hotzone");
+const shortcutFullscreen = document.querySelector("#shortcut-fullscreen");
+const shortcutFullscreenLabel = document.querySelector("#shortcut-fullscreen-label");
 const targetFileFeedback = document.querySelector("#target-file-feedback");
 
 export function makeFullscreen({ canCapture, capture, release, onError }) {
@@ -23,19 +22,11 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
       if (hudHotzone) {
         hudHotzone.hidden = false;
       }
-      if (hudCollapse) {
-        hudCollapse.textContent = "▼";
-        hudCollapse.title = "固定显示工具栏";
-      }
     } else {
       delete hud.dataset.autohide;
       delete hud.dataset.peek;
       if (hudHotzone) {
         hudHotzone.hidden = true;
-      }
-      if (hudCollapse) {
-        hudCollapse.textContent = "▲";
-        hudCollapse.title = "收起（鼠标移至顶部自动显示）";
       }
     }
   }
@@ -57,19 +48,23 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
       if (autoHide) {
         delete hud.dataset.peek;
       }
-    }, 450);
+    }, 350);
   }
 
   function show(mode) {
     if (mode) {
       document.body.dataset.fullscreen = mode;
-      enterButton.hidden = true;
-      exitButton.hidden = false;
+      if (shortcutFullscreenLabel) {
+        shortcutFullscreenLabel.textContent = "退出全屏";
+      }
+      setAutoHide(true);
       screen.append(targetFileFeedback);
     } else {
       delete document.body.dataset.fullscreen;
-      enterButton.hidden = false;
-      exitButton.hidden = true;
+      if (shortcutFullscreenLabel) {
+        shortcutFullscreenLabel.textContent = "全屏";
+      }
+      setAutoHide(false);
       document.body.append(targetFileFeedback);
     }
   }
@@ -162,9 +157,6 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
     }
   }
 
-  hudCollapse?.addEventListener("click", () => {
-    setAutoHide(!autoHide);
-  });
   hudHotzone?.addEventListener("pointerenter", peekHud);
   hud?.addEventListener("pointerenter", peekHud);
   hud?.addEventListener("pointerleave", scheduleHideHud);
@@ -173,11 +165,14 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
       return;
     }
     const rect = screen.getBoundingClientRect();
-    if (event.clientY - rect.top <= 8) {
+    if (event.clientY - rect.top <= 4) {
       peekHud();
     } else if (hud.dataset.peek === "true" && !event.target.closest("#remote-hud")) {
       scheduleHideHud();
     }
+  });
+  shortcutFullscreen?.addEventListener("click", () => {
+    void (requested ? leave() : enter());
   });
 
   document.addEventListener("fullscreenchange", () => {
@@ -189,7 +184,6 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
       documentFullscreen = fullscreen;
     }
   });
-  exitButton.addEventListener("click", () => void leave());
   return {
     get active() { return requested; },
     enter,

@@ -21,15 +21,21 @@ function show(message = "", failed = false, busy = false) {
 }
 
 function refresh() {
-  slot.hidden = !files?.supported || !files.ready;
-  sendButton.disabled = Boolean(files?.transfer);
+  if (slot) {
+    slot.hidden = !files?.supported || !files.ready;
+  }
+  if (sendButton) {
+    sendButton.disabled = Boolean(files?.transfer);
+  }
 }
 
 export function attachFiles(session) {
   const previous = files?.transfer;
   files = session ? { session, ready: false, supported: false, transfer: null } : null;
   previous?.abort();
-  input.value = "";
+  if (input) {
+    input.value = "";
+  }
   show();
   refresh();
 }
@@ -111,12 +117,12 @@ function transfer(file) {
   }
 }
 
-sendButton.addEventListener("click", () => input.click());
-input.addEventListener("change", () => {
+sendButton?.addEventListener("click", () => input?.click());
+input?.addEventListener("change", () => {
   const file = input.files?.[0];
   input.value = "";
   if (file) {
     transfer(file);
   }
 });
-cancelButton.addEventListener("click", () => files?.transfer?.abort());
+cancelButton?.addEventListener("click", () => files?.transfer?.abort());

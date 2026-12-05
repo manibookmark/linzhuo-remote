@@ -492,8 +492,7 @@ button {
 button:disabled { opacity: 0.55; cursor: default; }
 button:focus-visible,
 input:focus-visible,
-select:focus-visible,
-.screen:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+select:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 .btn-primary { background: var(--accent); color: #ffffff; }
 .btn-primary:not(:disabled):hover { background: var(--accent-hover); }
@@ -736,7 +735,8 @@ body[data-remote="true"] .topbar-actions { display: none; }
   background: #06090e;
   touch-action: none;
 }
-.screen:focus-visible { outline-offset: -2px; }
+.screen:focus,
+.screen:focus-visible { outline: none; }
 .screen:fullscreen { height: 100%; width: 100%; }
 body[data-fullscreen="native"] .screen { position: fixed; z-index: 20; inset: 0; height: 100dvh; width: 100vw; }
 body[data-fullscreen="native"] .incoming { z-index: 30; }
@@ -752,7 +752,8 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
 }
 .picture { grid-area: 1 / 1; min-width: 0; min-height: 0; }
 .picture[data-waiting="true"] { width: 100%; height: 100%; opacity: 0; pointer-events: none; }
-.picture[data-captured="true"] { cursor: default; }
+.screen[data-captured="true"],
+.picture[data-captured="true"] { cursor: none; }
 .picture video { display: block; width: 100%; height: 100%; object-fit: fill; user-select: none; pointer-events: none; }
 
 .hud-switcher { gap: 4px; }
@@ -791,20 +792,22 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
   transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   max-width: calc(100% - 24px);
-  padding: 5px 8px 5px 12px;
-  border: 1px solid rgba(154, 178, 218, 0.22);
+  padding: 5px 14px;
+  border: 1px solid rgba(154, 178, 218, 0.2);
   border-radius: 999px;
-  background: rgba(16, 22, 33, 0.84);
+  background: rgba(16, 22, 33, 0.78);
   backdrop-filter: blur(14px);
   color: #edf3fc;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  cursor: default;
+  user-select: none;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
   transition: transform 0.2s ease, opacity 0.2s ease, background-color 0.16s ease;
 }
-.remote-hud:hover { background: rgba(16, 22, 33, 0.95); }
+.remote-hud:hover { background: rgba(16, 22, 33, 0.92); }
 .remote-hud[data-autohide="true"] {
-  transform: translate(-50%, -160%);
+  transform: translate(-50%, -180%);
   opacity: 0;
   pointer-events: none;
 }
@@ -817,25 +820,50 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
   position: absolute;
   z-index: 11;
   top: 0;
-  left: 10%;
-  right: 10%;
-  height: 8px;
+  left: 0;
+  right: 0;
+  height: 4px;
   background: transparent;
+  cursor: default;
 }
 .hud-group { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .hud-status { gap: 8px; font-size: 12px; }
 .status { color: #a6b7d0; font-weight: 600; white-space: nowrap; }
 .status[data-live="true"] { color: #64dba8; }
-.stats { color: #9cb0ce; font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.input-hint {
-  color: #c9d6eb;
+.stats {
+  color: #9cb0ce;
   font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
+  cursor: pointer;
 }
-.hud-sep { width: 1px; height: 16px; background: rgba(154, 178, 218, 0.22); flex: none; }
+.stats:hover { color: #edf3fc; }
+.hud-shortcuts {
+  gap: 7px;
+  font-size: 11.5px;
+  color: #b7c7df;
+  white-space: nowrap;
+}
+.hud-shortcut {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.hud-shortcut-action { cursor: pointer; }
+.hud-shortcut-action:hover { color: #ffffff; }
+.hud-shortcut kbd {
+  padding: 1px 5px;
+  border: 1px solid rgba(180, 200, 232, 0.22);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.09);
+  color: #eef4ff;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+.hud-dot { color: rgba(154, 178, 218, 0.45); }
+.hud-sep { width: 1px; height: 14px; background: rgba(154, 178, 218, 0.22); flex: none; }
 
 .hud-btn {
   min-height: 26px;
@@ -1094,5 +1122,5 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
 
 @media (max-width: 560px) {
   .local-bar, .stage-body, .workspace-footer { padding-inline: 14px; }
-  .input-hint { display: none; }
+  .hud-shortcuts { display: none; }
 }
