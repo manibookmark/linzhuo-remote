@@ -151,6 +151,8 @@
             <span id="input-hint" class="hud-shortcut"><kbd>F8</kbd> 释放键鼠</span>
             <span class="hud-dot" aria-hidden="true">·</span>
             <span class="hud-shortcut"><kbd>Ctrl+C/V</kbd> 剪贴板与文件</span>
+            <span id="shortcut-switch-dot" class="hud-dot" aria-hidden="true" hidden>·</span>
+            <span id="shortcut-switch" class="hud-shortcut" hidden><kbd id="shortcut-switch-keys">Ctrl+Alt+←/→</kbd> 切设备</span>
           </div>
           <button id="file-download" class="hud-btn file-download" type="button" hidden>
             <span id="file-download-name"></span><span>下载</span>
@@ -159,6 +161,7 @@
         <div id="hud-hotzone" class="hud-hotzone" data-viewer-ui aria-hidden="true" hidden></div>
 
         <div id="clipboard-feedback" class="toast-feedback" role="status" hidden></div>
+        <div id="switch-feedback" class="switch-toast" role="status" hidden></div>
         <div id="audio-feedback" class="toast-feedback toast-top-left" role="status" hidden></div>
         <div id="file-feedback" class="toast-feedback toast-bottom-left" data-viewer-ui hidden>
           <span id="file-status" role="status"></span>
@@ -239,6 +242,36 @@
             <button id="update-reveal" class="btn-subtle" type="button" hidden>打开安装包位置</button>
             <button id="update-manual-download" class="btn-ghost" type="button">官网手动下载</button>
           </div>
+        </section>
+
+        <section id="mic-settings" class="settings-block" aria-labelledby="mic-title">
+          <div class="settings-block-head">
+            <h3 id="mic-title">远程语音输入（麦克风）</h3>
+            <span id="mic-badge" class="version-tag">检测中…</span>
+          </div>
+          <p id="mic-status" class="section-desc">主控端连接后，会自动将主控电脑的麦克风输入同步到当前被控窗口。</p>
+          <div id="mic-actions" class="update-actions" hidden>
+            <button id="open-vbcable" class="btn-subtle" type="button">下载 VB-Audio Virtual Cable</button>
+          </div>
+        </section>
+
+        <section id="shortcut-settings" class="settings-block" aria-labelledby="shortcut-title">
+          <div class="settings-block-head">
+            <h3 id="shortcut-title">多设备切换快捷键</h3>
+            <button id="shortcut-reset" class="link-btn" type="button">恢复默认</button>
+          </div>
+          <p class="section-desc">同时远控多台电脑时，可在全屏或窗口模式下直接按快捷键在设备间无缝切换（含语音同步切换）。</p>
+          <div class="shortcut-list">
+            <div class="shortcut-row">
+              <span class="shortcut-row-label">切换到上一个设备</span>
+              <button id="shortcut-prev-btn" class="shortcut-key-btn" type="button" data-shortcut-slot="prev">Ctrl+Alt+←</button>
+            </div>
+            <div class="shortcut-row">
+              <span class="shortcut-row-label">切换到下一个设备</span>
+              <button id="shortcut-next-btn" class="shortcut-key-btn" type="button" data-shortcut-slot="next">Ctrl+Alt+→</button>
+            </div>
+          </div>
+          <p id="shortcut-error" class="alert-banner alert-error" role="alert" hidden></p>
         </section>
 
         <section id="tray-settings" class="settings-block" aria-labelledby="tray-title">

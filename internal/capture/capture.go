@@ -68,10 +68,23 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 	}
 
 	defer keepDisplayAwake()()
+	defer beginLowLatencyTimer()()
 	var order []encoderSettings
 	for _, name := range encoderOrder(runtime.GOOS, config.Encoder) {
 		if available[name] {
-			order = append(order, candidates[name]...)
+			for _, candidate := range candidates[name] {
+				// Use zero-copy gpuFrames at native resolution and CUDA GPU scaling
+				// when downscaling, avoiding unnecessary filter fallback probes.
+				if runtime.GOOS == "windows" {
+					if candidate.gpuFrames && !config.nativeSize {
+						continue
+					}
+					if candidate.cudaScale && config.nativeSize {
+						continue
+					}
+				}
+				order = append(order, candidate)
+			}
 		}
 	}
 	if len(order) == 0 {

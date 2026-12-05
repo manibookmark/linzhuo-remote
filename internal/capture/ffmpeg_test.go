@@ -9,7 +9,7 @@ func TestNativeHardwareCaptureKeepsFullDisplay(t *testing.T) {
 	config := Config{Display: "0", Width: 3840, Height: 2160, FPS: 60, BitrateKbps: 32000, H264Level: 52, nativeSize: true}
 	nvenc := encoderSettings{name: "h264_nvenc", gpuFrames: true}
 	native := strings.Join(ffmpegArgs("windows", config, nvenc, "127.0.0.1:50000"), " ")
-	for _, option := range []string{"ddagrab=output_idx=0:framerate=60:draw_mouse=1,setsar=1", "-profile:v baseline", "-bf 0", "-rc vbr", "-cq 24", "-b:v 0", "-maxrate 32000k", "-level:v 52"} {
+	for _, option := range []string{"ddagrab=output_idx=0:framerate=60:draw_mouse=1,setsar=1", "-profile:v baseline", "-bf 0", "-g 180", "-rc vbr", "-cq 24", "-b:v 0", "-maxrate 32000k", "-level:v 52"} {
 		if !strings.Contains(native, option) {
 			t.Errorf("native 4K capture is missing %q", option)
 		}
@@ -21,5 +21,12 @@ func TestNativeHardwareCaptureKeepsFullDisplay(t *testing.T) {
 	bounded := strings.Join(ffmpegArgs("windows", config, nvenc, "127.0.0.1:50000"), " ")
 	if !strings.Contains(bounded, "scale_d3d11=width=") || !strings.Contains(bounded, "min(1,min(3840/iw,2160/ih))") {
 		t.Error("bounded hardware capture did not preserve aspect without upscaling")
+	}
+	nvencCUDA := encoderSettings{name: "h264_nvenc", cudaScale: true}
+	cudaScaled := strings.Join(ffmpegArgs("windows", config, nvencCUDA, "127.0.0.1:50000"), " ")
+	for _, option := range []string{"-init_hw_device cuda=cu:0", "hwupload_cuda,scale_cuda=w=", "interp_algo=bilinear"} {
+		if !strings.Contains(cudaScaled, option) {
+			t.Errorf("CUDA scaled capture is missing %q", option)
+		}
 	}
 }

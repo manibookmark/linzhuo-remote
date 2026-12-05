@@ -5,8 +5,15 @@ import {
 } from "./clipboard.js";
 import { attachFiles, updateFiles } from "./files.js";
 import { attachInbox, updateInbox } from "./file-inbox.js";
-import { attachAudio, audioError, detachAudio, receiveAudio, retryActiveAudio, updateAudio } from "./audio.js";
+import {
+  acquireMicTrack, attachAudio, audioError, detachAudio, isMicActive,
+  micError, onAudioStateChange, receiveAudio, releaseMicTrack, retryActiveAudio, updateAudio,
+} from "./audio.js";
 import { makeFullscreen } from "./fullscreen.js";
+import {
+  formatShortcutPair, isShortcutRecording, loadSwitchShortcuts,
+  matchesShortcut, onSwitchShortcutsChange, syncNativeSwitchShortcuts,
+} from "./shortcuts.js";
 
 const workspace = document.querySelector("#workspace");
 const form = document.querySelector("#connection-form");
@@ -24,14 +31,21 @@ const screen = document.querySelector("#screen");
 const screenStage = document.querySelector("#screen-stage");
 const loading = document.querySelector("#loading");
 const inputHint = document.querySelector("#input-hint");
+const shortcutSwitchDot = document.querySelector("#shortcut-switch-dot");
+const shortcutSwitch = document.querySelector("#shortcut-switch");
+const shortcutSwitchKeys = document.querySelector("#shortcut-switch-keys");
+const switchFeedback = document.querySelector("#switch-feedback");
 const stats = document.querySelector("#stats");
 const streamTelemetry = document.querySelector("#stream-telemetry");
 
 const sessions = new Map(); // key -> session
 let active = null; // currently visible remote session (null = home device list)
+let switchShortcuts = loadSwitchShortcuts();
+let switchToastTimer = 0;
 let captured = false;
 let telemetryVisible = false;
-let moveFrame = 0;
+let moveTimer = 0;
+let lastMoveSent = 0;
 let pendingMove = null;
 let dragPointer = null;
 const pressedKeys = new Set();
@@ -51,6 +65,21 @@ function showStatus(label, live = false) {
   status.textContent = label;
   status.dataset.live = String(live);
 }
+
+function refreshSessionStatus(session) {
+  if (!session || !sessions.has(session.key)) {
+    return;
+  }
+  if (session.hasFrame && session.peer.connectionState === "connected" && session.control.readyState === "open") {
+    session.statusLabel = isMicActive(session) ? "已连接 · 语音已通" : "已连接";
+    session.statusLive = true;
+  }
+  if (active === session) {
+    showStatus(session.statusLabel, session.statusLive);
+  }
+}
+
+onAudioStateChange(refreshSessionStatus);
 
 function showError(message = "") {
   errorMessage.textContent = message;
@@ -194,6 +223,15 @@ function renderSessionTabs() {
   const showSwitcher = list.length >= 2;
   hudSwitcher.hidden = !showSwitcher;
   hudSwitcherSep.hidden = !showSwitcher;
+  if (shortcutSwitchDot) {
+    shortcutSwitchDot.hidden = !showSwitcher;
+  }
+  if (shortcutSwitch) {
+    shortcutSwitch.hidden = !showSwitcher;
+  }
+  if (shortcutSwitchKeys) {
+    shortcutSwitchKeys.textContent = formatShortcutPair(switchShortcuts.prev, switchShortcuts.next);
+  }
   if (showSwitcher) {
     const hudFrag = new DocumentFragment();
     for (const session of list) {
@@ -377,7 +415,7 @@ function enableInputWhenReady(session) {
     return;
   }
   clearTimeout(session.setupTimer);
-  session.statusLabel = "已连接";
+  session.statusLabel = isMicActive(session) ? "已连接 · 语音已通" : "已连接";
   session.statusLive = true;
   readyClipboard(session.control);
   updateAudio(session, { ready: true });
@@ -387,7 +425,7 @@ function enableInputWhenReady(session) {
   renderSessionTabs();
   if (active === session) {
     loading.hidden = true;
-    showStatus("已连接", true);
+    showStatus(session.statusLabel, true);
     updateFiles(session, { supported: session.filesSupported, ready: true });
     updateInbox(session, { supported: session.fileReceiveSupported, ready: true });
     sizePicture();
@@ -431,6 +469,9 @@ async function updateStats(session) {
   const nackCount = inbound?.nackCount ?? 0;
   const pliCount = inbound?.pliCount ?? 0;
   const decImpl = typeof inbound?.decoderImplementation === "string" ? inbound.decoderImplementation : "";
+  const jbDelay = inbound?.jitterBufferDelay ?? 0;
+  const jbEmitted = inbound?.jitterBufferEmittedCount ?? 0;
+  const totalDecTime = inbound?.totalDecodeTime ?? 0;
 
   if (!session.hasFrame && session.video.videoWidth > 0 && session.video.videoHeight > 0) {
     markFrameReady(session);
@@ -440,6 +481,8 @@ async function updateStats(session) {
   let mbps = null;
   let dDecoded = 0;
   let dPkts = 0;
+  let jbMs = -1;
+  let decMs = -1;
   if (prev && dt > 0) {
     dDecoded = Math.max(0, decoded - prev.decoded);
     dPkts = Math.max(0, pktsRx - prev.pktsRx);
@@ -447,8 +490,15 @@ async function updateStats(session) {
       fps = Math.round(dDecoded / dt);
     }
     mbps = ((Math.max(0, bytesRx - prev.bytesRx) * 8) / dt / 1_000_000);
+    const dJbEmitted = jbEmitted - prev.jbEmitted;
+    if (dJbEmitted > 0) {
+      jbMs = Math.max(0, Math.round(((jbDelay - prev.jbDelay) / dJbEmitted) * 1000));
+    }
+    if (dDecoded > 0) {
+      decMs = Math.max(0, Math.round(((totalDecTime - prev.totalDecTime) / dDecoded) * 1000));
+    }
   }
-  session.prevStats = { time: now, bytesRx, pktsRx, decoded };
+  session.prevStats = { time: now, bytesRx, pktsRx, decoded, jbDelay, jbEmitted, totalDecTime };
 
   const proto = (localCand?.protocol || "udp").toUpperCase();
   const rttMs = Number.isFinite(pair?.currentRoundTripTime) ? Math.round(pair.currentRoundTripTime * 1000) : -1;
@@ -461,6 +511,12 @@ async function updateStats(session) {
   }
   if (rttMs >= 0) {
     parts.push(`${rttMs} ms`);
+  }
+  if (jbMs >= 0) {
+    parts.push(`缓冲 ${jbMs}ms`);
+  }
+  if (decMs >= 0) {
+    parts.push(`解码 ${decMs}ms`);
   }
   if (mbps !== null) {
     const cap = session.capKbps && session.maxKbps && session.capKbps < session.maxKbps
@@ -522,6 +578,8 @@ async function updateStats(session) {
       hidden: Boolean(session.picture.hidden || session.picture.dataset.waiting === "true"),
       playErr: session.playError || "",
       link: session.viewerLink || "",
+      jbMs,
+      decMs,
     });
   }
 }
@@ -534,7 +592,7 @@ function monitorSession(session) {
     clearTimeout(session.recoveryTimer);
     switch (session.peer.connectionState) {
       case "connected":
-        session.statusLabel = session.hasFrame ? "已连接" : "等待画面";
+        session.statusLabel = session.hasFrame ? (isMicActive(session) ? "已连接 · 语音已通" : "已连接") : "等待画面";
         session.statusLive = session.hasFrame;
         if (!session.statsTimer) {
           session.statsTimer = setInterval(() => void updateStats(session), 1200);
@@ -575,6 +633,18 @@ function monitorSession(session) {
     if (!sessions.has(session.key)) {
       return;
     }
+    if (event.receiver) {
+      try {
+        if ("playoutDelayHint" in event.receiver) {
+          event.receiver.playoutDelayHint = 0;
+        }
+        if ("jitterBufferTarget" in event.receiver) {
+          event.receiver.jitterBufferTarget = 0;
+        }
+      } catch {
+        // Ignore unsupported low-latency receiver hints.
+      }
+    }
     if (event.track.kind === "audio") {
       receiveAudio(session, event.track);
     } else if (event.track.kind === "video") {
@@ -598,6 +668,8 @@ function monitorSession(session) {
         endSession(session, message.message);
       } else if (message.type === "audio-error") {
         audioError(session, message.message);
+      } else if (message.type === "mic-error") {
+        micError(session, message.message);
       } else if (message.type === "stream") {
         session.capKbps = Number(message.kbps) || 0;
         session.maxKbps = Number(message.maxKbps) || 0;
@@ -616,7 +688,11 @@ function monitorSession(session) {
             updateFiles(session, { supported: session.filesSupported });
             updateInbox(session, { supported: session.fileReceiveSupported });
           }
-          updateAudio(session, { supported: message.audio === true });
+          updateAudio(session, {
+            supported: message.audio === true,
+            micSupported: message.mic === true,
+            micDevice: typeof message.micDevice === "string" ? message.micDevice : "",
+          });
         }
         clipboardMessage(session.control, message, event.data);
       }
@@ -742,7 +818,26 @@ async function connect(invite, preset, meta = {}) {
 
   try {
     const transceiver = peer.addTransceiver("video", { direction: "recvonly" });
-    peer.addTransceiver("audio", { direction: "recvonly" });
+    const { track: micTrack, error: micErr } = await acquireMicTrack();
+    if (!sessions.has(session.key)) {
+      releaseMicTrack(micTrack);
+      return;
+    }
+    updateAudio(session, { micTrack, micAcquireError: micErr });
+    const audioTransceiver = micTrack
+      ? peer.addTransceiver(micTrack, { direction: "sendrecv" })
+      : peer.addTransceiver("audio", { direction: "recvonly" });
+    const audioCaps = globalThis.RTCRtpSender?.getCapabilities?.("audio");
+    if (audioCaps && audioTransceiver.setCodecPreferences) {
+      const opusOnly = audioCaps.codecs.filter((codec) => codec.mimeType.toLowerCase() === "audio/opus");
+      if (opusOnly.length) {
+        try {
+          audioTransceiver.setCodecPreferences(opusOnly);
+        } catch {
+          // Keep default audio codecs if preference filtering is unsupported.
+        }
+      }
+    }
     const capabilities = globalThis.RTCRtpReceiver?.getCapabilities?.("video");
     if (capabilities && transceiver.setCodecPreferences) {
       // Keep video/rtx alongside video/h264 so Chromium/WebView2 negotiates
@@ -856,9 +951,21 @@ function sendPosition(type, position, fields = {}, reliable = false) {
 }
 
 function discardMove() {
-  cancelAnimationFrame(moveFrame);
-  moveFrame = 0;
+  clearTimeout(moveTimer);
+  moveTimer = 0;
   pendingMove = null;
+}
+
+function flushPendingMove() {
+  moveTimer = 0;
+  if (!pendingMove || !captured) {
+    pendingMove = null;
+    return;
+  }
+  const pos = pendingMove;
+  pendingMove = null;
+  lastMoveSent = performance.now();
+  sendPosition("move", pos, {}, Boolean(pressedButtons.size));
 }
 
 function flushDrag() {
@@ -972,12 +1079,15 @@ window.addEventListener("pointermove", (event) => {
     }
     pendingMove = position;
   }
-  if (!moveFrame) {
-    moveFrame = requestAnimationFrame(() => {
-      moveFrame = 0;
-      sendPosition("move", pendingMove, {}, Boolean(pressedButtons.size));
-      pendingMove = null;
-    });
+  if (pendingMove) {
+    const now = performance.now();
+    const elapsed = now - lastMoveSent;
+    if (elapsed >= 6) {
+      clearTimeout(moveTimer);
+      flushPendingMove();
+    } else if (!moveTimer) {
+      moveTimer = setTimeout(flushPendingMove, Math.max(1, Math.ceil(6 - elapsed)));
+    }
   }
 });
 
@@ -1027,6 +1137,58 @@ screen.addEventListener("wheel", (event) => {
   }
 }, { passive: false });
 
+function showSwitchToast(message) {
+  if (!switchFeedback) {
+    return;
+  }
+  clearTimeout(switchToastTimer);
+  switchFeedback.textContent = message;
+  switchFeedback.hidden = !message;
+  if (message) {
+    switchToastTimer = setTimeout(() => {
+      switchFeedback.hidden = true;
+    }, 1800);
+  }
+}
+
+function switchSession(delta) {
+  const list = [...sessions.values()];
+  if (list.length === 0) {
+    return;
+  }
+  if (list.length === 1) {
+    if (active !== list[0]) {
+      activateSession(list[0]);
+      showSwitchToast(`已切换至 ${list[0].name}`);
+    } else {
+      showSwitchToast("当前仅连接了 1 台设备");
+    }
+    return;
+  }
+  const currentIdx = list.indexOf(active);
+  const nextIdx = currentIdx < 0
+    ? (delta < 0 ? list.length - 1 : 0)
+    : (currentIdx + delta + list.length) % list.length;
+  const target = list[nextIdx];
+  activateSession(target);
+  showSwitchToast(`已切换至 ${target.name}（${nextIdx + 1}/${list.length}）`);
+}
+
+onSwitchShortcutsChange((next) => {
+  switchShortcuts = next;
+  if (shortcutSwitchKeys) {
+    shortcutSwitchKeys.textContent = formatShortcutPair(next.prev, next.next);
+  }
+});
+syncNativeSwitchShortcuts(switchShortcuts);
+
+window.__linzhuoSwitchSession = (direction) => {
+  if (isShortcutRecording()) {
+    return;
+  }
+  switchSession(direction === "prev" ? -1 : 1);
+};
+
 window.__linzhuoNativeKey = (code, down) => {
   if (!captured || !code || clipboardReading()) {
     return;
@@ -1061,6 +1223,22 @@ window.addEventListener("keydown", (event) => {
       releaseInput();
     }
     return;
+  }
+  if (!isShortcutRecording() && sessions.size > 0 && !isEditableTarget(event.target)) {
+    if (matchesShortcut(event, switchShortcuts.prev)) {
+      event.preventDefault();
+      if (!event.repeat) {
+        switchSession(-1);
+      }
+      return;
+    }
+    if (matchesShortcut(event, switchShortcuts.next)) {
+      event.preventDefault();
+      if (!event.repeat) {
+        switchSession(1);
+      }
+      return;
+    }
   }
   if (!captured || !code || isEditableTarget(event.target)) {
     return;

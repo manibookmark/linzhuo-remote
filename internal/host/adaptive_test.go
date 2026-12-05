@@ -53,22 +53,28 @@ func TestBitrateControllerStepsDownOnLossAndRecovers(t *testing.T) {
 	if _, _, changed := c.observe(at(2), 0.2, false); changed {
 		t.Fatal("changed during warmup")
 	}
-	if _, _, changed := c.observe(at(6), 0.04, false); changed {
+	if _, _, changed := c.observe(at(6), 0.0, true); changed {
+		t.Fatal("zero-loss viewer freeze must not trigger an encoder restart")
+	}
+	if _, _, changed := c.observe(at(8), 0.0, true); changed {
+		t.Fatal("repeated zero-loss viewer freezes must not trigger an encoder restart")
+	}
+	if _, _, changed := c.observe(at(10), 0.04, false); changed {
 		t.Fatal("a single moderate-loss window should not step down")
 	}
-	if level, _, changed := c.observe(at(8), 0.05, false); !changed || level != 1 {
+	if level, _, changed := c.observe(at(12), 0.05, false); !changed || level != 1 {
 		t.Fatalf("expected step down to level 1, got %d changed=%v", level, changed)
 	}
-	if level, _, changed := c.observe(at(14), 0.15, false); !changed || level != 2 {
+	if level, _, changed := c.observe(at(20), 0.15, false); !changed || level != 2 {
 		t.Fatalf("heavy loss should step down immediately, got %d", level)
 	}
-	for s := 16.0; s < 44; s += 2 {
+	for s := 22.0; s < 64; s += 2 {
 		if _, _, changed := c.observe(at(s), 0.0, false); changed {
 			t.Fatalf("stepped up too early at %.0fs", s)
 		}
 	}
-	if level, _, changed := c.observe(at(46), 0.0, false); !changed || level != 1 {
-		t.Fatalf("expected recovery to level 1 after 30 s clean, got %d changed=%v", level, changed)
+	if level, _, changed := c.observe(at(66), 0.0, false); !changed || level != 1 {
+		t.Fatalf("expected recovery to level 1 after 45 s clean, got %d changed=%v", level, changed)
 	}
 	if got := scaledBitrate(10000, 1); got != 7500 {
 		t.Fatalf("scaledBitrate = %d", got)

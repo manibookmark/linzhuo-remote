@@ -1,6 +1,11 @@
 import { initializeWake, updateWake } from "./wake.js";
 import { updateTargetShare } from "./file-inbox.js";
 import { initializeUpdates, setUpdateBusy } from "./updates.js";
+import {
+  formatShortcut, loadSwitchShortcuts, resetSwitchShortcuts,
+  sameShortcut, saveSwitchShortcuts, setShortcutRecording, shortcutFromEvent,
+  syncNativeSwitchShortcuts,
+} from "./shortcuts.js";
 
 export const desktopKey = new URLSearchParams(location.hash.slice(1)).get("desktop");
 const localBar = document.querySelector("#local-bar");
@@ -50,6 +55,14 @@ const closeSettingsBtn = document.querySelector("#close-settings");
 const settingsBackdrop = document.querySelector("#settings-backdrop");
 const quitAppBtn = document.querySelector("#app-quit");
 const openLogsBtn = document.querySelector("#open-logs");
+const micBadge = document.querySelector("#mic-badge");
+const micStatus = document.querySelector("#mic-status");
+const micActions = document.querySelector("#mic-actions");
+const openVBCableBtn = document.querySelector("#open-vbcable");
+const shortcutPrevBtn = document.querySelector("#shortcut-prev-btn");
+const shortcutNextBtn = document.querySelector("#shortcut-next-btn");
+const shortcutResetBtn = document.querySelector("#shortcut-reset");
+const shortcutError = document.querySelector("#shortcut-error");
 const autoStartRow = document.querySelector("#autostart-row");
 const autoStartToggle = document.querySelector("#autostart-toggle");
 const autoStartError = document.querySelector("#autostart-error");
@@ -84,12 +97,52 @@ let hostAction = "";
 let hostActionError = "";
 let initialized = false;
 let pageAvailable = true;
+let switchShortcuts = loadSwitchShortcuts();
+let recordingSlot = "";
+
+function renderShortcutControls() {
+  if (shortcutPrevBtn) {
+    shortcutPrevBtn.dataset.recording = String(recordingSlot === "prev");
+    shortcutPrevBtn.textContent = recordingSlot === "prev" ? "请按下快捷键…" : formatShortcut(switchShortcuts.prev);
+  }
+  if (shortcutNextBtn) {
+    shortcutNextBtn.dataset.recording = String(recordingSlot === "next");
+    shortcutNextBtn.textContent = recordingSlot === "next" ? "请按下快捷键…" : formatShortcut(switchShortcuts.next);
+  }
+}
+
+function stopShortcutRecording(clearErr = false) {
+  if (recordingSlot) {
+    recordingSlot = "";
+    setShortcutRecording(false);
+    renderShortcutControls();
+  }
+  if (clearErr) {
+    showMessage(shortcutError);
+  }
+}
+
+function beginShortcutRecording(slot) {
+  if (recordingSlot === slot) {
+    stopShortcutRecording(true);
+    return;
+  }
+  recordingSlot = slot;
+  setShortcutRecording(true);
+  showMessage(shortcutError);
+  renderShortcutControls();
+}
 
 function setSettingsOpen(open) {
   if (settingsBackdrop) {
     settingsBackdrop.hidden = !open;
     if (open) {
+      switchShortcuts = loadSwitchShortcuts();
+      renderShortcutControls();
+      showMessage(shortcutError);
       void syncAutoStart();
+    } else {
+      stopShortcutRecording(true);
     }
   }
 }
@@ -308,6 +361,19 @@ function render() {
     }
   }
   showMessage(discoveryError, status.discoveryError);
+  if (micBadge && micStatus && micActions) {
+    if (status.micDevice) {
+      micBadge.textContent = "已就绪";
+      micBadge.style.color = "var(--success)";
+      micStatus.textContent = `已检测到虚拟麦克风驱动（${status.micDevice}）。被控时自动接收主控端麦克风输入，断开或切换窗口后自动恢复原麦克风。`;
+      micActions.hidden = true;
+    } else {
+      micBadge.textContent = "未安装驱动";
+      micBadge.style.color = "var(--warning)";
+      micStatus.textContent = "本机作为被控端接收主控电脑语音输入时，需要安装免费虚拟声卡驱动 VB-Audio Virtual Cable（安装后无需重启邻桌即可自动识别）。";
+      micActions.hidden = false;
+    }
+  }
   renderIncoming(status.request);
   updateWake(status);
   updateTargetShare(status, desktopKey);
@@ -526,6 +592,30 @@ export function initializeDesktop(connect, selectConnected = null) {
   });
 
   document.addEventListener("keydown", (event) => {
+    if (recordingSlot) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.code === "Escape") {
+        stopShortcutRecording(true);
+        return;
+      }
+      const parsed = shortcutFromEvent(event);
+      if (parsed.ignore) {
+        return;
+      }
+      if (parsed.error) {
+        showMessage(shortcutError, parsed.error);
+        return;
+      }
+      const otherSlot = recordingSlot === "prev" ? "next" : "prev";
+      if (sameShortcut(parsed.spec, switchShortcuts[otherSlot])) {
+        showMessage(shortcutError, "上一个与下一个设备的快捷键不能相同");
+        return;
+      }
+      switchShortcuts = saveSwitchShortcuts({ ...switchShortcuts, [recordingSlot]: parsed.spec });
+      stopShortcutRecording(true);
+      return;
+    }
     if (event.key === "Escape") {
       if (settingsBackdrop && !settingsBackdrop.hidden) {
         setSettingsOpen(false);
@@ -534,9 +624,20 @@ export function initializeDesktop(connect, selectConnected = null) {
         setManualOpen(false);
       }
     }
-  });
+  }, true);
   quitAppBtn?.addEventListener("click", () => windowAction("quit"));
   openLogsBtn?.addEventListener("click", () => windowAction("open-logs"));
+  openVBCableBtn?.addEventListener("click", () => windowAction("open-vbcable"));
+  shortcutPrevBtn?.addEventListener("click", () => beginShortcutRecording("prev"));
+  shortcutNextBtn?.addEventListener("click", () => beginShortcutRecording("next"));
+  shortcutResetBtn?.addEventListener("click", () => {
+    switchShortcuts = resetSwitchShortcuts();
+    stopShortcutRecording(true);
+    renderShortcutControls();
+  });
+  renderShortcutControls();
+  syncNativeSwitchShortcuts(switchShortcuts);
+  window.addEventListener("load", () => syncNativeSwitchShortcuts(switchShortcuts), { once: true });
   autoStartToggle?.addEventListener("change", async () => {
     if (!desktopKey || typeof window.linzhuoAutoStart !== "function") {
       return;

@@ -37,6 +37,7 @@ type Options struct {
 	approvals bool
 	downloads string
 	audio     audioCaptureFunc
+	mic       micStartFunc
 	onSession func(connected bool, problem string)
 }
 

@@ -10,12 +10,42 @@ import (
 )
 
 var (
-	ffmpegJobOnce sync.Once
-	ffmpegJob     windows.Handle
+	ffmpegJobOnce   sync.Once
+	ffmpegJob       windows.Handle
+	winmmDLL        = windows.NewLazySystemDLL("winmm.dll")
+	timeBeginPeriod = winmmDLL.NewProc("timeBeginPeriod")
+	timeEndPeriod   = winmmDLL.NewProc("timeEndPeriod")
 )
 
 func configureFFmpegProcess(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	// Run screen capture and hardware encoding at HIGH_PRIORITY_CLASS so heavy
+	// CPU/GPU apps on the host never starve remote desktop frame delivery.
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: windows.CREATE_NO_WINDOW | windows.HIGH_PRIORITY_CLASS,
+	}
+}
+
+// BoostAppPriority elevates the Linzhuo desktop process slightly above normal
+// so WebRTC packet forwarding, audio, and input injection stay responsive when
+// the host PC is under heavy CPU load.
+func BoostAppPriority() {
+	_ = windows.SetPriorityClass(windows.CurrentProcess(), windows.ABOVE_NORMAL_PRIORITY_CLASS)
+}
+
+// beginLowLatencyTimer switches the Windows multimedia timer from the default
+// 15.6 ms tick to 1 ms while a capture session is active, eliminating hidden
+// sleep jitter in packet pacing and audio loops.
+func beginLowLatencyTimer() func() {
+	if timeBeginPeriod.Find() != nil || timeEndPeriod.Find() != nil {
+		return func() {}
+	}
+	ret, _, _ := timeBeginPeriod.Call(1)
+	if ret != 0 {
+		return func() {}
+	}
+	return func() {
+		_, _, _ = timeEndPeriod.Call(1)
+	}
 }
 
 // attachFFmpegProcess binds spawned FFmpeg processes to a Windows Job Object

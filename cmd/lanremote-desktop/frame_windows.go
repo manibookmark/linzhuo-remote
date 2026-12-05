@@ -129,6 +129,8 @@ func installWindowFrame(window webview.WebView) error {
 				logPath := desktopLogPath(cache)
 				_ = exec.Command("explorer.exe", "/select,"+logPath).Start()
 			}
+		case "open-vbcable":
+			_ = exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", "https://vb-audio.com/Cable/").Start()
 		case "drag":
 			var point struct{ x, y int32 }
 			if success, _, _ := getCursorPos.Call(uintptr(unsafe.Pointer(&point))); success != 0 {

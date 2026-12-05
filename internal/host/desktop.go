@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -34,16 +35,19 @@ type DesktopStatus struct {
 	Devices         []discovery.Device       `json:"devices"`
 	Request         *ApprovalRequest         `json:"request,omitempty"`
 	DiscoveryError  string                   `json:"discoveryError,omitempty"`
+	MicDevice       string                   `json:"micDevice,omitempty"`
 }
 
 // Desktop manages the discoverable host listener and its current session.
 type Desktop struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	name   string
-	mu     sync.Mutex
-	run    *desktopRun
-	status DesktopStatus
+	ctx        context.Context
+	cancel     context.CancelFunc
+	name       string
+	mu         sync.Mutex
+	run        *desktopRun
+	status     DesktopStatus
+	micChecked time.Time
+	micDevice  string
 }
 
 type desktopRun struct {
@@ -69,7 +73,17 @@ func (d *Desktop) Status() DesktopStatus {
 	if d.run != nil && d.run.ctx.Err() == nil {
 		listener, search = d.run.host, d.run.search
 	}
+	needMicRefresh := d.micChecked.IsZero() || time.Since(d.micChecked) >= 5*time.Second
+	micDevice := d.micDevice
 	d.mu.Unlock()
+	if needMicRefresh {
+		micDevice = capture.MicDeviceName()
+		d.mu.Lock()
+		d.micDevice = micDevice
+		d.micChecked = time.Now()
+		d.mu.Unlock()
+	}
+	status.MicDevice = micDevice
 	if search != nil {
 		status.Devices = search.Devices()
 	}

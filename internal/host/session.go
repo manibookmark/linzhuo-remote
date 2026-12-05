@@ -32,6 +32,13 @@ type session struct {
 	audioMu     sync.Mutex
 	audioRun    *sessionAudio
 	audioClock  audioRTPClock
+	micOpMu     sync.Mutex
+	micWantMu   sync.Mutex
+	micWant     bool
+	micChannel  *webrtc.DataChannel
+	micSinkMu   sync.RWMutex
+	micSink     micSink
+	micPkts     atomic.Uint64
 	connected   chan struct{}
 	control     chan *webrtc.DataChannel
 	channelMu   sync.Mutex
@@ -86,6 +93,7 @@ func (s *session) negotiate(parent context.Context, offer webrtc.SessionDescript
 		}
 	})
 	pc.OnDataChannel(s.handleChannel)
+	pc.OnTrack(s.handleRemoteTrack)
 	if err := pc.SetRemoteDescription(offer); err != nil {
 		return empty, err
 	}
@@ -138,6 +146,7 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 	switch channel.Label() {
 	case "control":
 		channel.OnOpen(func() {
+			micAvailable, micDevice := s.host.micInfo()
 			capabilities := struct {
 				Type            string `json:"type"`
 				Clipboard       bool   `json:"clipboard"`
@@ -146,8 +155,10 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 				Files           bool   `json:"files"`
 				FileReceive     bool   `json:"fileReceive"`
 				Audio           bool   `json:"audio"`
+				Mic             bool   `json:"mic"`
+				MicDevice       string `json:"micDevice,omitempty"`
 				HostLink        string `json:"hostLink"`
-			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, string(s.host.link)}
+			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, micAvailable, micDevice, string(s.host.link)}
 			payload, _ := json.Marshal(capabilities)
 			_ = channel.SendText(string(payload))
 			s.controlDC.Store(channel)
@@ -168,6 +179,7 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 			if json.Unmarshal(message.Data, &header) != nil ||
 				s.handleClipboard(channel, clipboard, header, message.Data) ||
 				s.handleAudio(channel, header.Type, len(message.Data)) ||
+				s.handleMic(channel, header.Type, len(message.Data)) ||
 				s.handleTelemetry(header.Type, message.Data) {
 				return
 			}
@@ -289,6 +301,8 @@ func (s *session) handleTelemetry(msgType string, data []byte) bool {
 		Proto    string  `json:"proto"`
 		PlayErr  string  `json:"playErr"`
 		Link     string  `json:"link"`
+		JBMs     int     `json:"jbMs"`
+		DecMs    int     `json:"decMs"`
 	}
 	if json.Unmarshal(data, &t) != nil {
 		return true
@@ -299,9 +313,9 @@ func (s *session) handleTelemetry(msgType string, data []byte) bool {
 	}
 	if s.host.logger != nil {
 		s.host.logger.Printf(
-			"[viewer-rx] link=%s proto=%s res=%s fps=%d rxPkts=%d lost=%d rtx=%d dec=%d kf=%d drop=%d freeze=%d rtt=%dms mbps=%.1f nack=%d pli=%d impl=%q rs=%d paused=%v hidden=%v err=%q",
+			"[viewer-rx] link=%s proto=%s res=%s fps=%d rxPkts=%d lost=%d rtx=%d dec=%d kf=%d drop=%d freeze=%d rtt=%dms jb=%dms decMs=%dms mbps=%.1f nack=%d pli=%d impl=%q rs=%d paused=%v hidden=%v err=%q",
 			t.Link, t.Proto, t.Res, t.FPS, t.RxPkts, t.Lost, t.RTX, t.Decoded, t.KF, t.Dropped, t.Freezes,
-			t.RTTMs, t.Mbps, t.Nack, t.PLI, t.Dec, t.RS, t.Paused, t.Hidden, t.PlayErr,
+			t.RTTMs, t.JBMs, t.DecMs, t.Mbps, t.Nack, t.PLI, t.Dec, t.RS, t.Paused, t.Hidden, t.PlayErr,
 		)
 	}
 	return true
@@ -566,6 +580,7 @@ func (s *session) sendCaptureError() {
 func (s *session) close() {
 	s.cancel()
 	s.stopAudio()
+	s.stopMic()
 	s.eventMu.Lock()
 	s.host.input.ReleaseAll()
 	s.eventMu.Unlock()

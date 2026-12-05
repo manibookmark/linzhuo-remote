@@ -954,6 +954,25 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
 .toast-feedback[data-error="true"],
 #audio-feedback { color: #ffbbc3; }
 
+.switch-toast {
+  position: absolute;
+  z-index: 15;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 16px;
+  border: 1px solid rgba(154, 178, 218, 0.28);
+  border-radius: 999px;
+  background: rgba(16, 22, 33, 0.88);
+  backdrop-filter: blur(12px);
+  color: #f0f4fc;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+}
+
 .stream-telemetry {
   position: absolute;
   z-index: 11;
@@ -1073,6 +1092,50 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
   accent-color: var(--accent);
   cursor: pointer;
 }
+
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.shortcut-row-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.shortcut-key-btn {
+  min-height: 28px;
+  min-width: 112px;
+  padding: 0 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+}
+.shortcut-key-btn:hover {
+  border-color: var(--focus);
+  background: var(--surface-hover);
+}
+.shortcut-key-btn[data-recording="true"] {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+  color: var(--accent-text);
+  font-family: inherit;
+}
+#shortcut-error { margin-top: 8px; }
 
 /* ===== Incoming Request Card ===== */
 .incoming {

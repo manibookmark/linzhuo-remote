@@ -18,6 +18,7 @@ import (
 	"github.com/jchv/go-webview2/webviewloader"
 	"golang.org/x/sys/windows"
 
+	"lanremote/internal/capture"
 	"lanremote/internal/host"
 	"lanremote/internal/input"
 	"lanremote/internal/update"
@@ -61,6 +62,8 @@ func run() error {
 	if err := os.MkdirAll(profile, 0700); err != nil {
 		return fmt.Errorf("无法准备本机应用目录：%w", err)
 	}
+	ensureWebViewMediaArg()
+	capture.BoostAppPriority()
 	if dpi := user32.NewProc("SetProcessDpiAwarenessContext"); dpi.Find() == nil {
 		const perMonitorV2 = ^uintptr(3)
 		_, _, _ = dpi.Call(perMonitorV2)
@@ -164,6 +167,21 @@ func showError(message string) {
 
 func desktopLogPath(cache string) string {
 	return filepath.Join(cache, "Linzhuo", "logs", "linzhuo.log")
+}
+
+// ensureWebViewMediaArg auto-grants WebView2 media stream requests to the real
+// system microphone so remote voice input activates seamlessly without a popup.
+func ensureWebViewMediaArg() {
+	const flag = "--use-fake-ui-for-media-stream"
+	current := os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+	if strings.Contains(current, flag) {
+		return
+	}
+	if strings.TrimSpace(current) == "" {
+		_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", flag)
+		return
+	}
+	_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", current+" "+flag)
 }
 
 func initDesktopLog(cache string) func() {

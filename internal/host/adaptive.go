@@ -67,16 +67,18 @@ func newBitrateController(startLevel int, now time.Time) *bitrateController {
 }
 
 // observe evaluates one ~2 s window. loss is the fraction of packets the
-// receiver reported lost (0-1); stalled reports viewer-side freezes. It returns
-// the new level and a human readable reason when the level changes.
+// receiver reported lost (0-1); stalled reports viewer-side freezes.
+// Because changing FFmpeg bitrate requires restarting the encoder process,
+// never step down on zero-loss viewer freezes (which usually come from host
+// load or static frames and are made far worse by an encoder restart).
 func (c *bitrateController) observe(now time.Time, loss float64, stalled bool) (int, string, bool) {
 	if now.Before(c.warmupEnd) {
 		return c.level, "", false
 	}
-	bad := loss >= 0.03 || stalled
+	bad := loss >= 0.04 || (stalled && loss >= 0.02)
 	if !bad {
 		c.badWindows = 0
-		if loss >= 0.01 {
+		if loss >= 0.015 {
 			c.cleanSince = now
 		}
 	} else {
@@ -85,15 +87,15 @@ func (c *bitrateController) observe(now time.Time, loss float64, stalled bool) (
 	}
 	last := len(bitrateLevels) - 1
 	switch {
-	case c.level < last && (loss >= 0.10 || c.badWindows >= 2):
+	case c.level < last && (loss >= 0.12 || c.badWindows >= 2):
 		c.level++
 		c.badWindows = 0
-		c.lastChange, c.cleanSince, c.warmupEnd = now, now, now.Add(5*time.Second)
+		c.lastChange, c.cleanSince, c.warmupEnd = now, now, now.Add(6*time.Second)
 		return c.level, fmt.Sprintf("丢包 %.1f%% 卡顿=%v", loss*100, stalled), true
-	case c.level > 0 && now.Sub(c.cleanSince) >= 30*time.Second && now.Sub(c.lastChange) >= 30*time.Second:
+	case c.level > 0 && now.Sub(c.cleanSince) >= 45*time.Second && now.Sub(c.lastChange) >= 45*time.Second:
 		c.level--
-		c.lastChange, c.cleanSince, c.warmupEnd = now, now, now.Add(5*time.Second)
-		return c.level, "网络稳定 30 秒", true
+		c.lastChange, c.cleanSince, c.warmupEnd = now, now, now.Add(6*time.Second)
+		return c.level, "网络稳定 45 秒", true
 	}
 	return c.level, "", false
 }

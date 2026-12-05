@@ -17,7 +17,11 @@ import (
 func StartDesktop(ctx context.Context) (launchURL string, stop func(), err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	desktop := &desktopEndpoints{key: rand.Text(), host: host.NewDesktop(ctx)}
-	server, listener, origin, err := localServer(0, desktop)
+	const preferredDesktopPort = 48733
+	server, listener, origin, err := localServer(preferredDesktopPort, desktop)
+	if err != nil {
+		server, listener, origin, err = localServer(0, desktop)
+	}
 	if err != nil {
 		cancel()
 		desktop.host.Close()

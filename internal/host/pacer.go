@@ -20,13 +20,13 @@ type burstPacer struct {
 
 func newBurstPacer(wired bool) *burstPacer {
 	if wired {
-		// Gigabit Ethernet absorbs keyframe bursts; only smooth very large ones.
-		return &burstPacer{freeBurst: 32, chunkSize: 16, interval: time.Millisecond}
+		// Gigabit Ethernet absorbs full keyframes without queueing; only smooth extreme bursts.
+		return &burstPacer{freeBurst: 120, chunkSize: 32, interval: 500 * time.Microsecond}
 	}
 	return &burstPacer{
-		freeBurst: 12,
-		chunkSize: 8,
-		interval:  1500 * time.Microsecond,
+		freeBurst: 16,
+		chunkSize: 10,
+		interval:  time.Millisecond,
 	}
 }
 

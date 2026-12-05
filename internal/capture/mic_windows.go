@@ -1,0 +1,636 @@
+package capture
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"github.com/go-ole/go-ole"
+	"github.com/moutend/go-wca/pkg/wca"
+	"golang.org/x/sys/windows"
+)
+
+// VirtualMicInfo describes a paired virtual loopback audio cable on Windows
+// (for example VB-Audio Virtual Cable: "CABLE Input" -> "CABLE Output").
+type VirtualMicInfo struct {
+	Name        string
+	RenderID    string
+	RenderName  string
+	CaptureID   string
+	CaptureName string
+}
+
+type wasapiEndpointDesc struct {
+	id   string
+	name string
+}
+
+var (
+	clsidPolicyConfigClient = ole.NewGUID("{870af99c-171d-4f9e-af0d-e63df40c2bc9}")
+	iidPolicyConfig         = ole.NewGUID("{f8679f50-850a-41cf-9c72-430f290290c8}")
+)
+
+// iPolicyConfig matches Windows' undocumented IPolicyConfig COM vtable used to
+// switch the default recording endpoint during remote microphone forwarding.
+type iPolicyConfig struct {
+	ole.IUnknown
+}
+
+type iPolicyConfigVtbl struct {
+	ole.IUnknownVtbl
+	GetMixFormat          uintptr
+	GetDeviceFormat       uintptr
+	ResetDeviceFormat     uintptr
+	SetDeviceFormat       uintptr
+	GetProcessingPeriod   uintptr
+	SetProcessingPeriod   uintptr
+	GetShareMode          uintptr
+	SetShareMode          uintptr
+	GetPropertyValue      uintptr
+	SetPropertyValue      uintptr
+	SetDefaultEndpoint    uintptr
+	SetEndpointVisibility uintptr
+}
+
+func (p *iPolicyConfig) setDefaultEndpoint(deviceID string, role uint32) error {
+	ptr, err := windows.UTF16PtrFromString(deviceID)
+	if err != nil {
+		return err
+	}
+	vtbl := (*iPolicyConfigVtbl)(unsafe.Pointer(p.RawVTable))
+	hr, _, _ := syscall.SyscallN(vtbl.SetDefaultEndpoint, uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(ptr)), uintptr(role))
+	if int32(hr) < 0 {
+		return ole.NewError(hr)
+	}
+	return nil
+}
+
+// MicAvailable reports whether a supported virtual microphone cable is installed.
+func MicAvailable() bool {
+	_, ok := FindVirtualMic()
+	return ok
+}
+
+// MicDeviceName returns the friendly name of the detected virtual mic driver, or "".
+func MicDeviceName() string {
+	info, ok := FindVirtualMic()
+	if !ok {
+		return ""
+	}
+	return info.Name
+}
+
+// MicRenderDeviceID returns the WASAPI render endpoint ID used to feed the virtual mic, or "".
+func MicRenderDeviceID() string {
+	info, ok := FindVirtualMic()
+	if !ok {
+		return ""
+	}
+	return info.RenderID
+}
+
+// FindVirtualMic inspects active Windows audio endpoints for a loopback virtual
+// audio cable (VB-Audio Virtual Cable, VB-Cable A-D, or Virtual Audio Cable).
+func FindVirtualMic() (VirtualMicInfo, bool) {
+	var info VirtualMicInfo
+	var ok bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		if err := coInitMultithreaded(); err != nil {
+			return
+		}
+		defer ole.CoUninitialize()
+		info, ok = findVirtualMicCOM()
+	}()
+	<-done
+	return info, ok
+}
+
+func coInitMultithreaded() error {
+	if err := ole.CoInitializeEx(0, ole.COINIT_MULTITHREADED); err != nil {
+		var result *ole.OleError
+		if !errors.As(err, &result) || result.Code() != 1 { // S_FALSE
+			return err
+		}
+	}
+	return nil
+}
+
+func findVirtualMicCOM() (VirtualMicInfo, bool) {
+	const inprocServer = 1
+	var enumerator *wca.IMMDeviceEnumerator
+	if err := wca.CoCreateInstance(wca.CLSID_MMDeviceEnumerator, 0, inprocServer, wca.IID_IMMDeviceEnumerator, &enumerator); err != nil {
+		return VirtualMicInfo{}, false
+	}
+	defer enumerator.Release()
+	renders := listEndpoints(enumerator, wca.ERender)
+	captures := listEndpoints(enumerator, wca.ECapture)
+	return matchVirtualMicPair(renders, captures)
+}
+
+func listEndpoints(enumerator *wca.IMMDeviceEnumerator, flow uint32) []wasapiEndpointDesc {
+	var collection *wca.IMMDeviceCollection
+	if err := enumerator.EnumAudioEndpoints(flow, wca.DEVICE_STATE_ACTIVE, &collection); err != nil || collection == nil {
+		return nil
+	}
+	defer collection.Release()
+	var count uint32
+	if err := collection.GetCount(&count); err != nil {
+		return nil
+	}
+	result := make([]wasapiEndpointDesc, 0, count)
+	for i := range count {
+		var dev *wca.IMMDevice
+		if err := collection.Item(i, &dev); err != nil || dev == nil {
+			continue
+		}
+		var id string
+		_ = dev.GetId(&id)
+		name := endpointFriendlyName(dev)
+		dev.Release()
+		if id != "" && name != "" {
+			result = append(result, wasapiEndpointDesc{id: id, name: name})
+		}
+	}
+	return result
+}
+
+func endpointFriendlyName(dev *wca.IMMDevice) string {
+	var store *wca.IPropertyStore
+	if err := dev.OpenPropertyStore(wca.STGM_READ, &store); err != nil || store == nil {
+		return ""
+	}
+	defer store.Release()
+	var pv wca.PROPVARIANT
+	if err := store.GetValue(&wca.PKEY_Device_FriendlyName, &pv); err != nil {
+		return ""
+	}
+	return pv.String()
+}
+
+// matchVirtualMicPair pairs a virtual audio cable's playback (input) endpoint
+// with its recording (output/microphone) endpoint.
+func matchVirtualMicPair(renders, captures []wasapiEndpointDesc) (VirtualMicInfo, bool) {
+	// Priority 1: Standard VB-Audio Virtual Cable (including renamed capture endpoints
+	// such as "XLive Studio (VB-Audio Virtual Cable)" as well as default "CABLE Output").
+	if info, ok := matchByDriver(renders, captures, "VB-Audio Virtual Cable",
+		func(r string) int {
+			if !strings.Contains(r, "vb-audio virtual cable") {
+				return 0
+			}
+			if strings.Contains(r, "cable input") && !strings.Contains(r, "16ch") {
+				return 3
+			}
+			if strings.Contains(r, "cable in") {
+				return 2
+			}
+			return 1
+		},
+		func(c string) int {
+			if !strings.Contains(c, "vb-audio virtual cable") {
+				return 0
+			}
+			if strings.Contains(c, "cable output") {
+				return 3
+			}
+			return 2
+		},
+	); ok {
+		return info, true
+	}
+
+	// Priority 2: VB-Audio Cable A/B/C/D.
+	for _, letter := range []string{"a", "b", "c", "d"} {
+		tag := "vb-audio cable " + letter
+		if info, ok := matchByDriver(renders, captures, "VB-Audio Cable "+strings.ToUpper(letter),
+			func(r string) int {
+				if strings.Contains(r, tag) && strings.Contains(r, "input") {
+					return 2
+				}
+				return 0
+			},
+			func(c string) int {
+				if strings.Contains(c, tag) && strings.Contains(c, "output") {
+					return 2
+				}
+				return 0
+			},
+		); ok {
+			return info, true
+		}
+	}
+
+	// Priority 3: Muzychenko Virtual Audio Cable ("Line 1 (Virtual Audio Cable)").
+	if info, ok := matchByDriver(renders, captures, "Virtual Audio Cable",
+		func(r string) int {
+			if strings.Contains(r, "virtual audio cable") && strings.Contains(r, "line 1") {
+				return 2
+			}
+			return 0
+		},
+		func(c string) int {
+			if strings.Contains(c, "virtual audio cable") && strings.Contains(c, "line 1") {
+				return 2
+			}
+			return 0
+		},
+	); ok {
+		return info, true
+	}
+
+	return VirtualMicInfo{}, false
+}
+
+func matchByDriver(renders, captures []wasapiEndpointDesc, label string, scoreR, scoreC func(string) int) (VirtualMicInfo, bool) {
+	var bestR, bestC wasapiEndpointDesc
+	bestRS, bestCS := 0, 0
+	for _, r := range renders {
+		if s := scoreR(strings.ToLower(r.name)); s > bestRS {
+			bestRS, bestR = s, r
+		}
+	}
+	for _, c := range captures {
+		if s := scoreC(strings.ToLower(c.name)); s > bestCS {
+			bestCS, bestC = s, c
+		}
+	}
+	if bestRS == 0 || bestCS == 0 {
+		return VirtualMicInfo{}, false
+	}
+	return VirtualMicInfo{
+		Name:        label,
+		RenderID:    bestR.id,
+		RenderName:  bestR.name,
+		CaptureID:   bestC.id,
+		CaptureName: bestC.name,
+	}, true
+}
+
+func getDeviceByID(enumerator *wca.IMMDeviceEnumerator, flow uint32, id string) (*wca.IMMDevice, error) {
+	var collection *wca.IMMDeviceCollection
+	if err := enumerator.EnumAudioEndpoints(flow, wca.DEVICE_STATE_ACTIVE, &collection); err != nil {
+		return nil, err
+	}
+	defer collection.Release()
+	var count uint32
+	if err := collection.GetCount(&count); err != nil {
+		return nil, err
+	}
+	for i := range count {
+		var dev *wca.IMMDevice
+		if err := collection.Item(i, &dev); err != nil || dev == nil {
+			continue
+		}
+		var devID string
+		_ = dev.GetId(&devID)
+		if strings.EqualFold(devID, id) {
+			return dev, nil
+		}
+		dev.Release()
+	}
+	return nil, fmt.Errorf("audio endpoint %q not found", id)
+}
+
+func defaultEndpointID(enumerator *wca.IMMDeviceEnumerator, flow, role uint32) string {
+	var dev *wca.IMMDevice
+	if err := enumerator.GetDefaultAudioEndpoint(flow, role, &dev); err != nil || dev == nil {
+		return ""
+	}
+	defer dev.Release()
+	var id string
+	_ = dev.GetId(&id)
+	return id
+}
+
+func setDefaultEndpointRoles(deviceID string, roles ...uint32) error {
+	if deviceID == "" {
+		return nil
+	}
+	const inprocServer = 1
+	var policy *iPolicyConfig
+	if err := wca.CoCreateInstance(clsidPolicyConfigClient, 0, inprocServer, iidPolicyConfig, &policy); err != nil {
+		return err
+	}
+	defer policy.Release()
+	var lastErr error
+	for _, role := range roles {
+		if err := policy.setDefaultEndpoint(deviceID, role); err != nil {
+			lastErr = err
+		}
+	}
+	return lastErr
+}
+
+// MicSink decodes incoming Opus RTP packets from the controller and renders
+// them into the host's paired virtual microphone cable.
+type MicSink struct {
+	info      VirtualMicInfo
+	cancel    context.CancelFunc
+	udp       *net.UDPConn
+	target    *net.UDPAddr
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+// StartMicSink switches the host's default Windows recording endpoint to the
+// detected virtual microphone cable, starts an FFmpeg Opus RTP -> PCM decoder,
+// and streams PCM into the virtual cable until Close is called or ctx cancels.
+func StartMicSink(parent context.Context, ffmpeg string) (*MicSink, error) {
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
+	info, ok := FindVirtualMic()
+	if !ok {
+		return nil, errors.New("未检测到虚拟麦克风驱动（如 VB-Audio Virtual Cable）")
+	}
+
+	// Reserve a free loopback UDP port for FFmpeg's SDP/RTP input.
+	probe, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		return nil, fmt.Errorf("allocate mic RTP port: %w", err)
+	}
+	decPort := probe.LocalAddr().(*net.UDPAddr).Port
+	_ = probe.Close()
+
+	sender, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		return nil, fmt.Errorf("open mic RTP sender: %w", err)
+	}
+
+	ctx, cancel := context.WithCancel(parent)
+	sink := &MicSink{
+		info:   info,
+		cancel: cancel,
+		udp:    sender,
+		target: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: decPort},
+		done:   make(chan struct{}),
+	}
+
+	started := make(chan error, 1)
+	go sink.run(ctx, ffmpeg, decPort, started)
+	if err := <-started; err != nil {
+		cancel()
+		_ = sender.Close()
+		<-sink.done
+		return nil, err
+	}
+	return sink, nil
+}
+
+// WriteRTP feeds one raw Opus RTP packet from WebRTC into the virtual mic decoder.
+func (m *MicSink) WriteRTP(packet []byte) error {
+	if len(packet) < 12 || packet[0]>>6 != 2 {
+		return nil
+	}
+	buf := make([]byte, len(packet))
+	copy(buf, packet)
+	// Normalize dynamic Opus payload type to 111 to match the decoder SDP.
+	buf[1] = (buf[1] & 0x80) | audioPayloadType
+	_, err := m.udp.WriteToUDP(buf, m.target)
+	return err
+}
+
+// Info returns the virtual audio cable being used.
+func (m *MicSink) Info() VirtualMicInfo { return m.info }
+
+// Close stops microphone forwarding and restores the host's previous default mic.
+func (m *MicSink) Close() {
+	m.closeOnce.Do(func() {
+		m.cancel()
+		_ = m.udp.Close()
+		<-m.done
+	})
+}
+
+func (m *MicSink) run(ctx context.Context, ffmpeg string, decPort int, started chan<- error) {
+	defer close(m.done)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := coInitMultithreaded(); err != nil {
+		started <- fmt.Errorf("initialize Windows audio COM: %w", err)
+		return
+	}
+	defer ole.CoUninitialize()
+
+	const inprocServer = 1
+	var enumerator *wca.IMMDeviceEnumerator
+	if err := wca.CoCreateInstance(wca.CLSID_MMDeviceEnumerator, 0, inprocServer, wca.IID_IMMDeviceEnumerator, &enumerator); err != nil {
+		started <- fmt.Errorf("open Windows audio enumerator: %w", err)
+		return
+	}
+	defer enumerator.Release()
+
+	prevConsole := defaultEndpointID(enumerator, wca.ECapture, wca.EConsole)
+	prevComm := defaultEndpointID(enumerator, wca.ECapture, wca.ECommunications)
+
+	renderDev, err := getDeviceByID(enumerator, wca.ERender, m.info.RenderID)
+	if err != nil {
+		started <- err
+		return
+	}
+	defer renderDev.Release()
+
+	var client *wca.IAudioClient
+	if err := renderDev.Activate(wca.IID_IAudioClient, inprocServer, nil, &client); err != nil {
+		started <- fmt.Errorf("activate virtual mic cable: %w", err)
+		return
+	}
+	defer client.Release()
+
+	var wave *wca.WAVEFORMATEX
+	if err := client.GetMixFormat(&wave); err != nil || wave == nil {
+		started <- fmt.Errorf("get virtual mic cable format: %w", err)
+		return
+	}
+	defer windows.CoTaskMemFree(unsafe.Pointer(wave))
+
+	pcmFmt, err := audioPCMFormat(wave)
+	if err != nil {
+		started <- err
+		return
+	}
+	rate := int(wave.NSamplesPerSec)
+	channels := int(wave.NChannels)
+	frameBytes := int(wave.NBlockAlign)
+
+	const sharedMode = 0
+	// 60 ms shared buffer absorbs Wi-Fi jitter while staying responsive for voice.
+	if err := client.Initialize(sharedMode, wca.AUDCLNT_STREAMFLAGS_NOPERSIST, 600_000, 0, wave, nil); err != nil {
+		started <- fmt.Errorf("initialize virtual mic cable render: %w", err)
+		return
+	}
+	var bufferFrames uint32
+	if err := client.GetBufferSize(&bufferFrames); err != nil || bufferFrames == 0 {
+		started <- fmt.Errorf("query virtual mic buffer size: %w", err)
+		return
+	}
+	var renderClient *wca.IAudioRenderClient
+	if err := client.GetService(wca.IID_IAudioRenderClient, &renderClient); err != nil {
+		started <- fmt.Errorf("open virtual mic render client: %w", err)
+		return
+	}
+	defer renderClient.Release()
+
+	args := []string{
+		"-hide_banner", "-loglevel", "warning",
+		"-protocol_whitelist", "pipe,udp,rtp",
+		"-fflags", "nobuffer", "-flags", "low_delay",
+		"-probesize", "32", "-analyzeduration", "0",
+		"-f", "sdp", "-i", "pipe:0",
+		"-ar", strconv.Itoa(rate), "-ac", strconv.Itoa(channels),
+		"-f", pcmFmt, "pipe:1",
+	}
+	cmd := ffmpegCommand(ctx, ffmpeg, args...)
+	var diagnostics diagnosticTail
+	cmd.Stderr = &diagnostics
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		started <- err
+		return
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		started <- err
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		started <- fmt.Errorf("start Opus mic decoder: %w", err)
+		return
+	}
+	attachFFmpegProcess(cmd)
+	defer func() {
+		_ = cmd.Wait()
+	}()
+
+	sdp := fmt.Sprintf("v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=linzhuo-mic\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio %d RTP/AVP %d\r\na=rtpmap:%d opus/48000/2\r\n",
+		decPort, audioPayloadType, audioPayloadType)
+	if _, err := io.WriteString(stdin, sdp); err != nil {
+		_ = stdin.Close()
+		started <- fmt.Errorf("write mic SDP: %w", err)
+		return
+	}
+	_ = stdin.Close()
+
+	if err := client.Start(); err != nil {
+		started <- fmt.Errorf("start virtual mic cable playback: %w", err)
+		return
+	}
+	defer client.Stop()
+
+	// Switch Windows default recording endpoint to the virtual mic while active,
+	// and always restore the user's previous recording device on stop.
+	switchedDefault := false
+	if !strings.EqualFold(prevConsole, m.info.CaptureID) || !strings.EqualFold(prevComm, m.info.CaptureID) {
+		if err := setDefaultEndpointRoles(m.info.CaptureID, wca.EConsole, wca.EMultimedia, wca.ECommunications); err == nil {
+			switchedDefault = true
+			slog.Info("switched Windows default microphone to virtual cable", "mic", m.info.CaptureName, "prev", prevConsole)
+		} else {
+			slog.Warn("could not auto-switch default Windows microphone", "err", err)
+		}
+	}
+	defer func() {
+		if !switchedDefault {
+			return
+		}
+		if prevConsole != "" && !strings.EqualFold(prevConsole, m.info.CaptureID) {
+			_ = setDefaultEndpointRoles(prevConsole, wca.EConsole, wca.EMultimedia)
+		}
+		if prevComm != "" && !strings.EqualFold(prevComm, m.info.CaptureID) {
+			_ = setDefaultEndpointRoles(prevComm, wca.ECommunications)
+		}
+		slog.Info("restored previous Windows default microphone", "prev", prevConsole)
+	}()
+
+	started <- nil
+
+	// Stream decoded PCM chunks (~10 ms each) into the WASAPI render buffer.
+	chunkFrames := max(rate/100, 1)
+	buf := make([]byte, chunkFrames*frameBytes)
+	var carry []byte
+	for ctx.Err() == nil {
+		n, readErr := stdout.Read(buf)
+		if n > 0 {
+			data := buf[:n]
+			if len(carry) > 0 {
+				carry = append(carry, data...)
+				data = carry
+			}
+			usable := (len(data) / frameBytes) * frameBytes
+			if usable > 0 {
+				if err := writeWASAPIFrames(ctx, client, renderClient, bufferFrames, frameBytes, data[:usable]); err != nil {
+					break
+				}
+			}
+			rem := len(data) - usable
+			if rem > 0 {
+				carry = append(carry[:0], data[usable:]...)
+			} else {
+				carry = carry[:0]
+			}
+		}
+		if readErr != nil {
+			break
+		}
+	}
+	if ctx.Err() == nil && len(diagnostics) > 0 {
+		slog.Warn("virtual mic decoder exited", "stderr", strings.TrimSpace(string(diagnostics)))
+	}
+}
+
+func writeWASAPIFrames(ctx context.Context, client *wca.IAudioClient, render *wca.IAudioRenderClient, bufferFrames uint32, frameBytes int, pcm []byte) error {
+	offset := 0
+	totalFrames := len(pcm) / frameBytes
+	stalled := 0
+	for offset < totalFrames {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var padding uint32
+		if err := client.GetCurrentPadding(&padding); err != nil {
+			return err
+		}
+		avail := int(bufferFrames - padding)
+		if avail <= 0 {
+			stalled++
+			// Prevent sustained clock drift between controller and host from
+			// accumulating multi-second latency in the FFmpeg pipe.
+			if stalled > 6 {
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(4 * time.Millisecond):
+				continue
+			}
+		}
+		stalled = 0
+		toWrite := min(avail, totalFrames-offset)
+		var dst *byte
+		if err := render.GetBuffer(uint32(toWrite), &dst); err != nil {
+			return err
+		}
+		byteCount := toWrite * frameBytes
+		copy(unsafe.Slice(dst, byteCount), pcm[offset*frameBytes:offset*frameBytes+byteCount])
+		if err := render.ReleaseBuffer(uint32(toWrite), 0); err != nil {
+			return err
+		}
+		offset += toWrite
+	}
+	return nil
+}
