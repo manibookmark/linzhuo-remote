@@ -343,12 +343,13 @@ export function initializeUpdates(desktopKey, onOpenSettings, onBeforeLocalResta
     syncPeers = [...peerMap.values()];
     render();
 
-    // Also kick off local download in parallel if not already ready/current.
+    // Always re-check local updates (never trust a stale "current" cached from
+    // earlier startup) so the initiating device updates alongside its LAN peers.
     const localState = await request("status");
-    const needLocalUpdate = localState && localState.state !== "current" && localState.state !== "unconfigured";
-    if (needLocalUpdate && (localState.state === "idle" || localState.state === "error")) {
+    const canLocalUpdate = Boolean(localState && localState.state !== "unconfigured");
+    if (canLocalUpdate && (localState.state === "idle" || localState.state === "current" || localState.state === "error")) {
       void request("check");
-    } else if (needLocalUpdate && localState.state === "available") {
+    } else if (canLocalUpdate && localState.state === "available") {
       void request("install");
     }
 
@@ -396,17 +397,30 @@ export function initializeUpdates(desktopKey, onOpenSettings, onBeforeLocalResta
       }
     }
 
-    const latestLocal = await request("status");
-    if (latestLocal && latestLocal.state !== "current" && latestLocal.state !== "unconfigured") {
+    let latestLocal = await request("status");
+    const checkDeadline = Date.now() + 6000;
+    while (latestLocal && latestLocal.state === "checking" && Date.now() < checkDeadline) {
+      await new Promise((r) => setTimeout(r, 300));
+      latestLocal = await request("status");
+    }
+    if (!latestLocal || latestLocal.state === "unconfigured") {
+      syncSummary = "已通知局域网设备同步更新并自动重启（本机为开发构建已跳过）。";
+      syncInProgress = false;
+      render();
+    } else if (latestLocal.state === "current") {
+      syncSummary = "已通知局域网设备同步更新并自动重启（本机已是最新版本），重启上线后将自动重连。";
+      syncInProgress = false;
+      render();
+    } else if (latestLocal.state === "error") {
+      syncSummary = "已通知局域网设备同步更新，但本机检查更新失败，可稍后重试。";
+      syncInProgress = false;
+      render();
+    } else {
       syncSummary = "远端设备已进入同步更新，本机即将静默安装并自动重启，重启后自动恢复远控连接…";
       render();
       onBeforeLocalRestart?.();
       logClient("update", `triggering local auto-install state=${latestLocal.state}`);
       await request("auto-install");
-    } else {
-      syncSummary = "已通知局域网设备同步更新并自动重启（本机已是最新版本），重启上线后将自动重连。";
-      syncInProgress = false;
-      render();
     }
   }
 

@@ -10,6 +10,9 @@ import (
 type DesktopDiag struct {
 	DesktopName      string
 	DesktopError     string
+	WinStation       string
+	ConnectState     string
+	Disconnected     bool
 	Locked           bool
 	RemoteSession    bool
 	SessionID        uint32
@@ -22,10 +25,10 @@ type DesktopDiag struct {
 }
 
 // DisconnectedSession reports whether the current process is running in a
-// non-console Windows session (for example, a disconnected RDP session or
-// fast-user-switched background desktop).
+// disconnected or non-console Windows session (for example, after closing a
+// Windows RDP window or fast-user-switching away).
 func (d DesktopDiag) DisconnectedSession() bool {
-	return d.HasSessionIDs && d.ConsoleSessionID != 0xFFFFFFFF && d.SessionID != d.ConsoleSessionID
+	return d.Disconnected || (d.HasSessionIDs && d.ConsoleSessionID != 0xFFFFFFFF && d.SessionID != d.ConsoleSessionID)
 }
 
 // Format returns a compact, single-line diagnostic summary suitable for logs
@@ -39,6 +42,12 @@ func (d DesktopDiag) Format() string {
 		parts = append(parts, fmt.Sprintf("monitors=%d", d.Monitors))
 	} else if d.HasSessionIDs {
 		parts = append(parts, "monitors=0")
+	}
+	if d.WinStation != "" {
+		parts = append(parts, "station="+d.WinStation)
+	}
+	if d.ConnectState != "" {
+		parts = append(parts, "state="+d.ConnectState)
 	}
 	if d.DesktopName != "" {
 		parts = append(parts, "desktop="+d.DesktopName)
@@ -70,6 +79,13 @@ func isAccessDeniedError(err error) bool {
 		strings.Contains(low, "e_accessdenied")
 }
 
+func isNoDXGIOutputError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "failed to enumerate dxgi output")
+}
+
 // DescribeCaptureFailure inspects the capture error alongside current local
 // desktop/session diagnostics and returns a clear, actionable Chinese message.
 func DescribeCaptureFailure(err error) string {
@@ -78,9 +94,13 @@ func DescribeCaptureFailure(err error) string {
 
 func describeCaptureFailure(diag DesktopDiag, err error) string {
 	accessDenied := isAccessDeniedError(err)
+	noDXGI := isNoDXGIOutputError(err)
+	if diag.Disconnected {
+		return fmt.Sprintf("无法采集画面：被控电脑当前处于「已断开的远程桌面（RDP）会话」状态（会话 %d，无显示输出）。直接点叉关闭 Windows 远程桌面会让系统锁屏并卸载虚拟显示器。请直接到被控电脑本机解锁登录；若只能通过 RDP 操作，请在 RDP 内用管理员权限运行 tscon %d /dest:console 切回本机桌面再断开。", diag.SessionID, diag.SessionID)
+	}
 	if diag.DisconnectedSession() {
 		if diag.RemoteSession {
-			return fmt.Sprintf("无法采集画面：被控电脑当前运行在已断开或后台的 Windows 远程桌面（RDP）会话中（会话 %d ≠ 控制台 %d）。请在被控电脑本机解锁登录，或重新打开该远程桌面窗口后重试。", diag.SessionID, diag.ConsoleSessionID)
+			return fmt.Sprintf("无法采集画面：被控电脑当前运行在已断开或后台的 Windows 远程桌面（RDP）会话中（会话 %d ≠ 控制台 %d）。请在被控电脑本机解锁登录，或运行 tscon %d /dest:console 切回本机桌面后重试。", diag.SessionID, diag.ConsoleSessionID, diag.SessionID)
 		}
 		return fmt.Sprintf("无法采集画面：被控电脑当前不在前台登录桌面中（会话 %d ≠ 控制台 %d，常见于切换用户或远程桌面断开后）。请在被控电脑本机解锁桌面后重试。", diag.SessionID, diag.ConsoleSessionID)
 	}
@@ -90,14 +110,14 @@ func describeCaptureFailure(diag DesktopDiag, err error) string {
 		}
 		return "无法采集画面：被控电脑当前处于锁屏或系统权限弹窗（UAC）界面，Windows 安全机制禁止程序采集该画面。请先在被控电脑解锁屏幕或关闭 UAC 弹窗后再连接。"
 	}
-	if diag.RemoteSession && accessDenied {
-		return "无法采集画面：被控电脑当前运行在 Windows 远程桌面（RDP）会话中且采集被系统拒绝。请保持该远程桌面窗口处于前台打开状态，或改为在被控电脑本机桌面运行邻桌。"
+	if diag.RemoteSession || strings.HasPrefix(strings.ToUpper(diag.WinStation), "RDP-") {
+		return "无法采集画面：被控电脑当前运行在 Windows 远程桌面（RDP）会话中（RDP 虚拟显卡不支持硬编抓屏，且窗口最小化或关闭后会暂停画面输出）。请在被控电脑本机桌面解锁运行邻桌，或在 RDP 中以管理员运行 tscon 命令切回本机控制台。"
 	}
-	if diag.HasSessionIDs && diag.Monitors == 0 {
-		return "无法采集画面：被控电脑当前未检测到可用显示器（可能已熄屏、合盖或未连接显示器/显卡欺骗器）。请点亮屏幕或接入显示器后重试。"
+	if (diag.HasSessionIDs && diag.Monitors == 0) || noDXGI {
+		return "无法采集画面：被控电脑未检测到可用的显卡显示输出（可能未接显示器、已合盖/熄屏，或刚关闭远程桌面后尚未在本机解锁）。请连接并点亮显示器（无显示器主机需插 HDMI/DP 显卡欺骗器或安装虚拟显示器驱动），并确认本机已解锁。"
 	}
 	if accessDenied {
-		return "无法采集画面：Windows 拒绝了屏幕采集访问（DXGI Access Denied / Error 5）。常见原因：被控电脑处于锁屏或 UAC 弹窗、显示器已熄屏/防窥黑屏、或安全软件拦截了桌面捕获。请先在被控电脑解锁亮屏后重试。"
+		return "无法采集画面：Windows 拒绝了屏幕采集访问（DXGI Access Denied / Error 5）。常见原因：被控电脑处于锁屏或 UAC 弹窗、显示器已熄屏/防窥黑屏、或刚断开 RDP 会话尚未在本机解锁。请先在被控电脑解锁亮屏后重试。"
 	}
 	return "无法采集画面：请确认被控电脑已解锁并保持亮屏，可在设置「全网诊断日志」查看详细采集报错。"
 }

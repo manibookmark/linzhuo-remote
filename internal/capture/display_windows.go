@@ -10,6 +10,7 @@ import (
 
 var captureUser32 = syscall.NewLazyDLL("user32.dll")
 var captureKernel32 = syscall.NewLazyDLL("kernel32.dll")
+var captureWtsapi32 = syscall.NewLazyDLL("wtsapi32.dll")
 var captureMonitorCount = captureUser32.NewProc("GetSystemMetrics")
 var captureDisplayMode = captureUser32.NewProc("EnumDisplaySettingsW")
 var captureDisplayDevice = captureUser32.NewProc("EnumDisplayDevicesW")
@@ -20,6 +21,8 @@ var captureSendInput = captureUser32.NewProc("SendInput")
 var captureSetExecState = captureKernel32.NewProc("SetThreadExecutionState")
 var captureProcToSession = captureKernel32.NewProc("ProcessIdToSessionId")
 var captureConsoleSession = captureKernel32.NewProc("WTSGetActiveConsoleSessionId")
+var captureWTSQueryInfo = captureWtsapi32.NewProc("WTSQuerySessionInformationW")
+var captureWTSFreeMemory = captureWtsapi32.NewProc("WTSFreeMemory")
 
 type wakeMouseInput struct {
 	x, y      int32
@@ -187,6 +190,8 @@ func DesktopDiagnostics() DesktopDiag {
 		d.HasSessionIDs = true
 	}
 
+	d.WinStation, d.ConnectState, d.Disconnected = queryWTSSessionState()
+
 	hDesk, _, openErr := captureOpenInputDesktop.Call(0, 0, desktopReadObjects)
 	if hDesk != 0 {
 		defer captureCloseDesktop.Call(hDesk)
@@ -231,4 +236,68 @@ func DesktopDiagnostics() DesktopDiag {
 		}
 	}
 	return d
+}
+
+func queryWTSSessionState() (station, stateName string, disconnected bool) {
+	if captureWTSQueryInfo.Find() != nil || captureWTSFreeMemory.Find() != nil {
+		return "", "", false
+	}
+	const (
+		wtsCurrentServer  = 0
+		wtsCurrentSession = uintptr(0xFFFFFFFF)
+		wtsWinStationName = 6
+		wtsConnectState   = 8
+	)
+
+	var strBuf *uint16
+	var bytesReturned uint32
+	if ok, _, _ := captureWTSQueryInfo.Call(
+		wtsCurrentServer,
+		wtsCurrentSession,
+		wtsWinStationName,
+		uintptr(unsafe.Pointer(&strBuf)),
+		uintptr(unsafe.Pointer(&bytesReturned)),
+	); ok != 0 && strBuf != nil {
+		station = strings.TrimSpace(windows.UTF16PtrToString(strBuf))
+		_, _, _ = captureWTSFreeMemory.Call(uintptr(unsafe.Pointer(strBuf)))
+	}
+
+	var stateBuf *uint32
+	bytesReturned = 0
+	if ok, _, _ := captureWTSQueryInfo.Call(
+		wtsCurrentServer,
+		wtsCurrentSession,
+		wtsConnectState,
+		uintptr(unsafe.Pointer(&stateBuf)),
+		uintptr(unsafe.Pointer(&bytesReturned)),
+	); ok != 0 && stateBuf != nil {
+		if bytesReturned >= 4 {
+			st := *stateBuf
+			switch st {
+			case 0:
+				stateName = "active"
+			case 1:
+				stateName = "connected"
+			case 2:
+				stateName = "connect-query"
+			case 3:
+				stateName = "shadow"
+			case 4:
+				stateName = "disconnected"
+				disconnected = true
+			case 5:
+				stateName = "idle"
+			case 6:
+				stateName = "listen"
+			case 7:
+				stateName = "reset"
+			case 8:
+				stateName = "down"
+			case 9:
+				stateName = "init"
+			}
+		}
+		_, _, _ = captureWTSFreeMemory.Call(uintptr(unsafe.Pointer(stateBuf)))
+	}
+	return station, stateName, disconnected
 }

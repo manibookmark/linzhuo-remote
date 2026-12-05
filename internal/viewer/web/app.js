@@ -641,7 +641,7 @@ function postDisconnect(session) {
   }
 }
 
-function endSession(session, message = "", focus = true) {
+function endSession(session, message = "", focus = true, notifyHost = true) {
   if (!session || !sessions.has(session.key)) {
     return;
   }
@@ -662,7 +662,9 @@ function endSession(session, message = "", focus = true) {
   clearInterval(session.statsTimer);
   session.abort.abort();
   session.peer.close();
-  postDisconnect(session);
+  if (notifyHost) {
+    postDisconnect(session);
+  }
 
   session.video.srcObject = null;
   session.picture.remove();
@@ -974,7 +976,7 @@ function monitorSession(session) {
       if (message.type === "host-updating") {
         queueHostUpdatingReconnect(session, typeof message.version === "string" ? message.version : "");
       } else if (message.type === "error" && typeof message.message === "string") {
-        endSession(session, message.message);
+        endSession(session, message.message, true, false);
       } else if (message.type === "audio-error") {
         audioError(session, message.message);
       } else if (message.type === "mic-error") {

@@ -8,6 +8,7 @@ import (
 
 func TestDescribeCaptureFailure(t *testing.T) {
 	accessErr := errors.New("start desktop capture: [Parsed_ddagrab_0] Desktop duplication access denied; [in#0/gdigrab] Failed to capture image (error 5)")
+	noDXGIErr := errors.New("start desktop capture: [Parsed_ddagrab_0] Failed to enumerate DXGI output 0; [in#0/gdigrab] Failed to capture image (error 5)")
 
 	tests := []struct {
 		name string
@@ -16,7 +17,13 @@ func TestDescribeCaptureFailure(t *testing.T) {
 		want string
 	}{
 		{
-			name: "disconnected RDP session",
+			name: "WTS disconnected RDP session after closing mstsc",
+			diag: DesktopDiag{HasSessionIDs: true, SessionID: 1, ConsoleSessionID: 1, Disconnected: true, ConnectState: "disconnected"},
+			err:  noDXGIErr,
+			want: "tscon 1 /dest:console",
+		},
+		{
+			name: "disconnected RDP session by session ID mismatch",
 			diag: DesktopDiag{HasSessionIDs: true, SessionID: 2, ConsoleSessionID: 1, RemoteSession: true},
 			err:  accessErr,
 			want: "Windows 远程桌面（RDP）会话中",
@@ -40,16 +47,22 @@ func TestDescribeCaptureFailure(t *testing.T) {
 			want: "屏保状态",
 		},
 		{
-			name: "active RDP access denied",
-			diag: DesktopDiag{HasSessionIDs: true, SessionID: 2, ConsoleSessionID: 2, RemoteSession: true, Monitors: 1},
+			name: "active RDP session",
+			diag: DesktopDiag{HasSessionIDs: true, SessionID: 2, ConsoleSessionID: 2, RemoteSession: true, WinStation: "RDP-Tcp#0", Monitors: 1},
 			err:  accessErr,
-			want: "保持该远程桌面窗口处于前台打开状态",
+			want: "RDP 虚拟显卡不支持硬编抓屏",
+		},
+		{
+			name: "headless console with no DXGI output",
+			diag: DesktopDiag{HasSessionIDs: true, SessionID: 1, ConsoleSessionID: 1, WinStation: "Console", ConnectState: "active", Monitors: 1, DesktopName: "Default"},
+			err:  noDXGIErr,
+			want: "显卡欺骗器",
 		},
 		{
 			name: "no monitors attached",
 			diag: DesktopDiag{HasSessionIDs: true, SessionID: 1, ConsoleSessionID: 1, Monitors: 0},
 			err:  accessErr,
-			want: "未检测到可用显示器",
+			want: "未检测到可用的显卡显示输出",
 		},
 		{
 			name: "generic access denied",
@@ -80,6 +93,9 @@ func TestDesktopDiagFormat(t *testing.T) {
 		Width:            2560,
 		Height:           1440,
 		Monitors:         1,
+		WinStation:       "RDP-Tcp#0",
+		ConnectState:     "disconnected",
+		Disconnected:     true,
 		DesktopName:      "Default",
 		RemoteSession:    true,
 		HasSessionIDs:    true,
@@ -88,7 +104,7 @@ func TestDesktopDiagFormat(t *testing.T) {
 		Adapters:         []string{"NVIDIA GeForce RTX 4070", "Microsoft Remote Display Adapter"},
 	}
 	got := d.Format()
-	for _, want := range []string{"2560x1440", "monitors=1", "desktop=Default", "rdp=true", "session=2/console=1", "NVIDIA GeForce RTX 4070"} {
+	for _, want := range []string{"2560x1440", "monitors=1", "station=RDP-Tcp#0", "state=disconnected", "desktop=Default", "rdp=true", "session=2/console=1", "NVIDIA GeForce RTX 4070"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("Format() = %q, missing %q", got, want)
 		}
