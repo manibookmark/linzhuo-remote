@@ -142,6 +142,7 @@ func (d *Desktop) syncPeersSnapshot(ctx context.Context, self diag.PeerInfo, sea
 			d.mu.Unlock()
 			writeServiceStatusSnapshot(svcStatusPath, ServiceStatusSnapshot{
 				OwnerPID:  pid,
+				Version:   update.BuildVersion,
 				UpdatedAt: time.Now(),
 				State:     st.State,
 				Address:   st.Address,

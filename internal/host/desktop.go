@@ -23,6 +23,7 @@ import (
 	"lanremote/internal/input"
 	"lanremote/internal/netinfo"
 	"lanremote/internal/pairing"
+	"lanremote/internal/update"
 )
 
 // ServiceBridge connects the Windows desktop shell's LinzhuoService SCM
@@ -38,6 +39,7 @@ type ServiceBridge interface {
 // can inspect host state and nearby LAN peers without colliding on UDP 48732.
 type ServiceStatusSnapshot struct {
 	OwnerPID  int                `json:"ownerPid"`
+	Version   string             `json:"version,omitempty"`
 	UpdatedAt time.Time          `json:"updatedAt"`
 	State     string             `json:"state"`
 	Address   string             `json:"address,omitempty"`
@@ -49,6 +51,7 @@ type ServiceStatusSnapshot struct {
 type DesktopStatus struct {
 	Available        bool                     `json:"available"`
 	State            string                   `json:"state"`
+	AppVersion       string                   `json:"appVersion,omitempty"`
 	Invite           string                   `json:"invite,omitempty"`
 	Error            string                   `json:"error,omitempty"`
 	Detail           string                   `json:"detail,omitempty"`
@@ -65,6 +68,7 @@ type DesktopStatus struct {
 	ServiceInstalled bool                     `json:"serviceInstalled"`
 	ServiceRunning   bool                     `json:"serviceRunning"`
 	ServiceManaged   bool                     `json:"serviceManaged"`
+	ServiceVersion   string                   `json:"serviceVersion,omitempty"`
 }
 
 // Desktop manages the discoverable host listener and its current session.
@@ -163,6 +167,7 @@ func (d *Desktop) Status() DesktopStatus {
 		d.mu.Unlock()
 	}
 	svcInstalled, svcRunning := d.serviceState()
+	status.AppVersion = update.BuildVersion
 	status.MicDevice, status.MicProblem = micDevice, micProblem
 	status.VDDInstalled, status.VDDDetail = vddInstalled, vddDetail
 	status.ServiceInstalled, status.ServiceRunning = svcInstalled, svcRunning
@@ -179,6 +184,7 @@ func (d *Desktop) Status() DesktopStatus {
 			}
 			status.Address = snap.Address
 			status.Invite = snap.Invite
+			status.ServiceVersion = snap.Version
 			if snap.Devices != nil {
 				status.Devices = snap.Devices
 			}

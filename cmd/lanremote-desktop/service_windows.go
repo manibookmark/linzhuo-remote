@@ -536,9 +536,45 @@ func copyFileAtomic(src, dst string) error {
 
 func ensureServiceFirewallRule(exePath string) {
 	const ruleName = "Linzhuo Unattended Service"
-	_ = exec.Command("netsh", "advfirewall", "firewall", "delete", "rule", "name="+ruleName).Run()
-	_ = exec.Command("netsh", "advfirewall", "firewall", "add", "rule",
-		"name="+ruleName, "dir=in", "action=allow", "program="+exePath, "enable=yes", "profile=private").Run()
+	del := exec.Command("netsh", "advfirewall", "firewall", "delete", "rule", "name="+ruleName)
+	del.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	_ = del.Run()
+
+	// Allow inbound LAN traffic (TCP + UDP) across ALL Windows Firewall profiles
+	// (Private, Domain, and Public). Headless Windows PCs frequently classify
+	// their Ethernet NIC as "Public", where profile=private silently drops every
+	// inbound TCP SYN (dial tcp: i/o timeout) even though UDP discovery works.
+	const lanScopes = "localsubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+	for _, proto := range []string{"TCP", "UDP"} {
+		cmd := exec.Command("netsh", "advfirewall", "firewall", "add", "rule",
+			"name="+ruleName,
+			"dir=in",
+			"action=allow",
+			"program="+exePath,
+			"protocol="+proto,
+			"remoteip="+lanScopes,
+			"enable=yes",
+			"profile=any",
+		)
+		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			log.Printf("[service] 添加防火墙规则(%s, lanScopes)失败: %v (%s)，尝试 localsubnet 回退", proto, err, strings.TrimSpace(string(out)))
+			fallback := exec.Command("netsh", "advfirewall", "firewall", "add", "rule",
+				"name="+ruleName,
+				"dir=in",
+				"action=allow",
+				"program="+exePath,
+				"protocol="+proto,
+				"remoteip=localsubnet",
+				"enable=yes",
+				"profile=any",
+			)
+			fallback.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+			if out2, err2 := fallback.CombinedOutput(); err2 != nil {
+				log.Printf("[service] 添加防火墙规则(%s, fallback)失败: %v (%s)", proto, err2, strings.TrimSpace(string(out2)))
+			}
+		}
+	}
 }
 
 // runWindowsService runs in Session 0 under the Windows Service Control Manager
@@ -549,6 +585,12 @@ func runWindowsService() error {
 	closeLog := initServiceLog("service.log")
 	defer closeLog()
 	log.Printf("=== LinzhuoService %s Session-0 守护启动 (pid=%d) ===", update.BuildVersion, os.Getpid())
+	if exe, err := os.Executable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+		ensureServiceFirewallRule(exe)
+	}
 	return svc.Run(linzhuoServiceName, &linzhuoSCMHandler{})
 }
 
@@ -1055,8 +1097,9 @@ func runApplyServiceUpdate(args []string) error {
 	if err := cmd.Run(); err != nil {
 		log.Printf("[service-update] 安装包退出异常: %v", err)
 	} else {
-		log.Printf("[service-update] 安装包覆盖升级完成，准备重启服务")
+		log.Printf("[service-update] 安装包覆盖升级完成，准备刷新防火墙规则并重启服务")
 	}
+	ensureServiceFirewallRule(serviceBinaryPath())
 
 	if s, err := m.OpenService(linzhuoServiceName); err == nil {
 		if err := s.Start(); err != nil {

@@ -66,6 +66,7 @@ const headlessBadge = document.querySelector("#headless-badge");
 const headlessStatus = document.querySelector("#headless-status");
 const headlessMsg = document.querySelector("#headless-msg");
 const headlessSetupAllBtn = document.querySelector("#headless-setup-all");
+const headlessRepairSvcBtn = document.querySelector("#headless-repair-svc");
 const headlessInstallVDDBtn = document.querySelector("#headless-install-vdd");
 const headlessUninstallSvcBtn = document.querySelector("#headless-uninstall-svc");
 const shortcutPrevBtn = document.querySelector("#shortcut-prev-btn");
@@ -409,10 +410,23 @@ function render() {
     const svcInstalled = Boolean(status.serviceInstalled);
     const vddOk = Boolean(status.vddInstalled);
     const vddInfo = status.vddDetail || "Parsec VDD";
+    const appVer = status.appVersion || "";
+    const svcVer = status.serviceVersion || "";
+    const svcNeedsUpgrade = Boolean(svcRunning && appVer && svcVer !== appVer);
+    if (headlessRepairSvcBtn) {
+      headlessRepairSvcBtn.hidden = !svcRunning;
+      headlessRepairSvcBtn.disabled = headlessBusy;
+      headlessRepairSvcBtn.className = svcNeedsUpgrade ? "btn-primary btn-sm" : "btn-subtle btn-sm";
+      headlessRepairSvcBtn.textContent = headlessBusy
+        ? "正在同步服务与防火墙…"
+        : (svcNeedsUpgrade ? `同步更新服务到 v${appVer} 并修复防火墙` : "修复防火墙并重启服务");
+    }
     if (svcRunning && vddOk) {
-      headlessBadge.textContent = "已就绪";
-      headlessBadge.style.color = "var(--success)";
-      headlessStatus.textContent = `无人值守系统服务运行中，且已就绪虚拟显示器（${vddInfo}）。支持开机自启、锁屏输密码、UAC 管理员弹窗及退出 RDP 后直连；无物理显示器时连接后自动按主控端最佳分辨率创建虚拟屏，断开后自动卸载。`;
+      headlessBadge.textContent = svcNeedsUpgrade ? "服务待同步升级" : "已就绪";
+      headlessBadge.style.color = svcNeedsUpgrade ? "var(--warning)" : "var(--success)";
+      headlessStatus.textContent = svcNeedsUpgrade
+        ? `检测到桌面端已更新到 v${appVer}，但后台无人值守服务仍为旧版${svcVer ? "（v" + svcVer + "）" : ""}。点击下方一键同步升级系统服务并刷新局域网防火墙放行规则（兼容专用/公用/域网络）。`
+        : `无人值守系统服务运行中，且已就绪虚拟显示器（${vddInfo}）。支持开机自启、锁屏输密码、UAC 管理员弹窗及退出 RDP 后直连；无物理显示器时连接后自动按主控端最佳分辨率创建虚拟屏，断开后自动卸载。`;
       if (headlessSetupAllBtn) {
         headlessSetupAllBtn.hidden = true;
       }
@@ -819,6 +833,34 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
       if (headlessMsg) {
         headlessMsg.dataset.error = "true";
         showMessage(headlessMsg, errorText(error, "开启无人值守模式未完成，请确认已同意管理员授权后重试。"));
+      }
+    } finally {
+      headlessBusy = false;
+      render();
+      void refresh();
+    }
+  });
+  headlessRepairSvcBtn?.addEventListener("click", async () => {
+    if (headlessBusy) {
+      return;
+    }
+    headlessBusy = true;
+    if (headlessMsg) {
+      headlessMsg.dataset.error = "false";
+      showMessage(headlessMsg, "正在同步无人值守服务程序并放行局域网防火墙规则（请在管理员授权窗口点「是」）…");
+    }
+    render();
+    try {
+      const next = await hostRequest("headless/setup", { installVDD: false, installService: true }, AbortSignal.timeout(95000));
+      updateStatus(next);
+      if (headlessMsg) {
+        headlessMsg.dataset.error = "false";
+        showMessage(headlessMsg, "无人值守服务已同步更新，局域网防火墙已放行（支持专用/公用/域网络），现在可以直接远控连接了！");
+      }
+    } catch (error) {
+      if (headlessMsg) {
+        headlessMsg.dataset.error = "true";
+        showMessage(headlessMsg, errorText(error, "修复防火墙或更新服务未完成，请确认管理员授权后重试。"));
       }
     } finally {
       headlessBusy = false;

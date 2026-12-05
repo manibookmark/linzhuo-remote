@@ -80,6 +80,10 @@ func requestConnection(ctx context.Context, peer pairing.Invite, name string) (s
 	response, err := client.Do(request)
 	if err != nil {
 		log.Printf("[viewer] POST https://%s/request 网络错误: %v", peer.Address, err)
+		var opErr *net.OpError
+		if errors.As(err, &opErr) && opErr.Op == "dial" {
+			return "", errors.New("无法连通对方设备（TCP 连接超时或被拒绝）。通常是因为对方 Windows 防火墙拦截了当前网络（如“公用网络”）的入站连接，请更新对方邻桌至最新版并在设置中点「修复防火墙并重启服务」。")
+		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			return "", errors.New("对方未在规定时间内确认连接，请重试")
 		}
