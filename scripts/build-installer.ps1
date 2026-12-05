@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)]
     [ValidatePattern('^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')]
@@ -50,7 +50,41 @@ if (!(Test-Path -LiteralPath $language -PathType Leaf)) {
 }
 
 $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
+$innerDir = Join-Path $output ".inno-inner-$Version"
+New-Item -ItemType Directory -Path $innerDir -Force | Out-Null
 $script = Join-Path $PSScriptRoot 'linzhuo-setup.iss'
-& $compiler "/O$output" "/DAppVersion=$Version" "/DPackageDir=$package" "/DChineseMessages=$language" $script
-if ($LASTEXITCODE -ne 0) { throw 'Building the Linzhuo installer failed.' }
-Get-Item -LiteralPath (Join-Path $output "Linzhuo-$Version-windows-x64-setup.exe")
+$bootstrapDir = Join-Path $repo 'cmd/linzhuo-setup-bootstrap'
+$payloadDir = Join-Path $bootstrapDir 'payload'
+$payloadFile = Join-Path $payloadDir 'setup-inner.exe'
+$rsrcPrefix = Join-Path $bootstrapDir 'rsrc'
+$rsrcFile = $rsrcPrefix + '_windows_amd64.syso'
+$finalExe = Join-Path $output "Linzhuo-$Version-windows-x64-setup.exe"
+$savedOS, $savedArch, $savedCGO = $env:GOOS, $env:GOARCH, $env:CGO_ENABLED
+try {
+    & $compiler "/O$innerDir" "/DAppVersion=$Version" "/DPackageDir=$package" "/DChineseMessages=$language" $script
+    if ($LASTEXITCODE -ne 0) { throw 'Building the Linzhuo Inno Setup payload failed.' }
+    $innerExe = Join-Path $innerDir "Linzhuo-$Version-windows-x64-setup.exe"
+    New-Item -ItemType Directory -Path $payloadDir -Force | Out-Null
+    Copy-Item -LiteralPath $innerExe -Destination $payloadFile -Force
+
+    Push-Location $repo
+    try {
+        $env:GOOS = 'windows'
+        $env:GOARCH = 'amd64'
+        $env:CGO_ENABLED = '0'
+        & go run github.com/tc-hib/go-winres@v0.3.3 simply --arch amd64 --out $rsrcPrefix --manifest gui `
+            --icon 'assets/brand/linzhuo.ico' --file-version "$Version.0" --product-version "$Version.0" `
+            --file-description '邻桌 Linzhuo 安装程序' --product-name 'Linzhuo' --original-filename "Linzhuo-$Version-windows-x64-setup.exe"
+        if ($LASTEXITCODE -ne 0) { throw 'Could not build setup bootstrapper resources.' }
+        & go build -tags linzhuo_bootstrap -trimpath -ldflags '-H=windowsgui -s -w' -o $finalExe ./cmd/linzhuo-setup-bootstrap
+        if ($LASTEXITCODE -ne 0) { throw 'Building 64-bit setup bootstrapper failed.' }
+    } finally {
+        Pop-Location
+    }
+} finally {
+    $env:GOOS, $env:GOARCH, $env:CGO_ENABLED = $savedOS, $savedArch, $savedCGO
+    if (Test-Path -LiteralPath $rsrcFile) { Remove-Item -LiteralPath $rsrcFile -Force }
+    if (Test-Path -LiteralPath $payloadDir) { Remove-Item -LiteralPath $payloadDir -Recurse -Force }
+    if (Test-Path -LiteralPath $innerDir) { Remove-Item -LiteralPath $innerDir -Recurse -Force }
+}
+Get-Item -LiteralPath $finalExe

@@ -44,6 +44,19 @@ func updatesRoot() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("无法定位本机更新缓存目录：%w", err)
 	}
+	// Under Windows LocalSystem, UserCacheDir points inside C:\Windows\system32\config\systemprofile,
+	// which breaks 32-bit child processes via WOW64 System32 -> SysWOW64 redirection.
+	// Stage under ProgramData\Linzhuo\Updates instead.
+	if strings.Contains(strings.ToLower(cache), `\system32\`) {
+		progData := strings.TrimSpace(os.Getenv("ProgramData"))
+		if progData == "" {
+			progData = `C:\ProgramData`
+		}
+		root := filepath.Join(progData, "Linzhuo", "Updates")
+		if err := os.MkdirAll(root, 0755); err == nil {
+			return root, nil
+		}
+	}
 	root := filepath.Join(cache, "Linzhuo", "Updates")
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return "", fmt.Errorf("无法创建更新缓存目录：%w", err)
