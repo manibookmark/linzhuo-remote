@@ -174,6 +174,9 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 				break
 			}
 			failures = append(failures, err)
+			if len(failures) <= 2 {
+				slog.Warn("capture candidate failed, trying next", "encoder", encoder.name, "gdi", encoder.useGDI, "desktop", targetDesktop, "err", err)
+			}
 			if encoder.cudaScale {
 				cudaScaleBroken.Store(true)
 				slog.Warn("CUDA scaling unavailable, using CPU scaling from now on", "err", err)

@@ -48,11 +48,11 @@ func WakeDisplay() {
 			mouseEventMove    = 0x0001
 		)
 		_, _, _ = captureSetExecState.Call(esSystemRequired | esDisplayRequired)
-		in := wakeInput{
-			kind: inputMouse,
-			data: wakeMouseInput{flags: mouseEventMove},
+		wiggle := [2]wakeInput{
+			{kind: inputMouse, data: wakeMouseInput{x: 1, y: 0, flags: mouseEventMove}},
+			{kind: inputMouse, data: wakeMouseInput{x: -1, y: 0, flags: mouseEventMove}},
 		}
-		_, _, _ = captureSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+		_, _, _ = captureSendInput.Call(2, uintptr(unsafe.Pointer(&wiggle[0])), unsafe.Sizeof(wiggle[0]))
 	})
 }
 

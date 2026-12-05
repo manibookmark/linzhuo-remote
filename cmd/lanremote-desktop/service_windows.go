@@ -350,7 +350,7 @@ func writeResultFile(path string, err error) {
 }
 
 func runElevatedSetupHeadless(args []string) error {
-	closeLog := initServiceLog("service.log")
+	closeLog := initServiceLog("linzhuo.log")
 	defer closeLog()
 	fs := flag.NewFlagSet("setup-headless", flag.ContinueOnError)
 	vddExe := fs.String("vdd-exe", "", "verified Parsec VDD setup path")
@@ -389,7 +389,7 @@ func runElevatedSetupHeadless(args []string) error {
 }
 
 func runElevatedUninstallService(args []string) error {
-	closeLog := initServiceLog("service.log")
+	closeLog := initServiceLog("linzhuo.log")
 	defer closeLog()
 	fs := flag.NewFlagSet("uninstall-service", flag.ContinueOnError)
 	resultPath := fs.String("result", "", "result output file")
@@ -1104,13 +1104,17 @@ func (u *serviceUpdater) close() {
 }
 
 func runApplyServiceUpdate(args []string) error {
-	closeLog := initServiceLog("service.log")
+	closeLog := initServiceLog("linzhuo.log")
 	defer closeLog()
 	if len(args) < 1 || args[0] == "" {
 		return errors.New("missing setup path")
 	}
 	setupExe := args[0]
 	svcDir := serviceInstallDir()
+	setupLog := ""
+	if dataDir := diag.ServiceDataDir(); dataDir != "" {
+		setupLog = filepath.Join(dataDir, "logs", "service-setup.log")
+	}
 	log.Printf("[service-update] 开始执行无人值守升级: setup=%s dir=%s", setupExe, svcDir)
 
 	m, err := mgr.Connect()
@@ -1124,15 +1128,29 @@ func runApplyServiceUpdate(args []string) error {
 		_ = stopServiceAndWait(s, 10*time.Second)
 		_ = s.Close()
 	}
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(800 * time.Millisecond)
 
-	cmd := exec.Command(setupExe,
-		"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOLAUNCH", "/NOICONS", "/TASKS=",
-		"/DIR="+svcDir,
-	)
+	installArgs := []string{
+		"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOLAUNCH", "/NOICONS",
+		"/ALLUSERS", "/NOCLOSEAPPLICATIONS", "/NORESTARTAPPLICATIONS", "/TASKS=",
+		"/DIR=" + svcDir,
+	}
+	if setupLog != "" {
+		installArgs = append(installArgs, "/LOG="+setupLog)
+	}
+	cmd := exec.Command(setupExe, installArgs...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 	if err := cmd.Run(); err != nil {
 		log.Printf("[service-update] 安装包退出异常: %v", err)
+		if setupLog != "" {
+			if raw, rErr := os.ReadFile(setupLog); rErr == nil {
+				tail := strings.TrimSpace(string(raw))
+				if len(tail) > 1200 {
+					tail = tail[len(tail)-1200:]
+				}
+				log.Printf("[service-update] Inno Setup 日志尾部:\n%s", tail)
+			}
+		}
 	} else {
 		log.Printf("[service-update] 安装包覆盖升级完成，准备刷新防火墙规则并重启服务")
 	}
