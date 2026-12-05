@@ -146,7 +146,7 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 	switch channel.Label() {
 	case "control":
 		channel.OnOpen(func() {
-			micAvailable, micDevice := s.host.micInfo()
+			micAvailable, micDevice, micProblem := s.host.micInfo()
 			capabilities := struct {
 				Type            string `json:"type"`
 				Clipboard       bool   `json:"clipboard"`
@@ -157,8 +157,9 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 				Audio           bool   `json:"audio"`
 				Mic             bool   `json:"mic"`
 				MicDevice       string `json:"micDevice,omitempty"`
+				MicProblem      string `json:"micProblem,omitempty"`
 				HostLink        string `json:"hostLink"`
-			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, micAvailable, micDevice, string(s.host.link)}
+			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, micAvailable, micDevice, micProblem, string(s.host.link)}
 			payload, _ := json.Marshal(capabilities)
 			_ = channel.SendText(string(payload))
 			s.controlDC.Store(channel)
@@ -456,12 +457,9 @@ func (s *session) run(config capture.Config) {
 		s.host.options.onSession(true, "")
 	}
 	baseKbps := config.BitrateKbps
+	// Always start at the full preset: a later step up restarts the encoder,
+	// which is a visible hiccup. The controller only steps down on real loss.
 	startLevel := 0
-	if s.host.link == netinfo.WiFi {
-		// Wi-Fi hosts start one step below the cap; the controller climbs back
-		// to the full preset after 30 s without loss.
-		startLevel = 1
-	}
 	controller := newBitrateController(startLevel, time.Now())
 	config.BitrateKbps = scaledBitrate(baseKbps, controller.level)
 	s.host.logger.Printf("远控已连接，来源 %s，本机网络 %s，画质上限 %d×%d %d fps，码率 %d/%d kbps",

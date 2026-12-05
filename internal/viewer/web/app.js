@@ -6,8 +6,8 @@ import {
 import { attachFiles, updateFiles } from "./files.js";
 import { attachInbox, updateInbox } from "./file-inbox.js";
 import {
-  acquireMicTrack, attachAudio, audioError, detachAudio, isMicActive,
-  micError, onAudioStateChange, receiveAudio, releaseMicTrack, retryActiveAudio, updateAudio,
+  attachAudio, audioError, detachAudio, isMicActive, micError, onAudioStateChange,
+  receiveAudio, retryActiveAudio, toggleVoiceInput, updateAudio, voiceInputEnabled,
 } from "./audio.js";
 import { makeFullscreen } from "./fullscreen.js";
 import {
@@ -35,6 +35,8 @@ const shortcutSwitchDot = document.querySelector("#shortcut-switch-dot");
 const shortcutSwitch = document.querySelector("#shortcut-switch");
 const shortcutSwitchKeys = document.querySelector("#shortcut-switch-keys");
 const switchFeedback = document.querySelector("#switch-feedback");
+const shortcutMic = document.querySelector("#shortcut-mic");
+const shortcutMicLabel = document.querySelector("#shortcut-mic-label");
 const stats = document.querySelector("#stats");
 const streamTelemetry = document.querySelector("#stream-telemetry");
 
@@ -66,7 +68,19 @@ function showStatus(label, live = false) {
   status.dataset.live = String(live);
 }
 
+function renderMicHint() {
+  if (!shortcutMicLabel) {
+    return;
+  }
+  const on = voiceInputEnabled();
+  const live = Boolean(active && isMicActive(active));
+  shortcutMicLabel.textContent = on ? (live ? "麦克风 开" : "麦克风 开·未就绪") : "麦克风 关";
+  shortcutMic.dataset.on = String(on);
+  shortcutMic.dataset.live = String(live);
+}
+
 function refreshSessionStatus(session) {
+  renderMicHint();
   if (!session || !sessions.has(session.key)) {
     return;
   }
@@ -669,7 +683,7 @@ function monitorSession(session) {
       } else if (message.type === "audio-error") {
         audioError(session, message.message);
       } else if (message.type === "mic-error") {
-        micError(session, message.message);
+        micError(session, message.message, typeof message.reason === "string" ? message.reason : "");
       } else if (message.type === "stream") {
         session.capKbps = Number(message.kbps) || 0;
         session.maxKbps = Number(message.maxKbps) || 0;
@@ -692,6 +706,7 @@ function monitorSession(session) {
             supported: message.audio === true,
             micSupported: message.mic === true,
             micDevice: typeof message.micDevice === "string" ? message.micDevice : "",
+            micProblem: typeof message.micProblem === "string" ? message.micProblem : "",
           });
         }
         clipboardMessage(session.control, message, event.data);
@@ -818,15 +833,11 @@ async function connect(invite, preset, meta = {}) {
 
   try {
     const transceiver = peer.addTransceiver("video", { direction: "recvonly" });
-    const { track: micTrack, error: micErr } = await acquireMicTrack();
-    if (!sessions.has(session.key)) {
-      releaseMicTrack(micTrack);
-      return;
-    }
-    updateAudio(session, { micTrack, micAcquireError: micErr });
-    const audioTransceiver = micTrack
-      ? peer.addTransceiver(micTrack, { direction: "sendrecv" })
-      : peer.addTransceiver("audio", { direction: "recvonly" });
+    // The audio m-line is sendrecv without a track: the controller microphone
+    // is attached later with replaceTrack only when voice input is switched on,
+    // so connecting never opens (or switches modes on) the local audio device.
+    const audioTransceiver = peer.addTransceiver("audio", { direction: "sendrecv" });
+    updateAudio(session, { micSender: audioTransceiver.sender });
     const audioCaps = globalThis.RTCRtpSender?.getCapabilities?.("audio");
     if (audioCaps && audioTransceiver.setCodecPreferences) {
       const opusOnly = audioCaps.codecs.filter((codec) => codec.mimeType.toLowerCase() === "audio/opus");
@@ -1040,6 +1051,11 @@ stats?.addEventListener("click", () => {
   telemetryVisible = !telemetryVisible;
   syncTelemetry(active);
 });
+shortcutMic?.addEventListener("click", () => {
+  toggleVoiceInput();
+  renderMicHint();
+});
+renderMicHint();
 
 screen.addEventListener("pointerdown", (event) => {
   if (!canCapture() || event.pointerType !== "mouse" || !event.isPrimary || viewerControl(event.target)
@@ -1225,6 +1241,14 @@ window.addEventListener("keydown", (event) => {
     return;
   }
   if (!isShortcutRecording() && sessions.size > 0 && !isEditableTarget(event.target)) {
+    if (code === "KeyM" && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey) {
+      event.preventDefault();
+      if (!event.repeat) {
+        toggleVoiceInput();
+        renderMicHint();
+      }
+      return;
+    }
     if (matchesShortcut(event, switchShortcuts.prev)) {
       event.preventDefault();
       if (!event.repeat) {

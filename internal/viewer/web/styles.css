@@ -852,6 +852,8 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
 }
 .hud-shortcut-action { cursor: pointer; }
 .hud-shortcut-action:hover { color: #ffffff; }
+#shortcut-mic[data-on="true"] { color: #ffd596; }
+#shortcut-mic[data-live="true"] { color: #64dba8; }
 .hud-shortcut kbd {
   padding: 1px 5px;
   border: 1px solid rgba(180, 200, 232, 0.22);

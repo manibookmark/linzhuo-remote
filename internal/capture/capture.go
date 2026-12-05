@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -79,7 +80,7 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 					if candidate.gpuFrames && !config.nativeSize {
 						continue
 					}
-					if candidate.cudaScale && config.nativeSize {
+					if candidate.cudaScale && (config.nativeSize || cudaScaleBroken.Load()) {
 						continue
 					}
 				}
@@ -112,6 +113,10 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 				break
 			}
 			failures = append(failures, err)
+			if encoder.cudaScale {
+				cudaScaleBroken.Store(true)
+				slog.Warn("CUDA scaling unavailable, using CPU scaling from now on", "err", err)
+			}
 		}
 		if !progressed {
 			if preferGDI {
@@ -176,6 +181,9 @@ func (c *Config) normalize() error {
 var (
 	encoderCacheMu sync.Mutex
 	encoderCache   = map[string]map[string]bool{}
+	// cudaScaleBroken remembers that GPU scaling failed on this machine so
+	// later restarts go straight to the working pipeline.
+	cudaScaleBroken atomic.Bool
 )
 
 // listEncodersCached runs `ffmpeg -encoders` once per FFmpeg binary so

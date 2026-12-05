@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"runtime"
 	"strconv"
-	"strings"
 	"time"
 	"unsafe"
 
@@ -123,23 +121,6 @@ func openAudioEndpoint() (*audioEndpoint, error) {
 	if err := enumerator.GetDefaultAudioEndpoint(wca.ERender, wca.EConsole, &device); err != nil {
 		return nil, fmt.Errorf("open the default playback device: %w", err)
 	}
-	// If the default playback device is the exact virtual audio cable used to
-	// inject the controller's remote microphone, pick another playback endpoint
-	// instead so the controller's own voice never echoes back through loopback.
-	if micInfo, ok := findVirtualMicCOM(); ok {
-		var defID string
-		_ = device.GetId(&defID)
-		if strings.EqualFold(defID, micInfo.RenderID) {
-			if alt := findNonCablePlaybackDevice(enumerator, micInfo.RenderID); alt != nil {
-				slog.Info("default playback is virtual mic cable; capturing system audio from alternate speaker to avoid feedback", "cable", micInfo.RenderName)
-				device.Release()
-				device = alt
-			} else {
-				device.Release()
-				return nil, errors.New("default playback device is the virtual mic cable; no separate speaker available")
-			}
-		}
-	}
 	defer device.Release()
 	var client *wca.IAudioClient
 	if err := device.Activate(wca.IID_IAudioClient, inprocServer, nil, &client); err != nil {
@@ -174,35 +155,6 @@ func openAudioEndpoint() (*audioEndpoint, error) {
 	endpoint = &audioEndpoint{client: client, capture: capture, format: format, rate: int(wave.NSamplesPerSec),
 		channels: int(wave.NChannels), frameBytes: int(wave.NBlockAlign)}
 	return endpoint, nil
-}
-
-func findNonCablePlaybackDevice(enumerator *wca.IMMDeviceEnumerator, skipID string) *wca.IMMDevice {
-	var bestID string
-	bestScore := 0
-	for _, ep := range listEndpoints(enumerator, wca.ERender) {
-		if strings.EqualFold(ep.id, skipID) {
-			continue
-		}
-		low := strings.ToLower(ep.name)
-		if strings.Contains(low, "vb-audio") || strings.Contains(low, "virtual audio cable") {
-			continue
-		}
-		score := 2
-		if strings.Contains(low, "virtual") || strings.Contains(low, "todesk") || strings.Contains(low, "uu远程") {
-			score = 1
-		}
-		if score > bestScore {
-			bestScore, bestID = score, ep.id
-		}
-	}
-	if bestID == "" {
-		return nil
-	}
-	dev, err := getDeviceByID(enumerator, wca.ERender, bestID)
-	if err != nil {
-		return nil
-	}
-	return dev
 }
 
 func audioPCMFormat(wave *wca.WAVEFORMATEX) (string, error) {

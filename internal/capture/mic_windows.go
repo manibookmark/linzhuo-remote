@@ -75,19 +75,34 @@ func (p *iPolicyConfig) setDefaultEndpoint(deviceID string, role uint32) error {
 	return nil
 }
 
-// MicAvailable reports whether a supported virtual microphone cable is installed.
+// MicAvailable reports whether a supported virtual microphone cable is installed
+// and can be used without mixing the host's own playback into the microphone.
 func MicAvailable() bool {
-	_, ok := FindVirtualMic()
-	return ok
+	name, problem := MicStatus()
+	return name != "" && problem == ""
 }
 
 // MicDeviceName returns the friendly name of the detected virtual mic driver, or "".
 func MicDeviceName() string {
-	info, ok := FindVirtualMic()
+	name, _ := MicStatus()
+	return name
+}
+
+// MicStatus returns the detected virtual mic driver name and, when it cannot
+// be used safely, a user-facing explanation.
+func MicStatus() (name, problem string) {
+	info, ok, cableIsDefaultPlayback := probeVirtualMic()
 	if !ok {
-		return ""
+		return "", ""
 	}
-	return info.Name
+	if cableIsDefaultPlayback {
+		return info.Name, cableDefaultProblem(info)
+	}
+	return info.Name, ""
+}
+
+func cableDefaultProblem(info VirtualMicInfo) string {
+	return fmt.Sprintf("本机的默认播放设备是「%s」，与虚拟麦克风是同一条线，开启语音输入会把本机声音混进麦克风并产生回声。请在 Windows 声音设置中把默认播放设备改为扬声器或耳机后再使用。", info.RenderName)
 }
 
 // MicRenderDeviceID returns the WASAPI render endpoint ID used to feed the virtual mic, or "".
@@ -102,8 +117,13 @@ func MicRenderDeviceID() string {
 // FindVirtualMic inspects active Windows audio endpoints for a loopback virtual
 // audio cable (VB-Audio Virtual Cable, VB-Cable A-D, or Virtual Audio Cable).
 func FindVirtualMic() (VirtualMicInfo, bool) {
+	info, ok, _ := probeVirtualMic()
+	return info, ok
+}
+
+func probeVirtualMic() (VirtualMicInfo, bool, bool) {
 	var info VirtualMicInfo
-	var ok bool
+	var ok, isDefault bool
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -113,10 +133,30 @@ func FindVirtualMic() (VirtualMicInfo, bool) {
 			return
 		}
 		defer ole.CoUninitialize()
-		info, ok = findVirtualMicCOM()
+		const inprocServer = 1
+		var enumerator *wca.IMMDeviceEnumerator
+		if err := wca.CoCreateInstance(wca.CLSID_MMDeviceEnumerator, 0, inprocServer, wca.IID_IMMDeviceEnumerator, &enumerator); err != nil {
+			return
+		}
+		defer enumerator.Release()
+		info, ok = matchVirtualMicPair(listEndpoints(enumerator, wca.ERender), listEndpoints(enumerator, wca.ECapture))
+		if ok {
+			isDefault = cableIsDefaultPlayback(enumerator, info)
+		}
 	}()
 	<-done
-	return info, ok
+	return info, ok, isDefault
+}
+
+// cableIsDefaultPlayback reports whether Windows currently plays system sound
+// into the same virtual cable that would carry the controller's voice.
+func cableIsDefaultPlayback(enumerator *wca.IMMDeviceEnumerator, info VirtualMicInfo) bool {
+	for _, role := range []uint32{wca.EConsole, wca.EMultimedia, wca.ECommunications} {
+		if strings.EqualFold(defaultEndpointID(enumerator, wca.ERender, role), info.RenderID) {
+			return true
+		}
+	}
+	return false
 }
 
 func coInitMultithreaded() error {
@@ -127,18 +167,6 @@ func coInitMultithreaded() error {
 		}
 	}
 	return nil
-}
-
-func findVirtualMicCOM() (VirtualMicInfo, bool) {
-	const inprocServer = 1
-	var enumerator *wca.IMMDeviceEnumerator
-	if err := wca.CoCreateInstance(wca.CLSID_MMDeviceEnumerator, 0, inprocServer, wca.IID_IMMDeviceEnumerator, &enumerator); err != nil {
-		return VirtualMicInfo{}, false
-	}
-	defer enumerator.Release()
-	renders := listEndpoints(enumerator, wca.ERender)
-	captures := listEndpoints(enumerator, wca.ECapture)
-	return matchVirtualMicPair(renders, captures)
 }
 
 func listEndpoints(enumerator *wca.IMMDeviceEnumerator, flow uint32) []wasapiEndpointDesc {
@@ -337,24 +365,30 @@ func setDefaultEndpointRoles(deviceID string, roles ...uint32) error {
 // MicSink decodes incoming Opus RTP packets from the controller and renders
 // them into the host's paired virtual microphone cable.
 type MicSink struct {
-	info      VirtualMicInfo
-	cancel    context.CancelFunc
-	udp       *net.UDPConn
-	target    *net.UDPAddr
-	done      chan struct{}
-	closeOnce sync.Once
+	info       VirtualMicInfo
+	cancel     context.CancelFunc
+	udp        *net.UDPConn
+	target     *net.UDPAddr
+	done       chan struct{}
+	closeOnce  sync.Once
+	onFeedback func()
 }
 
 // StartMicSink switches the host's default Windows recording endpoint to the
 // detected virtual microphone cable, starts an FFmpeg Opus RTP -> PCM decoder,
 // and streams PCM into the virtual cable until Close is called or ctx cancels.
-func StartMicSink(parent context.Context, ffmpeg string) (*MicSink, error) {
+// onFeedback is called once if sustained howling is detected; the sink then
+// stops rendering until it is closed.
+func StartMicSink(parent context.Context, ffmpeg string, onFeedback func()) (*MicSink, error) {
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
-	info, ok := FindVirtualMic()
+	info, ok, cableDefault := probeVirtualMic()
 	if !ok {
 		return nil, errors.New("未检测到虚拟麦克风驱动（如 VB-Audio Virtual Cable）")
+	}
+	if cableDefault {
+		return nil, errors.New(cableDefaultProblem(info))
 	}
 
 	// Reserve a free loopback UDP port for FFmpeg's SDP/RTP input.
@@ -372,11 +406,12 @@ func StartMicSink(parent context.Context, ffmpeg string) (*MicSink, error) {
 
 	ctx, cancel := context.WithCancel(parent)
 	sink := &MicSink{
-		info:   info,
-		cancel: cancel,
-		udp:    sender,
-		target: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: decPort},
-		done:   make(chan struct{}),
+		info:       info,
+		cancel:     cancel,
+		udp:        sender,
+		target:     &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: decPort},
+		done:       make(chan struct{}),
+		onFeedback: onFeedback,
 	}
 
 	started := make(chan error, 1)
@@ -562,6 +597,9 @@ func (m *MicSink) run(ctx context.Context, ffmpeg string, decPort int, started c
 	chunkFrames := max(rate/100, 1)
 	buf := make([]byte, chunkFrames*frameBytes)
 	var carry []byte
+	// 1.5 s window of ~10 ms reads; trip when 80% of it is loud (>= -8 dBFS RMS).
+	detector := newFeedbackDetector(150, 120, -8)
+	feedback := false
 	for ctx.Err() == nil {
 		n, readErr := stdout.Read(buf)
 		if n > 0 {
@@ -571,8 +609,14 @@ func (m *MicSink) run(ctx context.Context, ffmpeg string, decPort int, started c
 				data = carry
 			}
 			usable := (len(data) / frameBytes) * frameBytes
-			if usable > 0 {
-				if err := writeWASAPIFrames(ctx, client, renderClient, bufferFrames, frameBytes, data[:usable]); err != nil {
+			if usable > 0 && !feedback {
+				if detector.observe(pcmRMS(data[:usable], pcmFmt)) {
+					feedback = true
+					slog.Warn("howling detected in remote microphone; muting virtual mic", "mic", m.info.CaptureName)
+					if m.onFeedback != nil {
+						go m.onFeedback()
+					}
+				} else if err := writeWASAPIFrames(ctx, client, renderClient, bufferFrames, frameBytes, data[:usable]); err != nil {
 					break
 				}
 			}

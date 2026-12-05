@@ -15,28 +15,31 @@ type micSink interface {
 	Close()
 }
 
-type micStartFunc func(context.Context, string) (micSink, error)
+// micStartFunc opens the host's virtual microphone. onFeedback is invoked once
+// if the sink detects sustained howling from a feedback loop.
+type micStartFunc func(ctx context.Context, ffmpeg string, onFeedback func()) (micSink, error)
 
-func defaultMicStart(ctx context.Context, ffmpeg string) (micSink, error) {
-	return capture.StartMicSink(ctx, ffmpeg)
+const micFeedbackMessage = "检测到啸叫回声，已自动关闭麦克风语音输入。两台电脑离得很近时，请给主控电脑戴耳机，或调低主控电脑的扬声器音量后再开启。"
+
+func defaultMicStart(ctx context.Context, ffmpeg string, onFeedback func()) (micSink, error) {
+	return capture.StartMicSink(ctx, ffmpeg, onFeedback)
 }
 
-func (h *host) micInfo() (available bool, deviceName string) {
+// micInfo reports whether remote voice input can be used, the detected driver
+// name, and (when unusable) the reason shown to the controller.
+func (h *host) micInfo() (available bool, deviceName, problem string) {
 	if h.options.mic != nil {
-		return true, "Virtual Microphone"
+		return true, "Virtual Microphone", ""
 	}
-	info, ok := capture.FindVirtualMic()
-	if !ok {
-		return false, ""
-	}
-	return true, info.Name
+	name, problem := capture.MicStatus()
+	return name != "" && problem == "", name, problem
 }
 
-func (h *host) startMicSink(ctx context.Context) (micSink, error) {
+func (h *host) startMicSink(ctx context.Context, onFeedback func()) (micSink, error) {
 	if h.options.mic != nil {
-		return h.options.mic(ctx, h.options.FFmpeg)
+		return h.options.mic(ctx, h.options.FFmpeg, onFeedback)
 	}
-	return defaultMicStart(ctx, h.options.FFmpeg)
+	return defaultMicStart(ctx, h.options.FFmpeg, onFeedback)
 }
 
 func (s *session) handleRemoteTrack(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
@@ -111,7 +114,7 @@ func (s *session) reconcileMic() {
 			continue
 		}
 
-		sink, err := s.host.startMicSink(s.ctx)
+		sink, err := s.host.startMicSink(s.ctx, s.micFeedback)
 		if err != nil {
 			s.micWantMu.Lock()
 			s.micWant = false
@@ -121,7 +124,7 @@ func (s *session) reconcileMic() {
 					s.host.logger.Printf("[mic] 启动远端语音输入失败: %v", err)
 				}
 				if ch != nil {
-					sendMicError(ch, "远端语音输入暂不可用："+strings.TrimSpace(err.Error()))
+					sendMicError(ch, "", "远端语音输入暂不可用："+strings.TrimSpace(err.Error()))
 				}
 			}
 			return
@@ -144,6 +147,22 @@ func (s *session) reconcileMic() {
 	}
 }
 
+// micFeedback stops voice input after the sink detects a howling loop and
+// tells the controller to switch its microphone off.
+func (s *session) micFeedback() {
+	s.micWantMu.Lock()
+	s.micWant = false
+	ch := s.micChannel
+	s.micWantMu.Unlock()
+	if s.host.logger != nil {
+		s.host.logger.Printf("[mic] 检测到啸叫回声，已自动关闭远端语音输入")
+	}
+	s.reconcileMic()
+	if ch != nil && s.ctx.Err() == nil {
+		sendMicError(ch, "feedback", micFeedbackMessage)
+	}
+}
+
 func (s *session) stopMic() {
 	s.micWantMu.Lock()
 	s.micWant = false
@@ -151,10 +170,11 @@ func (s *session) stopMic() {
 	s.reconcileMic()
 }
 
-func sendMicError(channel *webrtc.DataChannel, message string) {
+func sendMicError(channel *webrtc.DataChannel, reason, message string) {
 	payload, _ := json.Marshal(struct {
 		Type    string `json:"type"`
+		Reason  string `json:"reason,omitempty"`
 		Message string `json:"message"`
-	}{"mic-error", message})
+	}{"mic-error", reason, message})
 	_ = channel.SendText(string(payload))
 }

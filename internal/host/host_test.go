@@ -603,8 +603,9 @@ func (d *testInput) ReleaseAll() {
 }
 
 type testMicSink struct {
-	packets chan []byte
-	closed  chan struct{}
+	packets    chan []byte
+	closed     chan struct{}
+	onFeedback func()
 }
 
 func (m *testMicSink) WriteRTP(pkt []byte) error {
@@ -641,8 +642,8 @@ func TestLoopbackMicForwarding(t *testing.T) {
 	options := Options{
 		Listen: netip.MustParseAddrPort("127.0.0.1:0"),
 		audio:  audio.capture,
-		mic: func(context.Context, string) (micSink, error) {
-			sink := &testMicSink{packets: make(chan []byte, 8), closed: make(chan struct{}, 1)}
+		mic: func(_ context.Context, _ string, onFeedback func()) (micSink, error) {
+			sink := &testMicSink{packets: make(chan []byte, 8), closed: make(chan struct{}, 1), onFeedback: onFeedback}
 			micStarted <- sink
 			return sink, nil
 		},
@@ -845,13 +846,44 @@ func TestLoopbackMicForwarding(t *testing.T) {
 		t.Fatal("restarted mic sink did not receive packets")
 	}
 
+	// A detected howl must close the sink and tell the controller why.
+	go sink2.onFeedback()
+	select {
+	case <-sink2.closed:
+	case <-ctx.Done():
+		t.Fatal("feedback did not close the mic sink")
+	}
+	select {
+	case reply := <-replies:
+		if !bytes.Contains(reply, []byte(`"type":"mic-error"`)) || !bytes.Contains(reply, []byte(`"reason":"feedback"`)) {
+			t.Fatalf("unexpected feedback notice: %s", reply)
+		}
+	case <-ctx.Done():
+		t.Fatal("controller was not told about the feedback loop")
+	}
+
+	if err := control.SendText(`{"type":"mic-start"}`); err != nil {
+		t.Fatal(err)
+	}
+	var sink3 *testMicSink
+	select {
+	case sink3 = <-micStarted:
+	case <-ctx.Done():
+		t.Fatal("mic sink did not restart after feedback")
+	}
+	select {
+	case <-sink3.packets:
+	case <-ctx.Done():
+		t.Fatal("third mic sink did not receive packets")
+	}
+
 	disconnected, err := post(ctx, invite, "/disconnect", signaling.Disconnect{Session: answer.Session})
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = disconnected.Body.Close()
 	select {
-	case <-sink2.closed:
+	case <-sink3.closed:
 	default:
 		t.Fatal("disconnect did not close active mic sink before returning")
 	}

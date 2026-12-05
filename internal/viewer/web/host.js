@@ -362,10 +362,15 @@ function render() {
   }
   showMessage(discoveryError, status.discoveryError);
   if (micBadge && micStatus && micActions) {
-    if (status.micDevice) {
+    if (status.micDevice && status.micProblem) {
+      micBadge.textContent = "需调整设置";
+      micBadge.style.color = "var(--warning)";
+      micStatus.textContent = `作为被控端时：${status.micProblem}`;
+      micActions.hidden = true;
+    } else if (status.micDevice) {
       micBadge.textContent = "已就绪";
       micBadge.style.color = "var(--success)";
-      micStatus.textContent = `已检测到虚拟麦克风驱动（${status.micDevice}）。被控时自动接收主控端麦克风输入，断开或切换窗口后自动恢复原麦克风。`;
+      micStatus.textContent = `已检测到虚拟麦克风驱动（${status.micDevice}）。默认关闭，远控时按 Ctrl+Alt+M 开启后，主控电脑的麦克风会作为被控电脑的语音输入；关闭、切换设备或断开后自动恢复原麦克风。两台电脑离得近时请戴耳机。`;
       micActions.hidden = true;
     } else {
       micBadge.textContent = "未安装驱动";

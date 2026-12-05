@@ -36,6 +36,7 @@ type DesktopStatus struct {
 	Request         *ApprovalRequest         `json:"request,omitempty"`
 	DiscoveryError  string                   `json:"discoveryError,omitempty"`
 	MicDevice       string                   `json:"micDevice,omitempty"`
+	MicProblem      string                   `json:"micProblem,omitempty"`
 }
 
 // Desktop manages the discoverable host listener and its current session.
@@ -48,6 +49,7 @@ type Desktop struct {
 	status     DesktopStatus
 	micChecked time.Time
 	micDevice  string
+	micProblem string
 }
 
 type desktopRun struct {
@@ -74,16 +76,16 @@ func (d *Desktop) Status() DesktopStatus {
 		listener, search = d.run.host, d.run.search
 	}
 	needMicRefresh := d.micChecked.IsZero() || time.Since(d.micChecked) >= 5*time.Second
-	micDevice := d.micDevice
+	micDevice, micProblem := d.micDevice, d.micProblem
 	d.mu.Unlock()
 	if needMicRefresh {
-		micDevice = capture.MicDeviceName()
+		micDevice, micProblem = capture.MicStatus()
 		d.mu.Lock()
-		d.micDevice = micDevice
+		d.micDevice, d.micProblem = micDevice, micProblem
 		d.micChecked = time.Now()
 		d.mu.Unlock()
 	}
-	status.MicDevice = micDevice
+	status.MicDevice, status.MicProblem = micDevice, micProblem
 	if search != nil {
 		status.Devices = search.Devices()
 	}

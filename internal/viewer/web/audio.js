@@ -1,14 +1,35 @@
 const button = document.querySelector("#audio-toggle");
 const feedback = document.querySelector("#audio-feedback");
 
+const VOICE_KEY = "linzhuo.voiceInput.v2";
+
 const contexts = new WeakMap();
 let activeAudio = null;
 let feedbackTimer = 0;
 let stateListener = null;
 
+// Remote voice input is opt-in: the controller microphone is only opened
+// while the user has switched it on, and only feeds the visible session.
+let voiceEnabled = loadVoicePreference();
 let sourceMicTrack = null;
-let pendingMicPromise = null;
-let micCloneCount = 0;
+let micOwner = null;
+let micQueue = Promise.resolve();
+
+function loadVoicePreference() {
+  try {
+    return localStorage.getItem(VOICE_KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+
+function saveVoicePreference(enabled) {
+  try {
+    localStorage.setItem(VOICE_KEY, enabled ? "on" : "off");
+  } catch {
+    // Ignore unavailable storage.
+  }
+}
 
 function show(message = "") {
   if (!feedback) {
@@ -18,8 +39,12 @@ function show(message = "") {
   feedback.textContent = message;
   feedback.hidden = !message;
   if (message) {
-    feedbackTimer = setTimeout(() => show(), 6000);
+    feedbackTimer = setTimeout(() => show(), 7000);
   }
+}
+
+function notify(session = activeAudio?.session) {
+  stateListener?.(session || null);
 }
 
 function render() {
@@ -47,10 +72,6 @@ function sendControl(context, type) {
 
 function send(context, enabled) {
   return sendControl(context, enabled ? "audio-start" : "audio-stop");
-}
-
-function sendMic(context, enabled) {
-  return sendControl(context, enabled ? "mic-start" : "mic-stop");
 }
 
 function pausePlayer(context) {
@@ -117,52 +138,26 @@ function setSessionAudio(context, enabled, userInitiated = false) {
   }
 }
 
-function setSessionMic(context, enabled) {
-  if (!context) {
-    return;
+// ---------- Controller microphone (remote voice input) ----------
+
+function micTarget() {
+  const ctx = activeAudio;
+  if (!voiceEnabled || !ctx || document.hidden) {
+    return null;
   }
-  const canEnable = Boolean(
-    enabled && context.ready && context.micSupported
-    && context.micTrack && context.micTrack.readyState === "live"
-  );
-  if (context.micTrack) {
-    context.micTrack.enabled = canEnable;
+  if (!ctx.ready || !ctx.micSupported || !ctx.micSender || !contexts.has(ctx.session)) {
+    return null;
   }
-  if (context.micEnabled === canEnable) {
-    return;
-  }
-  if (!sendMic(context, canEnable)) {
-    if (context.micTrack) {
-      context.micTrack.enabled = false;
-    }
-    context.micEnabled = false;
-    stateListener?.(context.session);
-    return;
-  }
-  context.micEnabled = canEnable;
-  stateListener?.(context.session);
+  return ctx;
 }
 
-function syncMic(context) {
-  if (!context) {
-    return;
-  }
-  const wantMic = activeAudio === context && !document.hidden;
-  setSessionMic(context, wantMic);
-  if (wantMic && context.ready && context.micSupported && !context.micTrack
-      && context.micAcquireError && !context.micHintShown) {
-    context.micHintShown = true;
-    show(context.micAcquireError);
-  }
-}
-
-function formatMicError(error) {
+function micErrorText(error) {
   const name = error?.name || "";
   if (name === "NotFoundError" || name === "DevicesNotFoundError") {
-    return "未检测到本机麦克风，暂无法向对方输入语音";
+    return "未检测到本机麦克风，无法向对方输入语音";
   }
   if (name === "NotAllowedError" || name === "PermissionDeniedError") {
-    return "本机未允许麦克风权限，请在系统隐私设置中开启后重试";
+    return "本机未允许麦克风权限，请在 Windows 隐私设置中允许后重试";
   }
   if (name === "NotReadableError" || name === "TrackStartError") {
     return "本机麦克风正被其他程序独占，暂无法输入语音";
@@ -171,90 +166,58 @@ function formatMicError(error) {
 }
 
 async function openSourceMic() {
-  if (sourceMicTrack && sourceMicTrack.readyState === "live") {
-    return { track: sourceMicTrack, error: "" };
+  if (sourceMicTrack?.readyState === "live") {
+    return sourceMicTrack;
   }
   sourceMicTrack = null;
   if (!navigator.mediaDevices?.getUserMedia) {
-    return { track: null, error: "当前浏览器不支持麦克风采集" };
+    throw new Error("当前环境不支持麦克风采集");
   }
-  if (!pendingMicPromise) {
-    pendingMicPromise = (async () => {
-      let settled = false;
-      let timer = 0;
-      const gum = navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-        video: false,
-      });
-      const timeout = new Promise((resolve) => {
-        timer = setTimeout(() => resolve({ timedOut: true }), 3000);
-      });
-      try {
-        const result = await Promise.race([
-          gum.then((stream) => ({ stream })).catch((error) => ({ error })),
-          timeout,
-        ]);
-        settled = true;
-        clearTimeout(timer);
-        if (result.timedOut) {
-          void gum.then((stream) => {
-            for (const t of stream.getTracks()) {
-              t.stop();
-            }
-          }).catch(() => {});
-          return { track: null, error: "获取本机麦克风超时，暂无法输入语音" };
-        }
-        if (result.error) {
-          return { track: null, error: formatMicError(result.error) };
-        }
-        const [audioTrack] = result.stream.getAudioTracks();
-        if (!audioTrack) {
-          return { track: null, error: "未检测到本机麦克风，暂无法向对方输入语音" };
-        }
-        sourceMicTrack = audioTrack;
-        audioTrack.addEventListener("ended", () => {
-          if (sourceMicTrack === audioTrack) {
-            sourceMicTrack = null;
-          }
-        }, { once: true });
-        return { track: audioTrack, error: "" };
-      } finally {
-        if (!settled) {
-          clearTimeout(timer);
-        }
-        pendingMicPromise = null;
-      }
-    })();
-  }
-  return pendingMicPromise;
-}
-
-export async function acquireMicTrack() {
-  const { track, error } = await openSourceMic();
-  if (!track || track.readyState !== "live") {
-    return { track: null, error };
-  }
-  const clone = track.clone();
-  clone.enabled = false;
-  micCloneCount++;
-  return { track: clone, error: "" };
-}
-
-export function releaseMicTrack(track) {
-  if (!track) {
-    return;
-  }
+  let timer = 0;
+  const request = navigator.mediaDevices.getUserMedia({
+    audio: {
+      // Echo cancellation and noise suppression stay on; automatic gain is
+      // off because it amplifies speaker leakage into a howling loop when
+      // the two computers sit next to each other.
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: false,
+      channelCount: 1,
+    },
+    video: false,
+  });
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error("获取本机麦克风超时，暂无法输入语音");
+      error.linzhuo = true;
+      reject(error);
+    }, 4000);
+  });
+  let stream;
   try {
-    track.stop();
-  } catch {
-    // Ignore already-stopped tracks.
+    stream = await Promise.race([request, timeout]);
+  } catch (error) {
+    void request.then((late) => late.getTracks().forEach((t) => t.stop())).catch(() => {});
+    throw new Error(error?.linzhuo ? error.message : micErrorText(error));
+  } finally {
+    clearTimeout(timer);
   }
-  micCloneCount = Math.max(0, micCloneCount - 1);
-  if (micCloneCount === 0 && sourceMicTrack) {
+  const [track] = stream.getAudioTracks();
+  if (!track) {
+    throw new Error("未检测到本机麦克风，无法向对方输入语音");
+  }
+  track.addEventListener("ended", () => {
+    if (sourceMicTrack === track) {
+      sourceMicTrack = null;
+      requestMicSync();
+    }
+  }, { once: true });
+  sourceMicTrack = track;
+  return track;
+}
+
+function releaseSourceMic() {
+  if (sourceMicTrack) {
     try {
       sourceMicTrack.stop();
     } catch {
@@ -264,23 +227,114 @@ export function releaseMicTrack(track) {
   }
 }
 
+async function detachMic(ctx) {
+  if (!ctx) {
+    return;
+  }
+  if (ctx.micEnabled) {
+    sendControl(ctx, "mic-stop");
+    ctx.micEnabled = false;
+  }
+  try {
+    await ctx.micSender?.replaceTrack(null);
+  } catch {
+    // The peer may already be closed.
+  }
+  if (micOwner === ctx) {
+    micOwner = null;
+  }
+  notify(ctx.session);
+}
+
+async function syncMicOnce() {
+  const target = micTarget();
+  if (micOwner && micOwner !== target) {
+    await detachMic(micOwner);
+  }
+  if (!target) {
+    releaseSourceMic();
+    notify();
+    return;
+  }
+  if (micOwner === target && target.micEnabled && sourceMicTrack?.readyState === "live") {
+    return;
+  }
+  let track;
+  try {
+    track = await openSourceMic();
+  } catch (error) {
+    voiceEnabled = false;
+    saveVoicePreference(false);
+    show(error instanceof Error && error.message ? error.message : "无法打开本机麦克风");
+    notify();
+    return;
+  }
+  if (micTarget() !== target) {
+    // The user switched sessions or turned voice off while the mic opened.
+    requestMicSync();
+    return;
+  }
+  try {
+    await target.micSender.replaceTrack(track);
+  } catch {
+    show("当前连接无法发送麦克风语音，请重新连接后再试");
+    return;
+  }
+  track.enabled = true;
+  micOwner = target;
+  if (!target.micEnabled && sendControl(target, "mic-start")) {
+    target.micEnabled = true;
+  }
+  notify(target.session);
+}
+
+function requestMicSync() {
+  micQueue = micQueue.then(syncMicOnce).catch(() => {});
+  return micQueue;
+}
+
+export function voiceInputEnabled() {
+  return voiceEnabled;
+}
+
+export function setVoiceInput(enabled) {
+  voiceEnabled = Boolean(enabled);
+  saveVoicePreference(voiceEnabled);
+  if (voiceEnabled && activeAudio?.ready && !activeAudio.micSupported) {
+    show(activeAudio.micProblem || "对方电脑暂不支持语音输入：需要在对方电脑安装 VB-Audio Virtual Cable（设置中可下载）");
+  } else if (voiceEnabled && activeAudio?.ready) {
+    show("麦克风语音输入已开启。两台电脑挨得很近时请戴耳机，避免回声");
+  } else {
+    show();
+  }
+  notify();
+  void requestMicSync();
+}
+
+export function toggleVoiceInput() {
+  setVoiceInput(!voiceEnabled);
+}
+
 export function onAudioStateChange(listener) {
   stateListener = listener;
 }
 
 export function isMicActive(session) {
-  return Boolean(session && contexts.get(session)?.micEnabled);
+  const ctx = session && contexts.get(session);
+  return Boolean(ctx && ctx.micEnabled && micOwner === ctx && sourceMicTrack?.readyState === "live");
 }
+
+// ---------- Session lifecycle ----------
 
 export function attachAudio(session) {
   if (!session) {
     if (activeAudio) {
       setSessionAudio(activeAudio, false, false);
-      setSessionMic(activeAudio, false);
       activeAudio = null;
     }
     render();
     show();
+    void requestMicSync();
     return;
   }
   let ctx = contexts.get(session);
@@ -298,16 +352,14 @@ export function attachAudio(session) {
       revision: 0,
       micSupported: false,
       micDevice: "",
-      micTrack: null,
+      micProblem: "",
+      micSender: null,
       micEnabled: false,
-      micAcquireError: "",
-      micHintShown: false,
     };
     contexts.set(session, ctx);
   }
   if (activeAudio && activeAudio !== ctx) {
     setSessionAudio(activeAudio, false, false);
-    setSessionMic(activeAudio, false);
   }
   activeAudio = ctx;
   show();
@@ -316,7 +368,7 @@ export function attachAudio(session) {
   } else {
     render();
   }
-  syncMic(ctx);
+  void requestMicSync();
 }
 
 export function detachAudio(session) {
@@ -324,19 +376,19 @@ export function detachAudio(session) {
   if (!ctx) {
     return;
   }
-  setSessionMic(ctx, false);
-  if (ctx.micTrack) {
-    releaseMicTrack(ctx.micTrack);
-    ctx.micTrack = null;
-  }
   pausePlayer(ctx);
   ctx.player.srcObject = null;
   contexts.delete(session);
+  if (micOwner === ctx) {
+    micOwner = null;
+    ctx.micEnabled = false;
+  }
   if (activeAudio === ctx) {
     activeAudio = null;
     render();
     show();
   }
+  void requestMicSync();
 }
 
 export function updateAudio(session, options) {
@@ -356,10 +408,10 @@ export function updateAudio(session, options) {
     // Automatically activate audio for whichever remote window is currently active.
     setSessionAudio(ctx, true, false);
   }
-  syncMic(ctx);
   if (activeAudio === ctx) {
     render();
   }
+  void requestMicSync();
 }
 
 export function receiveAudio(session, track) {
@@ -380,7 +432,6 @@ export function retryActiveAudio() {
   if (activeAudio.ready && activeAudio.supported && !activeAudio.manualMute && !activeAudio.enabled) {
     setSessionAudio(activeAudio, true, false);
   }
-  syncMic(activeAudio);
 }
 
 export function audioError(session, message) {
@@ -394,21 +445,29 @@ export function audioError(session, message) {
   }
 }
 
-export function micError(session, message) {
+export function micError(session, message, reason = "") {
   const ctx = contexts.get(session);
   if (!ctx) {
     return;
   }
-  updateAudio(session, { micSupported: false });
-  if (activeAudio === ctx) {
+  ctx.micEnabled = false;
+  if (reason === "feedback") {
+    // Howling was detected on the host: switch voice input off everywhere so
+    // the next connection does not start the loop again.
+    voiceEnabled = false;
+    saveVoicePreference(false);
+  } else {
+    ctx.micSupported = false;
+  }
+  if (activeAudio === ctx || reason === "feedback") {
     show(typeof message === "string" && message ? message : "对方电脑未能开启远端语音输入");
   }
+  notify(session);
+  void requestMicSync();
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (activeAudio) {
-    syncMic(activeAudio);
-  }
+  void requestMicSync();
 });
 
 button?.addEventListener("click", () => {

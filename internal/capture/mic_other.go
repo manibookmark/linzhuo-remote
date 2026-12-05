@@ -17,14 +17,15 @@ type VirtualMicInfo struct {
 
 type MicSink struct{}
 
-func MicAvailable() bool                      { return false }
-func MicDeviceName() string                   { return "" }
-func MicRenderDeviceID() string               { return "" }
-func FindVirtualMic() (VirtualMicInfo, bool)  { return VirtualMicInfo{}, false }
-func (*MicSink) WriteRTP([]byte) error        { return nil }
-func (*MicSink) Info() VirtualMicInfo         { return VirtualMicInfo{} }
-func (*MicSink) Close()                       {}
+func MicAvailable() bool                     { return false }
+func MicDeviceName() string                  { return "" }
+func MicStatus() (string, string)            { return "", "" }
+func MicRenderDeviceID() string              { return "" }
+func FindVirtualMic() (VirtualMicInfo, bool) { return VirtualMicInfo{}, false }
+func (*MicSink) WriteRTP([]byte) error       { return nil }
+func (*MicSink) Info() VirtualMicInfo        { return VirtualMicInfo{} }
+func (*MicSink) Close()                      {}
 
-func StartMicSink(context.Context, string) (*MicSink, error) {
+func StartMicSink(context.Context, string, func()) (*MicSink, error) {
 	return nil, errors.New("virtual microphone forwarding is currently available on Windows hosts")
 }

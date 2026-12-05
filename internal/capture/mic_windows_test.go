@@ -32,4 +32,6 @@ func TestMatchVirtualMicPairNoVirtualCable(t *testing.T) {
 func TestFindVirtualMicProbe(t *testing.T) {
 	info, ok := FindVirtualMic()
 	t.Logf("FindVirtualMic: ok=%v info=%+v", ok, info)
+	name, problem := MicStatus()
+	t.Logf("MicStatus: name=%q problem=%q", name, problem)
 }
