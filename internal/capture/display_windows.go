@@ -40,18 +40,20 @@ type wakeInput struct {
 // WakeDisplay nudges Windows' display power manager so an unlocked monitor
 // that timed out into power-saving sleep turns back on before DXGI/GDI capture.
 func WakeDisplay() {
-	const (
-		esSystemRequired  = 0x00000001
-		esDisplayRequired = 0x00000002
-		inputMouse        = 0
-		mouseEventMove    = 0x0001
-	)
-	_, _, _ = captureSetExecState.Call(esSystemRequired | esDisplayRequired)
-	in := wakeInput{
-		kind: inputMouse,
-		data: wakeMouseInput{flags: mouseEventMove},
-	}
-	_, _, _ = captureSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	withActiveInputDesktop(func() {
+		const (
+			esSystemRequired  = 0x00000001
+			esDisplayRequired = 0x00000002
+			inputMouse        = 0
+			mouseEventMove    = 0x0001
+		)
+		_, _, _ = captureSetExecState.Call(esSystemRequired | esDisplayRequired)
+		in := wakeInput{
+			kind: inputMouse,
+			data: wakeMouseInput{flags: mouseEventMove},
+		}
+		_, _, _ = captureSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	})
 }
 
 // keepDisplayAwake prevents Windows from turning off the display during an
@@ -86,19 +88,23 @@ type displayMode struct {
 }
 
 func canCaptureAtNativeSize(config Config) bool {
-	const smCMonitors = 80
-	const enumCurrentSettings = 0xffffffff
-	// Only bypass the scaler when the sole real monitor is this capture's
-	// default monitor. Display selection can otherwise differ across adapters.
-	count, _, _ := captureMonitorCount.Call(smCMonitors)
-	if config.Display != "0" || count != 1 {
-		return false
-	}
-	mode := displayMode{}
-	mode.size = uint16(unsafe.Sizeof(mode))
-	ok, _, _ := captureDisplayMode.Call(0, enumCurrentSettings, uintptr(unsafe.Pointer(&mode)))
-	return ok != 0 && mode.width >= 2 && mode.height >= 2 && mode.width%2 == 0 && mode.height%2 == 0 &&
-		mode.width <= uint32(config.Width) && mode.height <= uint32(config.Height)
+	var result bool
+	withActiveInputDesktop(func() {
+		const smCMonitors = 80
+		const enumCurrentSettings = 0xffffffff
+		// Only bypass the scaler when the sole real monitor is this capture's
+		// default monitor. Display selection can otherwise differ across adapters.
+		count, _, _ := captureMonitorCount.Call(smCMonitors)
+		if config.Display != "0" || count != 1 {
+			return
+		}
+		mode := displayMode{}
+		mode.size = uint16(unsafe.Sizeof(mode))
+		ok, _, _ := captureDisplayMode.Call(0, enumCurrentSettings, uintptr(unsafe.Pointer(&mode)))
+		result = ok != 0 && mode.width >= 2 && mode.height >= 2 && mode.width%2 == 0 && mode.height%2 == 0 &&
+			mode.width <= uint32(config.Width) && mode.height <= uint32(config.Height)
+	})
+	return result
 }
 
 type displayDeviceW struct {
@@ -113,35 +119,38 @@ type displayDeviceW struct {
 // PrimaryDisplayInfo returns the primary monitor's physical pixel dimensions
 // and the detected GPU vendor ("nvidia", "amd", "intel", "software", or "").
 func PrimaryDisplayInfo() (width, height int, gpuVendor string) {
-	const enumCurrentSettings = 0xffffffff
-	mode := displayMode{}
-	mode.size = uint16(unsafe.Sizeof(mode))
-	if ok, _, _ := captureDisplayMode.Call(0, enumCurrentSettings, uintptr(unsafe.Pointer(&mode))); ok != 0 {
-		if mode.width >= 2 && mode.height >= 2 {
-			width = int(mode.width) &^ 1
-			height = int(mode.height) &^ 1
+	withActiveInputDesktop(func() {
+		const enumCurrentSettings = 0xffffffff
+		mode := displayMode{}
+		mode.size = uint16(unsafe.Sizeof(mode))
+		if ok, _, _ := captureDisplayMode.Call(0, enumCurrentSettings, uintptr(unsafe.Pointer(&mode))); ok != 0 {
+			if mode.width >= 2 && mode.height >= 2 {
+				width = int(mode.width) &^ 1
+				height = int(mode.height) &^ 1
+			}
 		}
-	}
-	const displayDeviceActive = 0x00000001
-	const displayDevicePrimary = 0x00000004
-	var dev displayDeviceW
-	for i := uintptr(0); i < 16; i++ {
-		dev = displayDeviceW{cb: uint32(unsafe.Sizeof(dev))}
-		ok, _, _ := captureDisplayDevice.Call(0, i, uintptr(unsafe.Pointer(&dev)), 0)
-		if ok == 0 {
-			break
+		const displayDeviceActive = 0x00000001
+		const displayDevicePrimary = 0x00000004
+		var dev displayDeviceW
+		for i := uintptr(0); i < 16; i++ {
+			dev = displayDeviceW{cb: uint32(unsafe.Sizeof(dev))}
+			ok, _, _ := captureDisplayDevice.Call(0, i, uintptr(unsafe.Pointer(&dev)), 0)
+			if ok == 0 {
+				break
+			}
+			if dev.stateFlags&displayDeviceActive == 0 {
+				continue
+			}
+			vendor := classifyGPUVendor(windows.UTF16ToString(dev.deviceString[:]))
+			if dev.stateFlags&displayDevicePrimary != 0 && vendor != "" {
+				gpuVendor = vendor
+				return
+			}
+			if gpuVendor == "" && vendor != "" {
+				gpuVendor = vendor
+			}
 		}
-		if dev.stateFlags&displayDeviceActive == 0 {
-			continue
-		}
-		vendor := classifyGPUVendor(windows.UTF16ToString(dev.deviceString[:]))
-		if dev.stateFlags&displayDevicePrimary != 0 && vendor != "" {
-			return width, height, vendor
-		}
-		if gpuVendor == "" && vendor != "" {
-			gpuVendor = vendor
-		}
-	}
+	})
 	return width, height, gpuVendor
 }
 
@@ -218,23 +227,25 @@ func DesktopDiagnostics() DesktopDiag {
 		}
 	}
 
-	seen := map[string]bool{}
-	var dev displayDeviceW
-	for i := uintptr(0); i < 16; i++ {
-		dev = displayDeviceW{cb: uint32(unsafe.Sizeof(dev))}
-		ok, _, _ := captureDisplayDevice.Call(0, i, uintptr(unsafe.Pointer(&dev)), 0)
-		if ok == 0 {
-			break
+	withActiveInputDesktop(func() {
+		seen := map[string]bool{}
+		var dev displayDeviceW
+		for i := uintptr(0); i < 16; i++ {
+			dev = displayDeviceW{cb: uint32(unsafe.Sizeof(dev))}
+			ok, _, _ := captureDisplayDevice.Call(0, i, uintptr(unsafe.Pointer(&dev)), 0)
+			if ok == 0 {
+				break
+			}
+			if dev.stateFlags&displayDeviceActive == 0 {
+				continue
+			}
+			name := strings.TrimSpace(windows.UTF16ToString(dev.deviceString[:]))
+			if name != "" && !seen[name] {
+				seen[name] = true
+				d.Adapters = append(d.Adapters, name)
+			}
 		}
-		if dev.stateFlags&displayDeviceActive == 0 {
-			continue
-		}
-		name := strings.TrimSpace(windows.UTF16ToString(dev.deviceString[:]))
-		if name != "" && !seen[name] {
-			seen[name] = true
-			d.Adapters = append(d.Adapters, name)
-		}
-	}
+	})
 	return d
 }
 

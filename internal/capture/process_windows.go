@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -21,8 +22,10 @@ var (
 	timeBeginPeriod = winmmDLL.NewProc("timeBeginPeriod")
 	timeEndPeriod   = winmmDLL.NewProc("timeEndPeriod")
 
-	systemCheckOnce sync.Once
-	runningAsSystem bool
+	systemCheckOnce      sync.Once
+	runningAsSystem      bool
+	captureGetThreadDesk = captureUser32.NewProc("GetThreadDesktop")
+	captureSetThreadDesk = captureUser32.NewProc("SetThreadDesktop")
 )
 
 func configureFFmpegProcess(cmd *exec.Cmd) {
@@ -82,6 +85,41 @@ func ActiveInputDesktop() string {
 		return ""
 	}
 	return windows.UTF16ToString(buf[:])
+}
+
+// withActiveInputDesktop temporarily binds the calling OS thread to the active
+// Windows input desktop (such as Winlogon when locked or at UAC) when running
+// as LocalSystem. This lets EnumDisplayDevicesW, ChangeDisplaySettingsExW, and
+// SendInput operate against the live visible desktop instead of background Default.
+func withActiveInputDesktop(fn func()) {
+	if !IsRunningAsSystem() {
+		fn()
+		return
+	}
+	const desktopAll = 0x01ff
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	prev, _, _ := captureGetThreadDesk.Call(uintptr(windows.GetCurrentThreadId()))
+	hDesk, _, _ := captureOpenInputDesktop.Call(0, 0, desktopAll)
+	if hDesk == 0 {
+		fn()
+		return
+	}
+	defer captureCloseDesktop.Call(hDesk)
+
+	switched := false
+	if prev != 0 && hDesk != prev {
+		if ok, _, _ := captureSetThreadDesk.Call(hDesk); ok != 0 {
+			switched = true
+		}
+	}
+	defer func() {
+		if switched {
+			_, _, _ = captureSetThreadDesk.Call(prev)
+		}
+	}()
+	fn()
 }
 
 // beginLowLatencyTimer switches the Windows multimedia timer from the default

@@ -108,8 +108,11 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 		if runtime.GOOS == "windows" && IsRunningAsSystem() {
 			activeDesk = ActiveInputDesktop()
 			if activeDesk != "" && !strings.EqualFold(activeDesk, "Default") {
+				// Attach FFmpeg to winsta0\Winlogon (or Screen-saver) and try DXGI
+				// ddagrab FIRST: on Windows 10/11, LogonUI (Lock Screen) and UAC
+				// are DWM-rendered, where gdigrab captures solid black while
+				// LocalSystem ddagrab captures the real Lock Screen at 60 fps.
 				targetDesktop = `winsta0\` + activeDesk
-				preferGDI = true
 			}
 		}
 

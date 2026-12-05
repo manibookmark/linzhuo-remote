@@ -218,40 +218,45 @@ func InstallVDD(ctx context.Context) error {
 // NeedsVirtualDisplay reports whether the current Windows session appears to
 // lack any usable physical display output.
 func NeedsVirtualDisplay() bool {
-	const (
-		smCMonitors         = 80
-		displayDeviceActive = 0x00000001
-		enumCurrentSettings = 0xffffffff
-	)
-	monitors, _, _ := captureMonitorCount.Call(smCMonitors)
-	if monitors == 0 {
-		return true
-	}
-	activeReal := 0
-	var dev displayDeviceW
-	for i := uintptr(0); i < 16; i++ {
-		dev = displayDeviceW{cb: uint32(unsafe.Sizeof(dev))}
-		ok, _, _ := captureDisplayDevice.Call(0, i, uintptr(unsafe.Pointer(&dev)), 0)
-		if ok == 0 {
-			break
+	need := false
+	withActiveInputDesktop(func() {
+		const (
+			smCMonitors         = 80
+			displayDeviceActive = 0x00000001
+			enumCurrentSettings = 0xffffffff
+		)
+		monitors, _, _ := captureMonitorCount.Call(smCMonitors)
+		if monitors == 0 {
+			need = true
+			return
 		}
-		if dev.stateFlags&displayDeviceActive == 0 {
-			continue
-		}
-		desc := strings.ToLower(strings.TrimSpace(windows.UTF16ToString(dev.deviceString[:])))
-		if desc == "" || strings.Contains(desc, "microsoft remote display") || strings.Contains(desc, "rdpdd") ||
-			strings.Contains(desc, "microsoft basic display") || strings.Contains(desc, "microsoft basic render") {
-			continue
-		}
-		var mode displayMode
-		mode.size = uint16(unsafe.Sizeof(mode))
-		if okMode, _, _ := captureDisplayMode.Call(uintptr(unsafe.Pointer(&dev.deviceName[0])), enumCurrentSettings, uintptr(unsafe.Pointer(&mode))); okMode != 0 {
-			if mode.width >= 640 && mode.height >= 480 {
-				activeReal++
+		activeReal := 0
+		var dev displayDeviceW
+		for i := uintptr(0); i < 16; i++ {
+			dev = displayDeviceW{cb: uint32(unsafe.Sizeof(dev))}
+			ok, _, _ := captureDisplayDevice.Call(0, i, uintptr(unsafe.Pointer(&dev)), 0)
+			if ok == 0 {
+				break
+			}
+			if dev.stateFlags&displayDeviceActive == 0 {
+				continue
+			}
+			desc := strings.ToLower(strings.TrimSpace(windows.UTF16ToString(dev.deviceString[:])))
+			if desc == "" || strings.Contains(desc, "microsoft remote display") || strings.Contains(desc, "rdpdd") ||
+				strings.Contains(desc, "microsoft basic display") || strings.Contains(desc, "microsoft basic render") {
+				continue
+			}
+			var mode displayMode
+			mode.size = uint16(unsafe.Sizeof(mode))
+			if okMode, _, _ := captureDisplayMode.Call(uintptr(unsafe.Pointer(&dev.deviceName[0])), enumCurrentSettings, uintptr(unsafe.Pointer(&mode))); okMode != 0 {
+				if mode.width >= 640 && mode.height >= 480 {
+					activeReal++
+				}
 			}
 		}
-	}
-	return activeReal == 0
+		need = activeReal == 0
+	})
+	return need
 }
 
 // VirtualDisplayLease represents an active on-demand virtual monitor attached
@@ -358,92 +363,104 @@ func AttachVirtualDisplay(ctx context.Context, target DisplayModeSpec) (*Virtual
 }
 
 func findActiveVDDDeviceName() string {
-	const displayDeviceActive = 0x00000001
-	var dev displayDeviceW
-	for i := uintptr(0); i < 16; i++ {
-		dev = displayDeviceW{cb: uint32(unsafe.Sizeof(dev))}
-		ok, _, _ := captureDisplayDevice.Call(0, i, uintptr(unsafe.Pointer(&dev)), 0)
-		if ok == 0 {
-			break
+	var found string
+	withActiveInputDesktop(func() {
+		const displayDeviceActive = 0x00000001
+		var dev displayDeviceW
+		for i := uintptr(0); i < 16; i++ {
+			dev = displayDeviceW{cb: uint32(unsafe.Sizeof(dev))}
+			ok, _, _ := captureDisplayDevice.Call(0, i, uintptr(unsafe.Pointer(&dev)), 0)
+			if ok == 0 {
+				break
+			}
+			if dev.stateFlags&displayDeviceActive == 0 {
+				continue
+			}
+			desc := strings.ToLower(windows.UTF16ToString(dev.deviceString[:]))
+			if strings.Contains(desc, "parsec") {
+				found = windows.UTF16ToString(dev.deviceName[:])
+				return
+			}
 		}
-		if dev.stateFlags&displayDeviceActive == 0 {
-			continue
-		}
-		desc := strings.ToLower(windows.UTF16ToString(dev.deviceString[:]))
-		if strings.Contains(desc, "parsec virtual display") {
-			return windows.UTF16ToString(dev.deviceName[:])
-		}
-	}
-	return ""
+	})
+	return found
 }
 
 func applyBestDisplayMode(deviceName string, target DisplayModeSpec) (DisplayModeSpec, error) {
-	devPtr, err := windows.UTF16PtrFromString(deviceName)
-	if err != nil {
-		return DisplayModeSpec{}, err
-	}
-	var supported []DisplayModeSpec
-	for i := uintptr(0); i < 512; i++ {
-		var mode displayMode
-		mode.size = uint16(unsafe.Sizeof(mode))
-		ok, _, _ := captureDisplayMode.Call(uintptr(unsafe.Pointer(devPtr)), i, uintptr(unsafe.Pointer(&mode)))
-		if ok == 0 {
-			break
+	var result DisplayModeSpec
+	var resultErr error
+	withActiveInputDesktop(func() {
+		devPtr, err := windows.UTF16PtrFromString(deviceName)
+		if err != nil {
+			resultErr = err
+			return
 		}
-		if mode.bitsPerPixel != 32 {
-			continue
+		var supported []DisplayModeSpec
+		for i := uintptr(0); i < 512; i++ {
+			var mode displayMode
+			mode.size = uint16(unsafe.Sizeof(mode))
+			ok, _, _ := captureDisplayMode.Call(uintptr(unsafe.Pointer(devPtr)), i, uintptr(unsafe.Pointer(&mode)))
+			if ok == 0 {
+				break
+			}
+			if mode.bitsPerPixel != 32 {
+				continue
+			}
+			hz := int(mode.remainingFields[1]) // dmDisplayFrequency
+			supported = append(supported, DisplayModeSpec{
+				Width:  int(mode.width),
+				Height: int(mode.height),
+				Hz:     hz,
+			})
 		}
-		hz := int(mode.remainingFields[1]) // dmDisplayFrequency
-		supported = append(supported, DisplayModeSpec{
-			Width:  int(mode.width),
-			Height: int(mode.height),
-			Hz:     hz,
-		})
-	}
-	chosen, ok := ChooseBestDisplayMode(supported, target)
-	if !ok {
-		return DisplayModeSpec{}, errors.New("未枚举到可用的虚拟显示器分辨率")
-	}
+		chosen, ok := ChooseBestDisplayMode(supported, target)
+		if !ok {
+			resultErr = errors.New("未枚举到可用的虚拟显示器分辨率")
+			return
+		}
 
-	const (
-		dmBitsPerPel       = 0x00040000
-		dmPelsWidth        = 0x00080000
-		dmPelsHeight       = 0x00100000
-		dmDisplayFrequency = 0x00400000
-		cdsUpdateRegistry  = 0x00000001
-		dispChangeSuccess  = 0
-	)
-	var dm displayMode
-	dm.size = uint16(unsafe.Sizeof(dm))
-	dm.fields = dmBitsPerPel | dmPelsWidth | dmPelsHeight | dmDisplayFrequency
-	dm.bitsPerPixel = 32
-	dm.width = uint32(chosen.Width)
-	dm.height = uint32(chosen.Height)
-	dm.remainingFields[1] = uint32(chosen.Hz)
+		const (
+			dmBitsPerPel       = 0x00040000
+			dmPelsWidth        = 0x00080000
+			dmPelsHeight       = 0x00100000
+			dmDisplayFrequency = 0x00400000
+			cdsUpdateRegistry  = 0x00000001
+			dispChangeSuccess  = 0
+		)
+		var dm displayMode
+		dm.size = uint16(unsafe.Sizeof(dm))
+		dm.fields = dmBitsPerPel | dmPelsWidth | dmPelsHeight | dmDisplayFrequency
+		dm.bitsPerPixel = 32
+		dm.width = uint32(chosen.Width)
+		dm.height = uint32(chosen.Height)
+		dm.remainingFields[1] = uint32(chosen.Hz)
 
-	ret, _, _ := changeDisplaySettingsExW.Call(
-		uintptr(unsafe.Pointer(devPtr)),
-		uintptr(unsafe.Pointer(&dm)),
-		0,
-		cdsUpdateRegistry,
-		0,
-	)
-	if int32(ret) != dispChangeSuccess {
-		// Retry without forcing refresh rate if the driver rejects an explicit Hz.
-		dm.fields = dmBitsPerPel | dmPelsWidth | dmPelsHeight
-		dm.remainingFields[1] = 0
-		ret, _, _ = changeDisplaySettingsExW.Call(
+		ret, _, _ := changeDisplaySettingsExW.Call(
 			uintptr(unsafe.Pointer(devPtr)),
 			uintptr(unsafe.Pointer(&dm)),
 			0,
 			cdsUpdateRegistry,
 			0,
 		)
-	}
-	if int32(ret) != dispChangeSuccess {
-		return DisplayModeSpec{}, fmt.Errorf("ChangeDisplaySettingsExW 返回错误码 %d", int32(ret))
-	}
-	return chosen, nil
+		if int32(ret) != dispChangeSuccess {
+			// Retry without forcing refresh rate if the driver rejects an explicit Hz.
+			dm.fields = dmBitsPerPel | dmPelsWidth | dmPelsHeight
+			dm.remainingFields[1] = 0
+			ret, _, _ = changeDisplaySettingsExW.Call(
+				uintptr(unsafe.Pointer(devPtr)),
+				uintptr(unsafe.Pointer(&dm)),
+				0,
+				cdsUpdateRegistry,
+				0,
+			)
+		}
+		if int32(ret) != dispChangeSuccess {
+			resultErr = fmt.Errorf("ChangeDisplaySettingsExW 返回错误码 %d", int32(ret))
+			return
+		}
+		result = chosen
+	})
+	return result, resultErr
 }
 
 func openVDDHandle() (windows.Handle, error) {
