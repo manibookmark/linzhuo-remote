@@ -11,6 +11,7 @@ type encoderSettings struct {
 	cudaScale bool
 	useGDI    bool
 	useSCK    bool
+	avfCompat bool
 	options   []string
 }
 
@@ -51,11 +52,15 @@ func encoderCandidates(platform string) map[string][]encoderSettings {
 		vt := encoderSettings{name: "h264_videotoolbox", options: []string{"-realtime", "1", "-allow_sw", "1"}}
 		vtSCK := vt
 		vtSCK.useSCK = true
+		vtCompat := vt
+		vtCompat.avfCompat = true
 		swSCK := software
 		swSCK.useSCK = true
+		swCompat := software
+		swCompat.avfCompat = true
 		return map[string][]encoderSettings{
-			vt.name:       {vtSCK, vt},
-			software.name: {swSCK, software},
+			vt.name:       {vtSCK, vt, vtCompat},
+			software.name: {swSCK, software, swCompat},
 		}
 	default:
 		return nil
@@ -117,7 +122,13 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 			args = append(args, "-filter_complex", graph+"[screen]", "-map", "[screen]")
 		}
 	} else {
-		args = append(args, "-f", "avfoundation", "-framerate", fps, "-capture_cursor", "1", "-pixel_format", "nv12",
+		pixFmt := "nv12"
+		if encoder.avfCompat {
+			// Fallback for older Intel Mac GPUs where AVFoundation screen capture
+			// rejects nv12 and prefers uyvy422.
+			pixFmt = "uyvy422"
+		}
+		args = append(args, "-f", "avfoundation", "-framerate", fps, "-capture_cursor", "1", "-pixel_format", pixFmt,
 			"-i", "Capture screen "+config.Display+":none", "-map", "0:v:0", "-vf", scale)
 	}
 	profile := config.H264Profile

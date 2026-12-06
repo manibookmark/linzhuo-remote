@@ -4,7 +4,7 @@ package capture
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc
-#cgo LDFLAGS: -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework CoreAudio -framework Foundation
+#cgo LDFLAGS: -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework CoreAudio -framework Foundation
 
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreMedia/CoreMedia.h>
@@ -12,6 +12,7 @@ package capture
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreAudio/CoreAudio.h>
 #import <Foundation/Foundation.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -35,16 +36,54 @@ static int sckWriteAll(int fd, const uint8_t *buf, size_t len) {
     return 0;
 }
 
+// Load ScreenCaptureKit dynamically so the Universal binary stays compatible
+// with macOS 12.0-12.2 (including older Intel Macs) without a load-time dylib
+// dependency on ScreenCaptureKit.framework (introduced in macOS 12.3).
+static void *g_sckHandle = NULL;
+static int g_sckLoaded = 0;
+
+static int ensureSCKLoaded(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        g_sckHandle = dlopen("/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit", RTLD_LAZY | RTLD_LOCAL);
+        if (g_sckHandle != NULL &&
+            NSClassFromString(@"SCStream") != nil &&
+            NSClassFromString(@"SCShareableContent") != nil &&
+            NSClassFromString(@"SCContentFilter") != nil &&
+            NSClassFromString(@"SCStreamConfiguration") != nil) {
+            g_sckLoaded = 1;
+        }
+    });
+    return g_sckLoaded;
+}
+
+static NSString *sckFrameInfoStatusKey(void) {
+    static NSString *cachedKey = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        if (ensureSCKLoaded() && g_sckHandle != NULL) {
+            NSString * __unsafe_unretained *sym = (NSString * __unsafe_unretained *)dlsym(g_sckHandle, "SCStreamFrameInfoStatus");
+            if (sym && *sym) {
+                cachedKey = *sym;
+            }
+        }
+        if (!cachedKey) {
+            cachedKey = @"SCStreamFrameInfoStatus";
+        }
+    });
+    return cachedKey;
+}
+
 static int linzhuoSCKVideoSupported(void) {
     if (@available(macOS 12.3, *)) {
-        return NSClassFromString(@"SCStream") != nil ? 1 : 0;
+        return ensureSCKLoaded();
     }
     return 0;
 }
 
 static int linzhuoSCKAudioSupported(void) {
     if (@available(macOS 13.0, *)) {
-        return NSClassFromString(@"SCStream") != nil ? 1 : 0;
+        return ensureSCKLoaded();
     }
     return 0;
 }
@@ -232,7 +271,7 @@ API_AVAILABLE(macos(12.3))
         return;
     }
     NSDictionary *dict = (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0);
-    NSNumber *statusNum = dict[SCStreamFrameInfoStatus];
+    NSNumber *statusNum = dict[sckFrameInfoStatusKey()];
     if (!statusNum || statusNum.integerValue != SCFrameStatusComplete) {
         return;
     }
@@ -291,14 +330,19 @@ static char* copyNSErrorMessage(NSError *err, const char *fallback) {
 static uintptr_t linzhuoSCKStartVideo(int displayIdx, int maxW, int maxH, int fps, int pipeFD, int *actualW, int *actualH, char **errOut) {
     *errOut = NULL;
     if (@available(macOS 12.3, *)) {
+        if (!ensureSCKLoaded()) {
+            *errOut = strdup("ScreenCaptureKit 不可用");
+            return 0;
+        }
         @autoreleasepool {
             fcntl(pipeFD, F_SETNOSIGPIPE, 1);
             __block SCShareableContent *content = nil;
             __block NSError *contentErr = nil;
             dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-            [SCShareableContent getShareableContentExcludingDesktopWindows:NO
-                                                       onScreenWindowsOnly:YES
-                                                         completionHandler:^(SCShareableContent *c, NSError *e) {
+            Class clsShareable = NSClassFromString(@"SCShareableContent");
+            [(id)clsShareable getShareableContentExcludingDesktopWindows:NO
+                                                     onScreenWindowsOnly:YES
+                                                       completionHandler:^(SCShareableContent *c, NSError *e) {
                 content = c;
                 contentErr = e;
                 dispatch_semaphore_signal(sem);
@@ -350,8 +394,10 @@ static uintptr_t linzhuoSCKStartVideo(int displayIdx, int maxW, int maxH, int fp
             if (outW < 2) outW = 2;
             if (outH < 2) outH = 2;
 
-            SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target excludingWindows:@[]];
-            SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+            Class clsFilter = NSClassFromString(@"SCContentFilter");
+            Class clsCfg = NSClassFromString(@"SCStreamConfiguration");
+            SCContentFilter *filter = [(SCContentFilter *)[clsFilter alloc] initWithDisplay:target excludingWindows:@[]];
+            SCStreamConfiguration *cfg = [[clsCfg alloc] init];
             cfg.width = outW;
             cfg.height = outH;
             cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
@@ -373,7 +419,8 @@ static uintptr_t linzhuoSCKStartVideo(int displayIdx, int maxW, int maxH, int fp
             }
             sess.sampleQueue = dispatch_queue_create("cn.zj-ai.linzhuo.sck.video", DISPATCH_QUEUE_SERIAL);
 
-            SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:sess];
+            Class clsStream = NSClassFromString(@"SCStream");
+            SCStream *stream = [(SCStream *)[clsStream alloc] initWithFilter:filter configuration:cfg delegate:sess];
             NSError *addErr = nil;
             if (![stream addStreamOutput:sess type:SCStreamOutputTypeScreen sampleHandlerQueue:sess.sampleQueue error:&addErr]) {
                 *errOut = copyNSErrorMessage(addErr, "无法添加 ScreenCaptureKit 视频输出");
@@ -433,14 +480,19 @@ static uintptr_t linzhuoSCKStartVideo(int displayIdx, int maxW, int maxH, int fp
 static uintptr_t linzhuoSCKStartAudio(int pipeFD, char **errOut) {
     *errOut = NULL;
     if (@available(macOS 13.0, *)) {
+        if (!ensureSCKLoaded()) {
+            *errOut = strdup("ScreenCaptureKit 不可用");
+            return 0;
+        }
         @autoreleasepool {
             fcntl(pipeFD, F_SETNOSIGPIPE, 1);
             __block SCShareableContent *content = nil;
             __block NSError *contentErr = nil;
             dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-            [SCShareableContent getShareableContentExcludingDesktopWindows:NO
-                                                       onScreenWindowsOnly:YES
-                                                         completionHandler:^(SCShareableContent *c, NSError *e) {
+            Class clsShareable = NSClassFromString(@"SCShareableContent");
+            [(id)clsShareable getShareableContentExcludingDesktopWindows:NO
+                                                     onScreenWindowsOnly:YES
+                                                       completionHandler:^(SCShareableContent *c, NSError *e) {
                 content = c;
                 contentErr = e;
                 dispatch_semaphore_signal(sem);
@@ -461,8 +513,10 @@ static uintptr_t linzhuoSCKStartAudio(int pipeFD, char **errOut) {
                     break;
                 }
             }
-            SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target excludingWindows:@[]];
-            SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+            Class clsFilter = NSClassFromString(@"SCContentFilter");
+            Class clsCfg = NSClassFromString(@"SCStreamConfiguration");
+            SCContentFilter *filter = [(SCContentFilter *)[clsFilter alloc] initWithDisplay:target excludingWindows:@[]];
+            SCStreamConfiguration *cfg = [[clsCfg alloc] init];
             cfg.width = 2;
             cfg.height = 2;
             cfg.minimumFrameInterval = CMTimeMake(1, 1);
@@ -477,7 +531,8 @@ static uintptr_t linzhuoSCKStartAudio(int pipeFD, char **errOut) {
             sess.audioOnly = 1;
             sess.sampleQueue = dispatch_queue_create("cn.zj-ai.linzhuo.sck.audio", DISPATCH_QUEUE_SERIAL);
 
-            SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:sess];
+            Class clsStream = NSClassFromString(@"SCStream");
+            SCStream *stream = [(SCStream *)[clsStream alloc] initWithFilter:filter configuration:cfg delegate:sess];
             NSError *addErr = nil;
             if (![stream addStreamOutput:sess type:SCStreamOutputTypeAudio sampleHandlerQueue:sess.sampleQueue error:&addErr]) {
                 *errOut = copyNSErrorMessage(addErr, "无法添加 ScreenCaptureKit 系统声音输出");

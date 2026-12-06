@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${VERSION:-0.8.0}"
+VERSION="${VERSION:-0.8.2}"
 PUBLIC_KEY="${PUBLIC_KEY:-}"
 MANIFEST_URL="${MANIFEST_URL:-https://yl.zj-ai.cn/linzhuo/updates/darwin-universal.json}"
 OUT_DIR="${OUT_DIR:-dist}"
@@ -26,18 +26,18 @@ if [[ -n "$PUBLIC_KEY" ]]; then
   LDFLAGS="${LDFLAGS} -X lanremote/internal/update.PublicKey=${PUBLIC_KEY}"
 fi
 
-export MACOSX_DEPLOYMENT_TARGET="12.3"
+export MACOSX_DEPLOYMENT_TARGET="12.0"
 
 echo "=== Building darwin/arm64 (CGO_ENABLED=1) ==="
 CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
-  CGO_CFLAGS="-arch arm64 -mmacosx-version-min=12.3" \
-  CGO_LDFLAGS="-arch arm64 -mmacosx-version-min=12.3" \
+  CGO_CFLAGS="-arch arm64 -mmacosx-version-min=12.0" \
+  CGO_LDFLAGS="-arch arm64 -mmacosx-version-min=12.0" \
   go build -trimpath -ldflags "$LDFLAGS" -o "$WORK_DIR/Linzhuo-arm64" ./cmd/lanremote-desktop
 
 echo "=== Building darwin/amd64 (CGO_ENABLED=1) ==="
 CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 \
-  CGO_CFLAGS="-arch x86_64 -mmacosx-version-min=12.3" \
-  CGO_LDFLAGS="-arch x86_64 -mmacosx-version-min=12.3" \
+  CGO_CFLAGS="-arch x86_64 -mmacosx-version-min=12.0" \
+  CGO_LDFLAGS="-arch x86_64 -mmacosx-version-min=12.0" \
   go build -trimpath -ldflags "$LDFLAGS" -o "$WORK_DIR/Linzhuo-amd64" ./cmd/lanremote-desktop
 
 APP_DIR="$WORK_DIR/Linzhuo.app"
@@ -48,7 +48,21 @@ lipo -create -output "$APP_DIR/Contents/MacOS/Linzhuo" \
   "$WORK_DIR/Linzhuo-arm64" "$WORK_DIR/Linzhuo-amd64"
 chmod 755 "$APP_DIR/Contents/MacOS/Linzhuo"
 lipo -info "$APP_DIR/Contents/MacOS/Linzhuo"
-otool -L "$APP_DIR/Contents/MacOS/Linzhuo"
+for arch in x86_64 arm64; do
+  echo "--- otool -L -arch $arch ---"
+  LIBS="$(otool -L -arch "$arch" "$APP_DIR/Contents/MacOS/Linzhuo")"
+  echo "$LIBS"
+  if echo "$LIBS" | grep -qi "ScreenCaptureKit"; then
+    echo "ERROR: $arch slice must not hard-link ScreenCaptureKit (breaks macOS 12.0-12.2)!" >&2
+    exit 1
+  fi
+  MINOS="$(otool -l -arch "$arch" "$APP_DIR/Contents/MacOS/Linzhuo" | awk '/minos/{print $2; exit}')"
+  echo "--- $arch minos=$MINOS ---"
+  if [[ "$MINOS" != "12.0" ]]; then
+    echo "ERROR: $arch minos is $MINOS, expected 12.0!" >&2
+    exit 1
+  fi
+done
 
 echo "=== Generating Linzhuo.icns ==="
 ICONSET="$WORK_DIR/Linzhuo.iconset"
@@ -90,7 +104,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>12.3</string>
+	<string>12.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
@@ -130,26 +144,27 @@ mkdir -p "$DMG_STAGE"
 cp -R "$APP_DIR" "$DMG_STAGE/Linzhuo.app"
 ln -s /Applications "$DMG_STAGE/Applications"
 cat > "$DMG_STAGE/首次打开说明.txt" <<'EOF'
-邻桌 Linzhuo · macOS 安装与使用说明
-====================================
+邻桌 Linzhuo · macOS 安装与使用说明（macOS 12.0+，Apple Silicon 与 Intel 通用）
+================================================================================
 
 1. 将 Linzhuo.app 拖入右侧「Applications（应用程序）」文件夹。
 
 2. 首次打开（开源软件未经过 Apple 付费公证）：
    如果 macOS 提示“无法验证开发者”或“已损坏”，请任选以下一种方式放行（只需执行一次）：
-   - 方式 A：打开「系统设置 → 隐私与安全性」，拉到底部点击「仍要打开」；
+   - 方式 A：打开「系统设置 / 系统偏好设置 → 隐私与安全性」，拉到底部点击「仍要打开」；
    - 方式 B：打开「终端」，执行：
        xattr -cr /Applications/Linzhuo.app
 
-3. 权限说明：
+3. 权限与兼容说明：
    - 仅当主控端（用 Mac 控其他 Windows/Mac）：无需任何额外系统权限，打开即用。
    - 当被控端（让其他电脑控这台 Mac）：按应用「设置 → macOS 被控权限」引导，
-     勾选「屏幕录制」（共享画面与系统声音）和「辅助功能」（接收键鼠控制）。
+     勾选「屏幕录制」和「辅助功能」；macOS 12.0-12.2 会自动兼容降级为 AVFoundation 抓屏（系统声音共享需 macOS 13.0+）。
    - 如需在作为被控端时接收对方麦克风说话：在「设置 → 远程语音输入」一键安装 BlackHole 2ch。
 EOF
 
 hdiutil create -volname "邻桌 Linzhuo ${VERSION}" \
   -srcfolder "$DMG_STAGE" \
+  -fs HFS+ \
   -ov -format UDZO \
   "$DMG_OUT"
 
