@@ -10,6 +10,7 @@ type encoderSettings struct {
 	gpuFrames bool
 	cudaScale bool
 	useGDI    bool
+	useSCK    bool
 	options   []string
 }
 
@@ -47,8 +48,15 @@ func encoderCandidates(platform string) map[string][]encoderSettings {
 			software.name: {software, softwareGDI},
 		}
 	case "darwin":
-		vt := encoderSettings{name: "h264_videotoolbox", options: []string{"-realtime", "1", "-allow_sw", "0"}}
-		return map[string][]encoderSettings{vt.name: {vt}, software.name: {software}}
+		vt := encoderSettings{name: "h264_videotoolbox", options: []string{"-realtime", "1", "-allow_sw", "1"}}
+		vtSCK := vt
+		vtSCK.useSCK = true
+		swSCK := software
+		swSCK.useSCK = true
+		return map[string][]encoderSettings{
+			vt.name:       {vtSCK, vt},
+			software.name: {swSCK, software},
+		}
 	default:
 		return nil
 	}
@@ -141,7 +149,52 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 	}
 	args = append(args, "-fps_mode", "passthrough")
 	if config.H264Level != 0 {
-		args = append(args, "-level:v", strconv.Itoa(config.H264Level))
+		args = append(args, "-level:v", formatH264Level(encoder.name, config.H264Level))
+	}
+	args = append(args, encoder.options...)
+	return append(args, "-flush_packets", "1", "-rtpflags", "skip_rtcp", "-payload_type", strconv.Itoa(payloadType),
+		"-f", "rtp", fmt.Sprintf("rtp://%s?pkt_size=%d", addr, packetSize))
+}
+
+func formatH264Level(encoderName string, level int) string {
+	if encoderName == "h264_videotoolbox" && level >= 10 {
+		return fmt.Sprintf("%d.%d", level/10, level%10)
+	}
+	return strconv.Itoa(level)
+}
+
+func ffmpegRawVideoArgs(config Config, encoder encoderSettings, width, height int, addr string) []string {
+	bitrate := strconv.Itoa(config.BitrateKbps) + "k"
+	bufsize := strconv.Itoa(max(config.BitrateKbps/2, 500)) + "k"
+	vbvBuf := strconv.Itoa(max(config.BitrateKbps/3, 1500)) + "k"
+	profile := config.H264Profile
+	if profile == "" {
+		profile = "baseline"
+	}
+	gop := strconv.Itoa(min(max(config.FPS*6, 120), 360))
+	vf := "setsar=1"
+	if encoder.name == "libx264" {
+		vf = "format=yuv420p,setsar=1"
+	}
+	args := []string{
+		"-hide_banner", "-loglevel", "warning",
+		"-use_wallclock_as_timestamps", "1",
+		"-f", "rawvideo", "-pix_fmt", "nv12",
+		"-s", fmt.Sprintf("%dx%d", width, height),
+		"-i", "pipe:0",
+		"-vf", vf,
+		"-an", "-c:v", encoder.name, "-profile:v", profile,
+		"-bf", "0", "-g", gop,
+	}
+	switch encoder.name {
+	case "libx264":
+		args = append(args, "-crf", "23", "-maxrate", bitrate, "-bufsize", vbvBuf)
+	default:
+		args = append(args, "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bufsize)
+	}
+	args = append(args, "-fps_mode", "passthrough")
+	if config.H264Level != 0 {
+		args = append(args, "-level:v", formatH264Level(encoder.name, config.H264Level))
 	}
 	args = append(args, encoder.options...)
 	return append(args, "-flush_packets", "1", "-rtpflags", "skip_rtcp", "-payload_type", strconv.Itoa(payloadType),

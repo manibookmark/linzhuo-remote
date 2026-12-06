@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -47,6 +48,24 @@ var windowsFFmpeg = runtimeArchive{
 	memberDigest: "ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07",
 }
 
+var darwinArm64FFmpeg = runtimeArchive{
+	url:          "https://yl.zj-ai.cn/linzhuo/runtime/ffmpeg-macos-arm64.zip",
+	size:         28623086,
+	digest:       "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1",
+	member:       "ffmpeg",
+	memberSize:   66848272,
+	memberDigest: "bc18dd239c4e699e080f0d92d3707004a160da54e12f8d4946e4145080143d40",
+}
+
+var darwinAmd64FFmpeg = runtimeArchive{
+	url:          "https://yl.zj-ai.cn/linzhuo/runtime/ffmpeg-macos-amd64.zip",
+	size:         34064287,
+	digest:       "35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e",
+	member:       "ffmpeg",
+	memberSize:   95329264,
+	memberDigest: "1d6e304464619a50c36dfc9a6a2f08bc124cef7f7901fa66158b9d5df1da9be2",
+}
+
 // RuntimeProgress reports download and extraction progress for FFmpeg.
 type RuntimeProgress struct {
 	Phase    string `json:"phase"`
@@ -54,11 +73,23 @@ type RuntimeProgress struct {
 	Total    int64  `json:"total"`
 }
 
-// InstallFFmpeg returns the verified Windows x64 runtime in the current user's
-// cache, downloading it from the pinned release if it is missing or corrupted.
+// InstallFFmpeg returns the verified FFmpeg runtime in the current user's cache,
+// downloading it from the pinned release if it is missing or corrupted.
 func InstallFFmpeg(ctx context.Context, onProgress func(RuntimeProgress)) (string, error) {
-	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
-		return "", errors.New("automatic FFmpeg acquisition is available on Windows x64")
+	var spec runtimeArchive
+	var subdir string
+	switch {
+	case runtime.GOOS == "windows" && runtime.GOARCH == "amd64":
+		spec = windowsFFmpeg
+		subdir = "ffmpeg-9.1"
+	case runtime.GOOS == "darwin" && runtime.GOARCH == "arm64":
+		spec = darwinArm64FFmpeg
+		subdir = "ffmpeg-macos-arm64"
+	case runtime.GOOS == "darwin" && runtime.GOARCH == "amd64":
+		spec = darwinAmd64FFmpeg
+		subdir = "ffmpeg-macos-amd64"
+	default:
+		return "", errors.New("automatic FFmpeg acquisition is available on Windows x64 and macOS")
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
@@ -67,8 +98,8 @@ func InstallFFmpeg(ctx context.Context, onProgress func(RuntimeProgress)) (strin
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
 	client := &http.Client{CheckRedirect: runtimeRedirect}
-	dir := filepath.Join(cache, "Linzhuo", "runtime", "ffmpeg-9.1")
-	return installRuntime(ctx, client, dir, windowsFFmpeg, onProgress)
+	dir := filepath.Join(cache, "Linzhuo", "runtime", subdir)
+	return installRuntime(ctx, client, dir, spec, onProgress)
 }
 
 func runtimeRedirect(req *http.Request, via []*http.Request) error {
@@ -87,7 +118,11 @@ func runtimeRedirect(req *http.Request, via []*http.Request) error {
 }
 
 func installRuntime(ctx context.Context, client *http.Client, dir string, want runtimeArchive, onProgress func(RuntimeProgress)) (string, error) {
-	target := filepath.Join(dir, "ffmpeg.exe")
+	targetName := path.Base(want.member)
+	if targetName == "" || targetName == "." || targetName == "/" {
+		targetName = "ffmpeg.exe"
+	}
+	target := filepath.Join(dir, targetName)
 	if matchesRuntime(ctx, target, want) {
 		return target, nil
 	}
@@ -212,6 +247,9 @@ func extractRuntime(ctx context.Context, archive io.ReaderAt, archiveSize int64,
 	defer stage.Close()
 	if err := copyVerified(ctx, stage, input, want.memberSize, want.memberDigest, nil); err != nil {
 		return fmt.Errorf("verify FFmpeg executable: %w", err)
+	}
+	if err := stage.Chmod(0o755); err != nil {
+		return err
 	}
 	if err := stage.Sync(); err != nil {
 		return err

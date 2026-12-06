@@ -219,15 +219,18 @@ export function keyLabel(code) {
   return code;
 }
 
+const isMacShortcutOS = () => window.__linzhuoPlatform === "darwin" || /Mac/i.test(navigator.platform || "");
+
 export function formatShortcut(spec) {
   if (!spec) {
     return "";
   }
+  const mac = isMacShortcutOS();
   const parts = [];
   if (spec.ctrl) parts.push("Ctrl");
-  if (spec.alt) parts.push("Alt");
+  if (spec.alt) parts.push(mac ? "Option" : "Alt");
   if (spec.shift) parts.push("Shift");
-  if (spec.meta) parts.push("Win");
+  if (spec.meta) parts.push(mac ? "Cmd" : "Win");
   parts.push(keyLabel(spec.code));
   return parts.join("+");
 }
@@ -236,12 +239,13 @@ export function formatShortcutPair(prev, next) {
   if (!prev || !next) {
     return "";
   }
+  const mac = isMacShortcutOS();
   if (prev.ctrl === next.ctrl && prev.alt === next.alt && prev.shift === next.shift && prev.meta === next.meta) {
     const mods = [];
     if (prev.ctrl) mods.push("Ctrl");
-    if (prev.alt) mods.push("Alt");
+    if (prev.alt) mods.push(mac ? "Option" : "Alt");
     if (prev.shift) mods.push("Shift");
-    if (prev.meta) mods.push("Win");
+    if (prev.meta) mods.push(mac ? "Cmd" : "Win");
     const prefix = mods.length ? mods.join("+") + "+" : "";
     return `${prefix}${keyLabel(prev.code)}/${keyLabel(next.code)}`;
   }

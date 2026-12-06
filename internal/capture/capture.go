@@ -101,6 +101,9 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 						continue
 					}
 				}
+				if runtime.GOOS == "darwin" && candidate.useSCK && !sckVideoSupported() {
+					continue
+				}
 				if candidate.useGDI {
 					gdiOrder = append(gdiOrder, candidate)
 				} else {
@@ -228,7 +231,13 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 					break
 				}
 			}
-			started, err := stream(iterCtx, iterConfig, encoder, targetDesktop, write)
+			var started bool
+			var err error
+			if encoder.useSCK {
+				started, err = streamSCKVideo(iterCtx, iterConfig, encoder, write)
+			} else {
+				started, err = stream(iterCtx, iterConfig, encoder, targetDesktop, write)
+			}
 			if ctx.Err() != nil {
 				iterCancel()
 				if watchDone != nil {

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -88,8 +89,19 @@ type Release struct {
 	envelope []byte
 }
 
+func defaultManifestURL() string {
+	if runtime.GOOS == "darwin" {
+		return "https://yl.zj-ai.cn/linzhuo/updates/darwin-universal.json"
+	}
+	return "https://yl.zj-ai.cn/linzhuo/updates/windows-amd64.json"
+}
+
 func NewClient() (*Client, error) {
-	return newClient(BuildVersion, ManifestURL, PublicKey, nil)
+	u := ManifestURL
+	if u == "" || (runtime.GOOS == "darwin" && u == "https://yl.zj-ai.cn/linzhuo/updates/windows-amd64.json") {
+		u = defaultManifestURL()
+	}
+	return newClient(BuildVersion, u, PublicKey, nil)
 }
 
 // NewServiceClient creates an update client targeting the direct signed
@@ -197,7 +209,8 @@ func (c *Client) verify(data []byte) (*Release, error) {
 	}
 	asset, err := parseHTTPS(metadata.URL)
 	if err != nil || !strings.EqualFold(c.manifestURL.Host, asset.Host) ||
-		!strings.HasPrefix(asset.Path, c.downloadsPrefix) || !strings.HasSuffix(asset.Path, ".exe") {
+		!strings.HasPrefix(asset.Path, c.downloadsPrefix) ||
+		(!strings.HasSuffix(asset.Path, ".exe") && !strings.HasSuffix(asset.Path, ".zip")) {
 		return nil, errors.New("signed update executable is outside the configured download location")
 	}
 	if metadata.Size <= 0 || metadata.Size > maxExecutableBytes {

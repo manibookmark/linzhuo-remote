@@ -193,7 +193,7 @@
             <span class="hud-dot" aria-hidden="true">·</span>
             <span id="input-hint" class="hud-shortcut"><kbd>F8</kbd> 释放键鼠</span>
             <span class="hud-dot" aria-hidden="true">·</span>
-            <span class="hud-shortcut"><kbd>Ctrl+C/V</kbd> 剪贴板与文件</span>
+            <span class="hud-shortcut"><kbd id="shortcut-clip-keys">Ctrl+C/V</kbd> 剪贴板与文件</span>
             <span class="hud-dot" aria-hidden="true">·</span>
             <span id="shortcut-mic" class="hud-shortcut hud-shortcut-action" data-on="false" title="点击或按 Ctrl+Alt+M 开关麦克风语音输入"><kbd>Ctrl+Alt+M</kbd> <span id="shortcut-mic-label">麦克风 关</span></span>
             <span id="shortcut-switch-dot" class="hud-dot" aria-hidden="true" hidden>·</span>
@@ -344,6 +344,26 @@
           </div>
         </section>
 
+        <section id="mac-permissions-settings" class="settings-block" aria-labelledby="mac-perm-title" hidden>
+          <div class="settings-block-head">
+            <h3 id="mac-perm-title">macOS 被控权限（仅被控端需要）</h3>
+            <span id="mac-perm-badge" class="version-tag">检测中…</span>
+          </div>
+          <p id="mac-perm-status" class="section-desc">当这台 Mac 作为「被控端」被其他电脑控制时，需要在 macOS「系统设置 → 隐私与安全性」中勾选邻桌 Linzhuo 的「屏幕录制」与「辅助功能」权限；主控其他电脑时无需授权。</p>
+          <div class="mac-perm-list">
+            <div class="mac-perm-row">
+              <span class="mac-perm-label"><strong>屏幕录制</strong><span>共享画面与系统声音</span></span>
+              <span id="mac-perm-screen-state" class="version-tag">检测中</span>
+              <button id="mac-perm-screen-btn" class="btn-subtle btn-sm" type="button">前往授权</button>
+            </div>
+            <div class="mac-perm-row">
+              <span class="mac-perm-label"><strong>辅助功能</strong><span>接收远端键鼠控制</span></span>
+              <span id="mac-perm-access-state" class="version-tag">检测中</span>
+              <button id="mac-perm-access-btn" class="btn-subtle btn-sm" type="button">前往授权</button>
+            </div>
+          </div>
+        </section>
+
         <section id="headless-settings" class="settings-block" aria-labelledby="headless-title">
           <div class="settings-block-head">
             <h3 id="headless-title">无显示器 / 无人值守模式（仅被控端需要）</h3>
@@ -385,12 +405,12 @@
           <label id="autostart-row" class="toggle-row" hidden>
             <span class="toggle-copy">
               <strong>开机自动启动</strong>
-              <span>登录 Windows 时自动运行邻桌并最小化到系统托盘</span>
+              <span id="autostart-desc">登录 Windows 时自动运行邻桌并最小化到系统托盘</span>
             </span>
             <input id="autostart-toggle" type="checkbox">
           </label>
           <p id="autostart-error" class="alert-banner alert-error" role="alert" hidden></p>
-          <p class="section-desc">点击窗口右上角关闭按钮时，邻桌会最小化到系统托盘继续待命，以便随时接收局域网远控请求。</p>
+          <p id="tray-desc" class="section-desc">点击窗口右上角关闭按钮时，邻桌会最小化到系统托盘继续待命，以便随时接收局域网远控请求。</p>
           <div class="update-actions">
             <button id="open-lan-logs" class="btn-subtle" type="button">全网诊断日志</button>
             <button id="open-logs" class="btn-subtle" type="button">打开本机日志</button>

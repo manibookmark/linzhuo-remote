@@ -4,6 +4,7 @@ import { logClient } from "./logs.js";
 const feedback = document.querySelector("#clipboard-feedback");
 const sizeLimit = 60 * 1024;
 const encoder = new TextEncoder();
+const isMacClient = () => window.__linzhuoPlatform === "darwin" || /Mac/i.test(navigator.platform || "");
 
 const contexts = new WeakMap();
 let clipboard = null;
@@ -77,7 +78,7 @@ async function pullRemoteFiles(context, job, files) {
     if (!response.ok) {
       throw new Error(result?.error || "拉取远端剪贴板文件失败");
     }
-    finish(context, job, `已复制 ${result.count || files.length} 个文件到本机剪贴板，按 Ctrl+V 即可粘贴`);
+    finish(context, job, `已复制 ${result.count || files.length} 个文件到本机剪贴板，按 ${isMacClient() ? "Cmd+V" : "Ctrl+V"} 即可粘贴`);
   } catch (error) {
     finish(context, job, error instanceof Error && error.message ? error.message : "拉取远端剪贴板文件失败", true);
   }
@@ -131,7 +132,7 @@ export function attachClipboard(channel, session = null) {
   }
   let ctx = contexts.get(channel);
   if (!ctx) {
-    ctx = { channel, session, supported: false, filesSupported: false, ready: false, job: null };
+    ctx = { channel, session, supported: false, filesSupported: false, hostOS: "", ready: false, job: null };
     contexts.set(channel, ctx);
   }
   clipboard = ctx;
@@ -172,6 +173,7 @@ export function clipboardMessage(channel, message, encoded) {
   if (message.type === "capabilities") {
     ctx.supported = message.clipboard === true;
     ctx.filesSupported = message.clipboardFiles === true;
+    ctx.hostOS = typeof message.hostOS === "string" ? message.hostOS : "";
   } else if (message.type === "clipboard-result" && encoder.encode(encoded).byteLength <= sizeLimit) {
     receiveResult(ctx, message);
   }
@@ -182,8 +184,23 @@ export function clipboardReading() {
 }
 
 export function clipboardShortcut(event) {
-  if (!clipboard?.supported || !clipboard.ready || !event.ctrlKey || event.altKey
-      || event.metaKey || event.shiftKey) {
+  if (!clipboard?.supported || !clipboard.ready || event.altKey || event.shiftKey) {
+    return "";
+  }
+  const macLocal = isMacClient();
+  const macHost = clipboard.hostOS === "darwin";
+  let modifierMatch = false;
+  if (macLocal && macHost) {
+    // Mac -> Mac: use Cmd+C/V; preserve Ctrl+C for macOS Terminal SIGINT.
+    modifierMatch = event.metaKey && !event.ctrlKey;
+  } else if (macLocal || macHost) {
+    // Cross-OS (Mac <-> Windows): accept either Cmd+C/V or Ctrl+C/V seamlessly.
+    modifierMatch = (event.ctrlKey && !event.metaKey) || (event.metaKey && !event.ctrlKey);
+  } else {
+    // Windows -> Windows: standard Ctrl+C/V.
+    modifierMatch = event.ctrlKey && !event.metaKey;
+  }
+  if (!modifierMatch) {
     return "";
   }
   if (event.code === "KeyC") {

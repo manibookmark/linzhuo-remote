@@ -67,10 +67,13 @@ type DesktopStatus struct {
 	MicProblem       string                   `json:"micProblem,omitempty"`
 	VDDInstalled     bool                     `json:"vddInstalled"`
 	VDDDetail        string                   `json:"vddDetail,omitempty"`
-	ServiceInstalled bool                     `json:"serviceInstalled"`
-	ServiceRunning   bool                     `json:"serviceRunning"`
-	ServiceManaged   bool                     `json:"serviceManaged"`
-	ServiceVersion   string                   `json:"serviceVersion,omitempty"`
+	ServiceInstalled        bool   `json:"serviceInstalled"`
+	ServiceRunning          bool   `json:"serviceRunning"`
+	ServiceManaged          bool   `json:"serviceManaged"`
+	ServiceVersion          string `json:"serviceVersion,omitempty"`
+	Platform                string `json:"platform,omitempty"`
+	ScreenPermission        bool   `json:"screenPermission"`
+	AccessibilityPermission bool   `json:"accessibilityPermission"`
 }
 
 // Desktop manages the discoverable host listener and its current session.
@@ -186,7 +189,11 @@ func (d *Desktop) Status() DesktopStatus {
 		d.mu.Unlock()
 	}
 	svcInstalled, svcRunning := d.serviceState()
+	screenOK, accessOK := capture.PlatformPermissions()
 	status.AppVersion = update.BuildVersion
+	status.Platform = runtime.GOOS
+	status.ScreenPermission = screenOK
+	status.AccessibilityPermission = accessOK
 	status.MicDevice, status.MicProblem = micDevice, micProblem
 	status.VDDInstalled, status.VDDDetail = vddInstalled, vddDetail
 	status.ServiceInstalled, status.ServiceRunning = svcInstalled, svcRunning
@@ -501,6 +508,8 @@ func (d *Desktop) runHost(run *desktopRun) string {
 			d.status.RuntimeProgress = &p
 			if progress.Phase == "extracting" {
 				d.status.Detail = "下载完成，正在校验并解压 FFmpeg 视频组件…"
+			} else if runtime.GOOS == "darwin" {
+				d.status.Detail = "首次运行正在下载 macOS FFmpeg 视频组件（约 30 MiB），完成后自动开启远控。"
 			} else {
 				d.status.Detail = "首次运行正在下载 FFmpeg 精简视频组件（约 39 MiB），完成后自动开启远控。"
 			}
@@ -508,8 +517,8 @@ func (d *Desktop) runHost(run *desktopRun) string {
 	})
 	if err != nil {
 		log.Printf("查找 FFmpeg 失败: %v", err)
-		if runtime.GOOS == "windows" && runtime.GOARCH == "amd64" {
-			return "无法准备 FFmpeg。请检查 GitHub 网络连接并重试，也可以先在本机安装 FFmpeg。"
+		if (runtime.GOOS == "windows" && runtime.GOARCH == "amd64") || runtime.GOOS == "darwin" {
+			return "无法准备 FFmpeg。请检查网络连接并重试，也可以先在本机安装 FFmpeg。"
 		}
 		return "没有找到 FFmpeg。请在本机安装 FFmpeg 后重试。"
 	}
@@ -689,9 +698,29 @@ func locateExistingFFmpeg() string {
 		return path
 	}
 	if cache, err := os.UserCacheDir(); err == nil {
-		cached := filepath.Join(cache, "Linzhuo", "runtime", name)
-		if path, err := exec.LookPath(cached); err == nil {
-			return path
+		var cachedCandidates []string
+		if runtime.GOOS == "darwin" {
+			cachedCandidates = append(cachedCandidates,
+				filepath.Join(cache, "Linzhuo", "runtime", "ffmpeg-macos-"+runtime.GOARCH, name),
+			)
+		} else if runtime.GOOS == "windows" {
+			cachedCandidates = append(cachedCandidates,
+				filepath.Join(cache, "Linzhuo", "runtime", "ffmpeg-9.1", name),
+			)
+		}
+		cachedCandidates = append(cachedCandidates, filepath.Join(cache, "Linzhuo", "runtime", name))
+		for _, candidate := range cachedCandidates {
+			if path, err := exec.LookPath(candidate); err == nil {
+				return path
+			}
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		// macOS GUI apps launched from Finder have a minimal PATH that excludes Homebrew.
+		for _, brewPath := range []string{"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"} {
+			if path, err := exec.LookPath(brewPath); err == nil {
+				return path
+			}
 		}
 	}
 	return ""

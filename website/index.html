@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="邻桌 Linzhuo 是开源的 Windows 局域网远控软件。自动发现附近电脑，对方允许后直接连接，支持键鼠、全屏、剪贴板和文件传输。">
+  <meta name="description" content="邻桌 Linzhuo 是开源的 Windows 与 macOS 局域网远控软件。自动发现附近电脑，对方允许后直接连接，支持双向音视频、键鼠、全屏、剪贴板和文件传输。">
   <meta name="theme-color" content="#f5f8ff">
   <meta property="og:title" content="邻桌 Linzhuo · 开源局域网远控">
   <meta property="og:description" content="两台电脑打开邻桌，选中对方，同意后直接控制。">
@@ -37,10 +37,11 @@
         <h1 id="hero-title">同一个局域网，<br><span>电脑就在邻桌。</span></h1>
         <p class="hero-description">两台电脑打开邻桌，在「附近设备」选择对方，对方同意后就能远程操作。</p>
         <div class="hero-actions">
-          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.7.14-windows-x64-setup.exe">下载 Windows 安装包</a>
+          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.8.0-windows-x64-setup.exe">下载 Windows 版</a>
+          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.8.0-macos-universal.dmg">下载 macOS 版</a>
           <a class="button button-secondary" href="https://github.com/manibookmark/linzhuo-remote">查看源代码</a>
         </div>
-        <p class="release-meta">v0.7.14 <span aria-hidden="true">·</span> Windows x64 <span aria-hidden="true">·</span> EXE 安装包</p>
+        <p class="release-meta">v0.8.0 <span aria-hidden="true">·</span> Windows x64 (.exe) <span aria-hidden="true">·</span> macOS 通用版 Apple Silicon / Intel (.dmg)</p>
       </div>
 
       <figure class="product-preview">
@@ -65,14 +66,14 @@
               </div>
               <div class="mock-device mock-device-secondary">
                 <span class="mock-device-icon"></span>
-                <div><strong>工作笔记本</strong><small>Windows</small></div>
+                <div><strong>工作 MacBook</strong><small>macOS</small></div>
                 <span class="mock-connect">连接</span>
               </div>
               <div class="mock-quality"><span>画质</span><span>自动（推荐）</span></div>
             </div>
           </div>
         </div>
-        <figcaption>邻桌 Windows 界面示意</figcaption>
+        <figcaption>邻桌跨平台局域网远控示意（Windows / macOS 互通）</figcaption>
       </figure>
     </section>
 
@@ -80,7 +81,7 @@
       <div class="wrap">
         <h2 id="guide-title">三步连上另一台电脑</h2>
         <ol class="steps">
-          <li><h3>安装邻桌</h3><p>两台 Windows 电脑接入同一局域网，分别运行下载的安装包，再打开「邻桌」。</p></li>
+          <li><h3>安装邻桌</h3><p>两台 Windows 或 Mac 电脑接入同一局域网，分别安装并打开「邻桌」。</p></li>
           <li><h3>选择设备</h3><p>在主控电脑的「附近设备」中找到另一台电脑，点「连接」。</p></li>
           <li><h3>对方允许</h3><p>另一台电脑点「允许」后，在主控端点击远程画面即可操作。</p></li>
         </ol>
@@ -117,8 +118,8 @@
             <p>下载并运行新版 <code>setup.exe</code> 安装包即可直接覆盖升级。从 v0.3.0 起，应用内更新已统一采用安装包静默升级，后续有新版本时会自动下载校验，点击顶栏提示即可完成更新。</p>
           </details>
           <details>
-            <summary>Mac 现在能用吗？</summary>
-            <p>桌面安装包适用于 Windows x64。macOS 目前可从源码构建命令行版，参见 <a href="https://github.com/manibookmark/linzhuo-remote#命令行模式和-macos">GitHub 使用说明</a>。</p>
+            <summary>Mac 版支持哪些功能？首次打开需要注意什么？</summary>
+            <p>macOS 通用安装包（支持 Apple Silicon 与 Intel）已与 Windows 完整互通，同时支持当<strong>主控端</strong>和<strong>被控端</strong>（含 VideoToolbox 硬件编码、ScreenCaptureKit 系统声音共享、一键安装 BlackHole 2ch 虚拟麦克风、跨系统剪贴板文本与文件复制粘贴、菜单栏常驻与一键同步更新）。拖入「应用程序」后，若首次打开遇到 macOS 未签名提示，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行一次 <code>xattr -cr /Applications/Linzhuo.app</code>。作为被控端时按设置页指引勾选「屏幕录制」与「辅助功能」即可。</p>
           </details>
         </div>
       </div>

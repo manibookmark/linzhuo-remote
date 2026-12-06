@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+VERSION="${VERSION:-0.8.0}"
+PUBLIC_KEY="${PUBLIC_KEY:-}"
+MANIFEST_URL="${MANIFEST_URL:-https://yl.zj-ai.cn/linzhuo/updates/darwin-universal.json}"
+OUT_DIR="${OUT_DIR:-dist}"
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$REPO_ROOT"
+
+if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+  echo "Invalid VERSION: $VERSION (must be X.Y.Z)" >&2
+  exit 1
+fi
+
+echo "=== Running macOS go vet & go test ==="
+go vet ./...
+go test -count=1 ./...
+
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/linzhuo-macos-build.XXXXXX")"
+trap 'rm -rf "$WORK_DIR"' EXIT
+
+LDFLAGS="-s -w -X lanremote/internal/update.BuildVersion=${VERSION} -X lanremote/internal/update.ManifestURL=${MANIFEST_URL}"
+if [[ -n "$PUBLIC_KEY" ]]; then
+  LDFLAGS="${LDFLAGS} -X lanremote/internal/update.PublicKey=${PUBLIC_KEY}"
+fi
+
+export MACOSX_DEPLOYMENT_TARGET="12.3"
+
+echo "=== Building darwin/arm64 (CGO_ENABLED=1) ==="
+CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
+  CGO_CFLAGS="-arch arm64 -mmacosx-version-min=12.3" \
+  CGO_LDFLAGS="-arch arm64 -mmacosx-version-min=12.3" \
+  go build -trimpath -ldflags "$LDFLAGS" -o "$WORK_DIR/Linzhuo-arm64" ./cmd/lanremote-desktop
+
+echo "=== Building darwin/amd64 (CGO_ENABLED=1) ==="
+CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 \
+  CGO_CFLAGS="-arch x86_64 -mmacosx-version-min=12.3" \
+  CGO_LDFLAGS="-arch x86_64 -mmacosx-version-min=12.3" \
+  go build -trimpath -ldflags "$LDFLAGS" -o "$WORK_DIR/Linzhuo-amd64" ./cmd/lanremote-desktop
+
+APP_DIR="$WORK_DIR/Linzhuo.app"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+
+echo "=== Creating Universal Mach-O binary ==="
+lipo -create -output "$APP_DIR/Contents/MacOS/Linzhuo" \
+  "$WORK_DIR/Linzhuo-arm64" "$WORK_DIR/Linzhuo-amd64"
+chmod 755 "$APP_DIR/Contents/MacOS/Linzhuo"
+lipo -info "$APP_DIR/Contents/MacOS/Linzhuo"
+otool -L "$APP_DIR/Contents/MacOS/Linzhuo"
+
+echo "=== Generating Linzhuo.icns ==="
+ICONSET="$WORK_DIR/Linzhuo.iconset"
+mkdir -p "$ICONSET"
+SRC_ICON="$REPO_ROOT/assets/brand/linzhuo-app-icon.png"
+for sz in 16 32 128 256 512; do
+  sips -z "$sz" "$sz" "$SRC_ICON" --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
+  dbl=$((sz * 2))
+  sips -z "$dbl" "$dbl" "$SRC_ICON" --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$APP_DIR/Contents/Resources/Linzhuo.icns"
+
+echo "=== Writing Info.plist ==="
+cat > "$APP_DIR/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh_CN</string>
+	<key>CFBundleDisplayName</key>
+	<string>邻桌 Linzhuo</string>
+	<key>CFBundleExecutable</key>
+	<string>Linzhuo</string>
+	<key>CFBundleIconFile</key>
+	<string>Linzhuo</string>
+	<key>CFBundleIdentifier</key>
+	<string>cn.zj-ai.linzhuo</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>邻桌</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>${VERSION}</string>
+	<key>CFBundleVersion</key>
+	<string>${VERSION}</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>12.3</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>邻桌 Linzhuo 需要访问麦克风，以便在远程控制时将本机语音输入传给被控电脑。</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>邻桌 Linzhuo 需要屏幕录制权限，以便在作为被控端时共享本机画面与系统声音。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>邻桌 Linzhuo 需要局域网访问权限，以自动发现并直连同一局域网内的其他电脑。</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>邻桌 Linzhuo 需要系统事件权限，以便在安装虚拟声卡驱动或应用内自动更新时请求管理员授权。</string>
+</dict>
+</plist>
+EOF
+
+echo "=== Ad-hoc signing Linzhuo.app ==="
+codesign --force --deep --sign - "$APP_DIR"
+codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+
+mkdir -p "$OUT_DIR"
+ZIP_OUT="$REPO_ROOT/$OUT_DIR/Linzhuo-${VERSION}-macos-universal.zip"
+DMG_OUT="$REPO_ROOT/$OUT_DIR/Linzhuo-${VERSION}-macos-universal.dmg"
+rm -f "$ZIP_OUT" "$DMG_OUT"
+
+echo "=== Packaging auto-update ZIP ==="
+ditto -ck --keepParent "$APP_DIR" "$ZIP_OUT"
+
+echo "=== Packaging DMG installer ==="
+DMG_STAGE="$WORK_DIR/dmg-stage"
+mkdir -p "$DMG_STAGE"
+cp -R "$APP_DIR" "$DMG_STAGE/Linzhuo.app"
+ln -s /Applications "$DMG_STAGE/Applications"
+cat > "$DMG_STAGE/首次打开说明.txt" <<'EOF'
+邻桌 Linzhuo · macOS 安装与使用说明
+====================================
+
+1. 将 Linzhuo.app 拖入右侧「Applications（应用程序）」文件夹。
+
+2. 首次打开（开源软件未经过 Apple 付费公证）：
+   如果 macOS 提示“无法验证开发者”或“已损坏”，请任选以下一种方式放行（只需执行一次）：
+   - 方式 A：打开「系统设置 → 隐私与安全性」，拉到底部点击「仍要打开」；
+   - 方式 B：打开「终端」，执行：
+       xattr -cr /Applications/Linzhuo.app
+
+3. 权限说明：
+   - 仅当主控端（用 Mac 控其他 Windows/Mac）：无需任何额外系统权限，打开即用。
+   - 当被控端（让其他电脑控这台 Mac）：按应用「设置 → macOS 被控权限」引导，
+     勾选「屏幕录制」（共享画面与系统声音）和「辅助功能」（接收键鼠控制）。
+   - 如需在作为被控端时接收对方麦克风说话：在「设置 → 远程语音输入」一键安装 BlackHole 2ch。
+EOF
+
+hdiutil create -volname "邻桌 Linzhuo ${VERSION}" \
+  -srcfolder "$DMG_STAGE" \
+  -ov -format UDZO \
+  "$DMG_OUT"
+
+echo "=== Build outputs ==="
+ls -lh "$ZIP_OUT" "$DMG_OUT"
+shasum -a 256 "$ZIP_OUT" "$DMG_OUT"

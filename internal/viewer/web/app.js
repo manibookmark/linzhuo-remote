@@ -39,6 +39,7 @@ const shortcutSwitchKeys = document.querySelector("#shortcut-switch-keys");
 const switchFeedback = document.querySelector("#switch-feedback");
 const shortcutMic = document.querySelector("#shortcut-mic");
 const shortcutMicLabel = document.querySelector("#shortcut-mic-label");
+const shortcutClipKeys = document.querySelector("#shortcut-clip-keys");
 const stats = document.querySelector("#stats");
 const streamTelemetry = document.querySelector("#stream-telemetry");
 const remoteHud = document.querySelector("#remote-hud");
@@ -79,8 +80,14 @@ let dragPointer = null;
 const pressedKeys = new Set();
 const pressedButtons = new Set();
 const physicalControls = new Set();
+const physicalMetas = new Set();
 const controlKeys = new Set(["ControlLeft", "ControlRight"]);
+const metaKeys = new Set(["MetaLeft", "MetaRight"]);
 const mouseButtons = [[0, 1], [1, 4], [2, 2]];
+const isMacViewer = () => window.__linzhuoPlatform === "darwin" || /Mac/i.test(navigator.platform || "");
+if (shortcutClipKeys && isMacViewer()) {
+  shortcutClipKeys.textContent = "Cmd+C/V";
+}
 
 const fullscreen = makeFullscreen({
   canCapture,
@@ -1081,6 +1088,9 @@ function monitorSession(session) {
           if (typeof message.hostLink === "string") {
             session.hostLink = message.hostLink;
           }
+          if (typeof message.hostOS === "string") {
+            session.hostOS = message.hostOS;
+          }
           session.liveQualitySupported = message.liveQuality === true;
           session.serviceMode = message.serviceMode === true;
           session.backgroundPauseSupported = message.backgroundPause === true;
@@ -1348,6 +1358,7 @@ function releaseInput() {
   pressedKeys.clear();
   pressedButtons.clear();
   physicalControls.clear();
+  physicalMetas.clear();
   updateInputHint();
 }
 
@@ -1457,10 +1468,11 @@ function sendRemotePasteChord(channel) {
   if (channel?.readyState !== "open") {
     return false;
   }
-  return send(channel, { type: "key", code: "ControlLeft", down: true }) &&
+  const mod = active?.hostOS === "darwin" ? "MetaLeft" : "ControlLeft";
+  return send(channel, { type: "key", code: mod, down: true }) &&
     send(channel, { type: "key", code: "KeyV", down: true }) &&
     send(channel, { type: "key", code: "KeyV", down: false }) &&
-    send(channel, { type: "key", code: "ControlLeft", down: false });
+    send(channel, { type: "key", code: mod, down: false });
 }
 
 function changeKey(code, down) {
@@ -1712,7 +1724,8 @@ window.addEventListener("keydown", (event) => {
     setQualityMenuOpen(false);
     return;
   }
-  if (code === "F11" && (canCapture() || fullscreen.active)) {
+  const isMacFullToggle = isMacViewer() && code === "KeyF" && event.ctrlKey && event.metaKey && !event.altKey && !event.shiftKey;
+  if ((code === "F11" || isMacFullToggle) && (canCapture() || fullscreen.active)) {
     event.preventDefault();
     if (!event.repeat) {
       void (fullscreen.active ? fullscreen.leave() : fullscreen.enter());
@@ -1766,12 +1779,20 @@ window.addEventListener("keydown", (event) => {
   if (controlKeys.has(code)) {
     physicalControls.add(code);
   }
+  if (metaKeys.has(code)) {
+    physicalMetas.add(code);
+  }
   const shortcut = clipboardShortcut(event);
   if (shortcut) {
     if (!event.repeat) {
       for (const control of physicalControls) {
         if (pressedKeys.has(control)) {
           changeKey(control, false);
+        }
+      }
+      for (const meta of physicalMetas) {
+        if (pressedKeys.has(meta)) {
+          changeKey(meta, false);
         }
       }
       void performClipboard(shortcut, sendRemotePasteChord);
@@ -1788,6 +1809,13 @@ window.addEventListener("keydown", (event) => {
       }
     }
   }
+  if (event.metaKey && !metaKeys.has(code)) {
+    for (const meta of physicalMetas) {
+      if (!pressedKeys.has(meta)) {
+        changeKey(meta, true);
+      }
+    }
+  }
   if (!pressedKeys.has(code) || (event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey)) {
     changeKey(code, true);
   }
@@ -1795,6 +1823,7 @@ window.addEventListener("keydown", (event) => {
 
 window.addEventListener("keyup", (event) => {
   physicalControls.delete(event.code);
+  physicalMetas.delete(event.code);
   if (pressedKeys.has(event.code)) {
     changeKey(event.code, false);
     event.preventDefault();

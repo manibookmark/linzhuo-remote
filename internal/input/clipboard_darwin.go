@@ -1,0 +1,269 @@
+//go:build darwin
+
+package input
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	macClipboardRetry     = 15 * time.Millisecond
+	macClipboardCopyWait  = time.Second
+	macMaxClipboardFiles  = 20
+	macKeyC               = uint16(0x08)
+	macKeyV               = uint16(0x09)
+)
+
+var (
+	macClipboardGate         = make(chan struct{}, 1)
+	errMacClipboardUnchanged = errors.New("macOS 未在按下 Command+C 后更新剪贴板")
+	errMacClipboardFolders   = errors.New("暂不支持直接复制粘贴文件夹，请选择文件")
+)
+
+// ClipboardAvailable reports that macOS supports text & file clipboard sync.
+func (*Controller) ClipboardAvailable() bool { return true }
+
+// ClipboardRead reads the current plain text from NSPasteboard.
+// Returns "", nil when empty or non-text.
+func (*Controller) ClipboardRead(ctx context.Context) (string, error) {
+	if err := acquireMacClipboard(ctx); err != nil {
+		return "", err
+	}
+	defer releaseMacClipboard()
+	text, hasText, err := macPasteboardReadText(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !hasText {
+		return "", nil
+	}
+	text = clipboardNewlines.Replace(text)
+	if len(text) > MaxClipboardBytes {
+		return "", errClipboardTooLarge
+	}
+	return text, nil
+}
+
+// ClipboardWrite writes UTF-8 plain text into NSPasteboard.
+func (*Controller) ClipboardWrite(ctx context.Context, text string) error {
+	normalized, err := validateMacClipboardText(text)
+	if err != nil {
+		return err
+	}
+	if err := acquireMacClipboard(ctx); err != nil {
+		return err
+	}
+	defer releaseMacClipboard()
+	return macPasteboardWriteText(ctx, normalized)
+}
+
+// ClipboardPaste writes text to NSPasteboard and posts Command+V.
+func (c *Controller) ClipboardPaste(ctx context.Context, text string) error {
+	normalized, err := validateMacClipboardText(text)
+	if err != nil {
+		return err
+	}
+	if err := acquireMacClipboard(ctx); err != nil {
+		return err
+	}
+	defer releaseMacClipboard()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := macPasteboardWriteText(ctx, normalized); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cmdHeld := c.keys["MetaLeft"] || c.keys["MetaRight"]
+	return c.native.sendCmdChord(macKeyV, cmdHeld)
+}
+
+// ClipboardCopy sends Command+C and returns newly copied plain text.
+func (c *Controller) ClipboardCopy(ctx context.Context) (string, error) {
+	text, _, err := c.ClipboardCopyAny(ctx)
+	return text, err
+}
+
+// ClipboardReadFiles reads regular file paths currently in NSPasteboard.
+func (*Controller) ClipboardReadFiles(ctx context.Context) ([]string, error) {
+	if err := acquireMacClipboard(ctx); err != nil {
+		return nil, err
+	}
+	defer releaseMacClipboard()
+	return filterMacClipboardFiles(macPasteboardReadFiles(ctx))
+}
+
+// ClipboardWriteFiles replaces NSPasteboard with file URLs so Finder Cmd+V pastes them.
+func (*Controller) ClipboardWriteFiles(ctx context.Context, paths []string) error {
+	clean, err := validateMacClipboardPaths(paths)
+	if err != nil {
+		return err
+	}
+	if err := acquireMacClipboard(ctx); err != nil {
+		return err
+	}
+	defer releaseMacClipboard()
+	return macPasteboardWriteFiles(ctx, clean)
+}
+
+// ClipboardPasteFiles places file URLs on NSPasteboard and posts Command+V.
+func (c *Controller) ClipboardPasteFiles(ctx context.Context, paths []string) error {
+	clean, err := validateMacClipboardPaths(paths)
+	if err != nil {
+		return err
+	}
+	if err := acquireMacClipboard(ctx); err != nil {
+		return err
+	}
+	defer releaseMacClipboard()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := macPasteboardWriteFiles(ctx, clean); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cmdHeld := c.keys["MetaLeft"] || c.keys["MetaRight"]
+	return c.native.sendCmdChord(macKeyV, cmdHeld)
+}
+
+// ClipboardCopyAny posts Command+C and returns either copied regular file paths or plain text.
+func (c *Controller) ClipboardCopyAny(ctx context.Context) (string, []string, error) {
+	if err := acquireMacClipboard(ctx); err != nil {
+		return "", nil, err
+	}
+	defer releaseMacClipboard()
+
+	before := macPasteboardChangeCount()
+	c.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return "", nil, err
+	}
+	cmdHeld := c.keys["MetaLeft"] || c.keys["MetaRight"]
+	sendErr := c.native.sendCmdChord(macKeyC, cmdHeld)
+	c.mu.Unlock()
+	if sendErr != nil {
+		return "", nil, sendErr
+	}
+
+	deadline := time.NewTimer(macClipboardCopyWait)
+	defer deadline.Stop()
+	poll := time.NewTicker(macClipboardRetry)
+	defer poll.Stop()
+	for {
+		if macPasteboardChangeCount() != before {
+			files, ferr := filterMacClipboardFiles(macPasteboardReadFiles(ctx))
+			if ferr != nil {
+				return "", nil, ferr
+			}
+			if len(files) > 0 {
+				return "", files, nil
+			}
+			text, hasText, terr := macPasteboardReadText(ctx)
+			if terr != nil {
+				return "", nil, terr
+			}
+			if !hasText {
+				return "", nil, nil
+			}
+			text = clipboardNewlines.Replace(text)
+			if len(text) > MaxClipboardBytes {
+				return "", nil, errClipboardTooLarge
+			}
+			return text, nil, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", nil, ctx.Err()
+		case <-deadline.C:
+			return "", nil, errMacClipboardUnchanged
+		case <-poll.C:
+		}
+	}
+}
+
+func acquireMacClipboard(ctx context.Context) error {
+	select {
+	case macClipboardGate <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			releaseMacClipboard()
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func releaseMacClipboard() { <-macClipboardGate }
+
+func validateMacClipboardText(text string) (string, error) {
+	if len(text) > MaxClipboardBytes {
+		return "", errClipboardTooLarge
+	}
+	if !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
+		return "", errClipboardInvalid
+	}
+	return clipboardNewlines.Replace(text), nil
+}
+
+func validateMacClipboardPaths(paths []string) ([]string, error) {
+	if len(paths) == 0 {
+		return nil, errors.New("没有可写入剪贴板的文件")
+	}
+	if len(paths) > macMaxClipboardFiles {
+		return nil, fmt.Errorf("一次最多跨设备粘贴 %d 个文件", macMaxClipboardFiles)
+	}
+	out := make([]string, 0, len(paths))
+	for _, raw := range paths {
+		clean := filepath.Clean(raw)
+		if clean == "" || !filepath.IsAbs(clean) || strings.ContainsRune(clean, 0) {
+			return nil, errors.New("剪贴板文件路径无效")
+		}
+		out = append(out, clean)
+	}
+	return out, nil
+}
+
+func filterMacClipboardFiles(raw []string, err error) ([]string, error) {
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var files []string
+	var sawFolder bool
+	for _, path := range raw {
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			continue
+		}
+		if info.IsDir() {
+			sawFolder = true
+			continue
+		}
+		if info.Mode().IsRegular() {
+			files = append(files, path)
+			if len(files) > macMaxClipboardFiles {
+				return nil, fmt.Errorf("一次最多跨设备粘贴 %d 个文件", macMaxClipboardFiles)
+			}
+		}
+	}
+	if len(files) == 0 && sawFolder {
+		return nil, errMacClipboardFolders
+	}
+	return files, nil
+}

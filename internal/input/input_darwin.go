@@ -125,9 +125,6 @@ func openNativeInput() (nativeInput, error) {
 	if err != nil {
 		return nativeInput{}, err
 	}
-	if !api.canPost() && !api.requestPost() {
-		return nativeInput{}, errors.New("allow this app in System Settings > Privacy & Security > Accessibility, then start sharing again")
-	}
 	return nativeInput{
 		api:       api,
 		modifiers: make(map[uint16]uint64),
@@ -135,7 +132,95 @@ func openNativeInput() (nativeInput, error) {
 	}, nil
 }
 
+// AccessibilityGranted reports whether macOS Accessibility (CGEvent posting) is enabled.
+func AccessibilityGranted() bool {
+	api, err := loadMacInput()
+	if err != nil {
+		return false
+	}
+	return api.canPost()
+}
+
+// RequestAccessibility triggers the macOS Accessibility prompt if not already granted.
+func RequestAccessibility() bool {
+	api, err := loadMacInput()
+	if err != nil {
+		return false
+	}
+	if api.canPost() {
+		return true
+	}
+	return api.requestPost()
+}
+
+var errMacAccessibilityDenied = errors.New("请在 macOS「系统设置 → 隐私与安全性 → 辅助功能」中勾选邻桌 Linzhuo，然后再试")
+
+func (n *nativeInput) ensureCanPost() error {
+	if n.api == nil {
+		return errors.New("macOS 输入子系统未初始化")
+	}
+	if !n.api.canPost() {
+		return errMacAccessibilityDenied
+	}
+	return nil
+}
+
+func (n *nativeInput) sendCmdChord(keyCode uint16, cmdHeld bool) error {
+	if err := n.ensureCanPost(); err != nil {
+		return err
+	}
+	const cmdLeftCode = uint16(0x37)
+	cmdFlags := uint64(macCommand | 0x0008)
+	if n.capsLock {
+		cmdFlags |= macCapsLock
+	}
+	if !cmdHeld {
+		modDown := n.api.newKey(0, cmdLeftCode, true)
+		if modDown == 0 {
+			return errors.New("could not create macOS Command down event")
+		}
+		n.api.setType(modDown, macFlagsChanged)
+		n.api.setFlags(modDown, cmdFlags)
+		n.api.post(macHIDEventTap, modDown)
+		n.api.release(modDown)
+	}
+	down := n.api.newKey(0, keyCode, true)
+	up := n.api.newKey(0, keyCode, false)
+	if down == 0 || up == 0 {
+		if down != 0 {
+			n.api.release(down)
+		}
+		if up != 0 {
+			n.api.release(up)
+		}
+		return errors.New("could not create macOS clipboard key event")
+	}
+	n.api.setFlags(down, cmdFlags)
+	n.api.post(macHIDEventTap, down)
+	n.api.release(down)
+	n.api.setFlags(up, cmdFlags)
+	n.api.post(macHIDEventTap, up)
+	n.api.release(up)
+	if !cmdHeld {
+		modUp := n.api.newKey(0, cmdLeftCode, false)
+		if modUp != 0 {
+			n.api.setType(modUp, macFlagsChanged)
+			var restFlags uint64
+			if n.capsLock {
+				restFlags |= macCapsLock
+			}
+			n.api.setFlags(modUp, restFlags)
+			n.api.post(macHIDEventTap, modUp)
+			n.api.release(modUp)
+		}
+	}
+	return nil
+}
+
 func (n *nativeInput) move(event Event, dragButton int) error {
+	if err := n.ensureCanPost(); err != nil {
+		return err
+	}
 	point, err := n.point(event)
 	if err != nil {
 		return err
@@ -154,6 +239,9 @@ func (n *nativeInput) move(event Event, dragButton int) error {
 }
 
 func (n *nativeInput) button(event Event, position bool) error {
+	if err := n.ensureCanPost(); err != nil {
+		return err
+	}
 	var point macPoint
 	if position {
 		var err error
@@ -209,6 +297,9 @@ func (n *nativeInput) point(event Event) (macPoint, error) {
 }
 
 func (n *nativeInput) key(event Event, repeat bool) error {
+	if err := n.ensureCanPost(); err != nil {
+		return err
+	}
 	code, supported := macKeys[event.Code]
 	if !supported {
 		return fmt.Errorf("unsupported macOS key %q", event.Code)
@@ -247,6 +338,9 @@ func (n *nativeInput) key(event Event, repeat bool) error {
 }
 
 func (n *nativeInput) wheel(event Event) error {
+	if err := n.ensureCanPost(); err != nil {
+		return err
+	}
 	vertical := wheelDelta(-event.DeltaY, &n.wheelY)
 	horizontal := wheelDelta(-event.DeltaX, &n.wheelX)
 	if vertical == 0 && horizontal == 0 {

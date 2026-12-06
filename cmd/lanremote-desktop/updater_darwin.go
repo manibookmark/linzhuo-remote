@@ -1,0 +1,305 @@
+//go:build darwin && cgo
+
+package main
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"log"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+
+	"lanremote/internal/host"
+	"lanremote/internal/update"
+)
+
+const downloadPageURL = "https://lz.zj-ai.cn/"
+
+type desktopUpdater struct {
+	ctx         context.Context
+	cancel      context.CancelFunc
+	client      *update.Client
+	host        *host.Desktop
+	key         string
+	quitFn      func()
+	mu          sync.Mutex
+	downloads   sync.WaitGroup
+	status      host.UpdateStatus
+	release     *update.Release
+	stage       *update.Stage
+	autoInstall bool
+}
+
+func newDesktopUpdater(ctx context.Context, desktopKey string, desktopHost *host.Desktop, quitFn func()) *desktopUpdater {
+	ctx, cancel := context.WithCancel(ctx)
+	updater := &desktopUpdater{
+		ctx:    ctx,
+		cancel: cancel,
+		host:   desktopHost,
+		key:    desktopKey,
+		quitFn: quitFn,
+		status: host.UpdateStatus{State: "unconfigured", CurrentVersion: update.BuildVersion},
+	}
+	if client, err := update.NewClient(); err == nil {
+		updater.client = client
+		updater.status = host.UpdateStatus{State: "idle", CurrentVersion: client.Version()}
+		go updater.schedule()
+	}
+	return updater
+}
+
+// UpdateStatus implements host.UpdateController.
+func (u *desktopUpdater) UpdateStatus() host.UpdateStatus {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	st := u.status
+	st.AutoInstall = u.autoInstall
+	return st
+}
+
+// TriggerRemoteUpdate implements host.UpdateController so LAN peers (Windows or Mac)
+// can synchronize updates across all devices in one click.
+func (u *desktopUpdater) TriggerRemoteUpdate(install bool) (host.UpdateStatus, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.ctx.Err() != nil {
+		return host.UpdateStatus{}, errors.New("邻桌正在关闭")
+	}
+	if u.client == nil {
+		return u.status, nil
+	}
+	if install {
+		u.autoInstall = true
+		u.status.AutoInstall = true
+	}
+	switch u.status.State {
+	case "idle", "current", "error":
+		u.checkLocked()
+	case "available":
+		u.startDownloadLocked(u.release)
+	case "ready":
+		if install {
+			u.status.State, u.status.Message = "installing", ""
+			go u.restart(250 * time.Millisecond)
+		}
+	}
+	st := u.status
+	st.AutoInstall = u.autoInstall
+	return st, nil
+}
+
+func (u *desktopUpdater) action(action, capability string) (host.UpdateStatus, error) {
+	if subtle.ConstantTimeCompare([]byte(u.key), []byte(capability)) != 1 {
+		return host.UpdateStatus{}, errors.New("请在当前邻桌窗口检查更新")
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.ctx.Err() != nil {
+		return host.UpdateStatus{}, errors.New("邻桌正在关闭")
+	}
+	switch action {
+	case "status":
+	case "check":
+		u.checkLocked()
+	case "install":
+		switch u.status.State {
+		case "available":
+			u.startDownloadLocked(u.release)
+		case "ready":
+			u.status.State, u.status.Message = "installing", ""
+			go u.restart(150 * time.Millisecond)
+		}
+	case "auto-install":
+		if u.client == nil {
+			break
+		}
+		u.autoInstall = true
+		u.status.AutoInstall = true
+		switch u.status.State {
+		case "idle", "current", "error":
+			u.checkLocked()
+		case "available":
+			u.startDownloadLocked(u.release)
+		case "ready":
+			u.status.State, u.status.Message = "installing", ""
+			go u.restart(150 * time.Millisecond)
+		}
+	case "reveal":
+		if u.stage == nil {
+			return u.status, errors.New("尚未下载安装包")
+		}
+		if err := u.stage.Reveal(); err != nil {
+			return u.status, err
+		}
+	case "open-downloads":
+		if err := exec.Command("/usr/bin/open", downloadPageURL).Start(); err != nil {
+			return u.status, fmt.Errorf("无法打开下载页面：%w", err)
+		}
+	default:
+		return host.UpdateStatus{}, errors.New("更新操作无效")
+	}
+	st := u.status
+	st.AutoInstall = u.autoInstall
+	return st, nil
+}
+
+func (u *desktopUpdater) startDownloadLocked(release *update.Release) {
+	if release == nil {
+		return
+	}
+	u.status.State, u.status.Message = "connecting", ""
+	u.status.ReceivedBytes, u.status.TotalBytes = 0, release.Size()
+	u.downloads.Add(1)
+	go u.download(release)
+}
+
+func (u *desktopUpdater) schedule() {
+	select {
+	case <-u.ctx.Done():
+		return
+	case <-time.After(time.Second):
+	}
+	ticker := time.NewTicker(6 * time.Hour)
+	defer ticker.Stop()
+	for {
+		u.mu.Lock()
+		u.checkLocked()
+		u.mu.Unlock()
+		select {
+		case <-u.ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (u *desktopUpdater) checkLocked() {
+	switch u.status.State {
+	case "idle", "current", "available", "error":
+		u.status.State, u.status.Message = "checking", ""
+		u.status.ReceivedBytes, u.status.TotalBytes = 0, 0
+		go u.check()
+	}
+}
+
+func (u *desktopUpdater) check() {
+	release, err := u.client.Check(u.ctx)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		u.autoInstall = false
+		u.status.AutoInstall = false
+		u.status.State, u.status.Message = "error", fmt.Sprintf("暂时无法检查更新：%v", err)
+		return
+	}
+	u.release = release
+	if release == nil {
+		u.autoInstall = false
+		u.status.AutoInstall = false
+		u.status.State, u.status.Version, u.status.Notes = "current", "", ""
+		return
+	}
+	u.status.Version, u.status.Notes = release.Version(), release.Notes()
+	u.startDownloadLocked(release)
+}
+
+func (u *desktopUpdater) download(release *update.Release) {
+	defer u.downloads.Done()
+	stage, err := u.client.Stage(u.ctx, release, func(progress update.DownloadProgress) {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		u.status.State = string(progress.Phase)
+		u.status.ReceivedBytes, u.status.TotalBytes = progress.Received, progress.Total
+	})
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.ctx.Err() != nil {
+		if stage != nil {
+			_ = stage.Close()
+		}
+		return
+	}
+	if err != nil {
+		u.autoInstall = false
+		u.status.AutoInstall = false
+		u.status.State = "available"
+		switch {
+		case errors.Is(err, update.ErrDownloadStalled):
+			u.status.Message = "下载长时间没有收到数据，请检查网络后重试。"
+		case errors.Is(err, context.DeadlineExceeded):
+			u.status.Message = "下载超时，请检查网络后重试。"
+		default:
+			u.status.Message = fmt.Sprintf("更新下载失败：%v", err)
+		}
+		return
+	}
+	if u.stage != nil {
+		_ = u.stage.Close()
+	}
+	u.stage = stage
+	u.status.CanReveal = true
+	if u.autoInstall {
+		u.status.State, u.status.Message = "installing", ""
+		log.Printf("[update] macOS 新版 v%s 已下载校验完成，即将自动替换并重启", u.status.Version)
+		go u.restart(250 * time.Millisecond)
+		return
+	}
+	u.status.State = "ready"
+}
+
+func (u *desktopUpdater) restart(grace time.Duration) {
+	if grace > 0 {
+		select {
+		case <-u.ctx.Done():
+			return
+		case <-time.After(grace):
+		}
+	}
+	u.mu.Lock()
+	ver := u.status.Version
+	u.mu.Unlock()
+	if u.host != nil {
+		u.host.NotifyUpdating(ver)
+		select {
+		case <-u.ctx.Done():
+			return
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.ctx.Err() != nil || u.stage == nil {
+		return
+	}
+	if err := u.stage.Start(); err != nil {
+		u.autoInstall = false
+		u.status.AutoInstall = false
+		u.status.State, u.status.Message = "ready", strings.TrimSpace(err.Error())+"。你也可以打开安装包位置手动替换。"
+		u.status.CanReveal = true
+		return
+	}
+	log.Printf("[update] 已启动 macOS v%s 自动更新，邻桌即将退出并重启", ver)
+	u.stage = nil
+	if u.quitFn != nil {
+		u.quitFn()
+	}
+}
+
+func (u *desktopUpdater) close() {
+	u.mu.Lock()
+	u.cancel()
+	stage := u.stage
+	u.stage = nil
+	u.mu.Unlock()
+	u.downloads.Wait()
+	if stage != nil {
+		_ = stage.Close()
+	}
+}

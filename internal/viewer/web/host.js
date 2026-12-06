@@ -81,6 +81,7 @@ const micActions = document.querySelector("#mic-actions");
 const installVBCableBtn = document.querySelector("#install-vbcable");
 const micInstallMsg = document.querySelector("#mic-install-msg");
 const openVBCableBtn = document.querySelector("#open-vbcable");
+const headlessSection = document.querySelector("#headless-settings");
 const headlessBadge = document.querySelector("#headless-badge");
 const headlessStatus = document.querySelector("#headless-status");
 const headlessMsg = document.querySelector("#headless-msg");
@@ -88,6 +89,15 @@ const headlessSetupAllBtn = document.querySelector("#headless-setup-all");
 const headlessRepairSvcBtn = document.querySelector("#headless-repair-svc");
 const headlessInstallVDDBtn = document.querySelector("#headless-install-vdd");
 const headlessUninstallSvcBtn = document.querySelector("#headless-uninstall-svc");
+const macPermSection = document.querySelector("#mac-permissions-settings");
+const macPermBadge = document.querySelector("#mac-perm-badge");
+const macPermStatus = document.querySelector("#mac-perm-status");
+const macPermScreenState = document.querySelector("#mac-perm-screen-state");
+const macPermAccessState = document.querySelector("#mac-perm-access-state");
+const macPermScreenBtn = document.querySelector("#mac-perm-screen-btn");
+const macPermAccessBtn = document.querySelector("#mac-perm-access-btn");
+const autoStartDesc = document.querySelector("#autostart-desc");
+const trayDesc = document.querySelector("#tray-desc");
 const shortcutPrevBtn = document.querySelector("#shortcut-prev-btn");
 const shortcutNextBtn = document.querySelector("#shortcut-next-btn");
 const shortcutResetBtn = document.querySelector("#shortcut-reset");
@@ -322,20 +332,50 @@ function windowAction(action) {
   }
 }
 
+function isMacPlatform() {
+  return window.__linzhuoPlatform === "darwin"
+    || status.platform === "darwin"
+    || /Mac/i.test(navigator.platform || "");
+}
+
+function applyPlatformUI() {
+  if (!isMacPlatform()) {
+    return;
+  }
+  document.body.dataset.platform = "darwin";
+  if (autoStartDesc) {
+    autoStartDesc.textContent = "登录 macOS 时自动运行邻桌并常驻顶部菜单栏";
+  }
+  if (trayDesc) {
+    trayDesc.textContent = "点击窗口左上角关闭按钮时，邻桌会常驻顶部菜单栏继续待命，随时接收局域网远控请求。";
+  }
+}
+
 function installWindowControls() {
-  if (typeof window.lanremoteWindow !== "function" || !windowControls.hidden) {
+  applyPlatformUI();
+  if (typeof window.lanremoteWindow !== "function") {
+    return;
+  }
+  if (!dragRegion.dataset.dragBound) {
+    dragRegion.dataset.dragBound = "true";
+    dragRegion.addEventListener("pointerdown", (event) => {
+      if (event.button === 0 && event.isPrimary) {
+        windowAction("drag");
+      }
+    });
+    dragRegion.addEventListener("dblclick", () => windowAction("toggleMaximize"));
+  }
+  if (window.__linzhuoPlatform === "darwin") {
+    windowControls.hidden = true;
+    return;
+  }
+  if (!windowControls.hidden) {
     return;
   }
   windowControls.hidden = false;
   for (const button of windowControls.querySelectorAll("button")) {
     button.addEventListener("click", () => windowAction(button.dataset.windowAction));
   }
-  dragRegion.addEventListener("pointerdown", (event) => {
-    if (event.button === 0 && event.isPrimary) {
-      windowAction("drag");
-    }
-  });
-  dragRegion.addEventListener("dblclick", () => windowAction("toggleMaximize"));
 }
 
 function updateButtons() {
@@ -526,7 +566,9 @@ function render() {
       const received = Number(rt.received) || 0;
       if (rt.phase === "extracting") {
         ffmpegProgress.value = 100;
-        ffmpegProgressLabel.textContent = "100% · 正在校验并解压 ffmpeg.exe…";
+        ffmpegProgressLabel.textContent = isMacPlatform()
+          ? "100% · 正在校验并解压 ffmpeg…"
+          : "100% · 正在校验并解压 ffmpeg.exe…";
       } else if (total > 0) {
         const pct = Math.min(100, Math.floor((100 * received) / total));
         ffmpegProgress.value = pct;
@@ -539,6 +581,7 @@ function render() {
   }
   showMessage(discoveryError, status.discoveryError);
   if (micBadge && micStatus && micActions) {
+    const mac = isMacPlatform();
     if (status.micDevice && status.micProblem) {
       micBadge.textContent = "需调整设置";
       micBadge.style.color = "var(--warning)";
@@ -552,15 +595,52 @@ function render() {
     } else {
       micBadge.textContent = "仅被控时需要";
       micBadge.style.color = "var(--muted)";
-      micStatus.textContent = "主控电脑无需安装任何驱动，连上对方即可直接说话。仅当这台电脑作为「被控端」需要接收远端语音时，点下方一键自动下载安装免费驱动（1.3 MB，在系统弹窗点一次「是」即可）。";
+      micStatus.textContent = mac
+        ? "主控电脑无需安装任何驱动，连上对方即可直接说话。仅当这台 Mac 作为「被控端」需要接收远端语音时，点下方一键自动下载安装免费开源驱动 BlackHole 2ch（约 100 KB，输入系统密码或触控 ID 即可）。"
+        : "主控电脑无需安装任何驱动，连上对方即可直接说话。仅当这台电脑作为「被控端」需要接收远端语音时，点下方一键自动下载安装免费驱动（1.3 MB，在系统弹窗点一次「是」即可）。";
       micActions.hidden = false;
       if (installVBCableBtn) {
         installVBCableBtn.disabled = micInstalling;
-        installVBCableBtn.textContent = micInstalling ? "正在下载并安装…" : "一键安装虚拟麦克风";
+        installVBCableBtn.textContent = micInstalling ? "正在下载并安装…" : (mac ? "一键安装 BlackHole 2ch" : "一键安装虚拟麦克风");
       }
     }
   }
-  if (headlessBadge && headlessStatus) {
+  const macHost = isMacPlatform();
+  applyPlatformUI();
+  if (headlessSection) {
+    headlessSection.hidden = macHost;
+  }
+  if (macPermSection) {
+    macPermSection.hidden = !macHost;
+    if (macHost) {
+      const scrOk = status.screenPermission !== false;
+      const accOk = status.accessibilityPermission !== false;
+      if (macPermBadge) {
+        macPermBadge.textContent = (scrOk && accOk) ? "已全部授权" : "待授权";
+        macPermBadge.style.color = (scrOk && accOk) ? "var(--success)" : "var(--warning)";
+      }
+      if (macPermScreenState) {
+        macPermScreenState.textContent = scrOk ? "已授权" : "未授权";
+        macPermScreenState.style.color = scrOk ? "var(--success)" : "var(--warning)";
+      }
+      if (macPermAccessState) {
+        macPermAccessState.textContent = accOk ? "已授权" : "未授权";
+        macPermAccessState.style.color = accOk ? "var(--success)" : "var(--warning)";
+      }
+      if (macPermScreenBtn) {
+        macPermScreenBtn.textContent = scrOk ? "打开设置" : "前往授权";
+      }
+      if (macPermAccessBtn) {
+        macPermAccessBtn.textContent = accOk ? "打开设置" : "前往授权";
+      }
+      if (macPermStatus) {
+        macPermStatus.textContent = (scrOk && accOk)
+          ? "屏幕录制与辅助功能均已授权，这台 Mac 可随时作为被控端接收其他电脑连接，也可作为主控端控制 Windows / Mac 设备。"
+          : "作为主控端连接其他电脑无需任何权限；若希望其他电脑远程控制这台 Mac，请勾选下方两项权限（授权后如画面未刷新，退出并重开一次邻桌即可生效）。";
+      }
+    }
+  }
+  if (!macHost && headlessBadge && headlessStatus) {
     const svcRunning = Boolean(status.serviceRunning);
     const svcInstalled = Boolean(status.serviceInstalled);
     const vddOk = Boolean(status.vddInstalled);
@@ -1011,6 +1091,12 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
     }
   });
   openVBCableBtn?.addEventListener("click", () => windowAction("open-vbcable"));
+  macPermScreenBtn?.addEventListener("click", () => {
+    windowAction(status.screenPermission ? "open-privacy-screen" : "request-privacy-screen");
+  });
+  macPermAccessBtn?.addEventListener("click", () => {
+    windowAction(status.accessibilityPermission ? "open-privacy-accessibility" : "request-privacy-accessibility");
+  });
   headlessSetupAllBtn?.addEventListener("click", async () => {
     if (headlessBusy) {
       return;

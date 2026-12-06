@@ -1,0 +1,56 @@
+name: Build macOS Universal App
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (X.Y.Z)"
+        required: true
+        type: string
+      public_key:
+        description: "Base64 Ed25519 update public key"
+        required: false
+        type: string
+        default: ""
+
+jobs:
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.25
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+
+      - name: Verify mirrored macOS arm64 FFmpeg static runtime
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/ffmpeg-macos-arm64.zip https://yl.zj-ai.cn/linzhuo/runtime/ffmpeg-macos-arm64.zip
+          unzip -o /tmp/ffmpeg-macos-arm64.zip -d /tmp/ffmpeg-check
+          chmod +x /tmp/ffmpeg-check/ffmpeg
+          otool -L /tmp/ffmpeg-check/ffmpeg
+          /tmp/ffmpeg-check/ffmpeg -hide_banner -version | head -n 5
+          /tmp/ffmpeg-check/ffmpeg -hide_banner -encoders | grep -E "h264_videotoolbox|libx264|libopus"
+          /tmp/ffmpeg-check/ffmpeg -hide_banner -loglevel warning -f lavfi -i testsrc2=size=1280x720:rate=30 -t 0.5 -vf format=nv12,setsar=1 -an -c:v h264_videotoolbox -profile:v high -bf 0 -g 180 -b:v 5000k -maxrate 5000k -bufsize 2500k -fps_mode passthrough -level:v 4.2 -realtime 1 -allow_sw 1 -flush_packets 1 -rtpflags skip_rtcp -payload_type 96 -f rtp "rtp://127.0.0.1:59991?pkt_size=1150" >/dev/null
+          echo "VIDEOTOOLBOX_SMOKE_OK"
+          rm -rf /tmp/ffmpeg-macos-arm64.zip /tmp/ffmpeg-check
+
+      - name: Build, test, sign, and package Universal macOS app
+        env:
+          VERSION: ${{ inputs.version }}
+          PUBLIC_KEY: ${{ inputs.public_key }}
+        run: |
+          chmod +x scripts/build-macos.sh
+          ./scripts/build-macos.sh
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linzhuo-macos-${{ inputs.version }}
+          path: |
+            dist/Linzhuo-${{ inputs.version }}-macos-universal.dmg
+            dist/Linzhuo-${{ inputs.version }}-macos-universal.zip
+          retention-days: 7

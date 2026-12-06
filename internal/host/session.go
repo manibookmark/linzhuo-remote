@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -245,10 +246,11 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 				MicDevice       string `json:"micDevice,omitempty"`
 				MicProblem      string `json:"micProblem,omitempty"`
 				HostLink        string `json:"hostLink"`
+				HostOS          string `json:"hostOS,omitempty"`
 				LiveQuality     bool   `json:"liveQuality"`
 				ServiceMode     bool   `json:"serviceMode,omitempty"`
 				BackgroundPause bool   `json:"backgroundPause,omitempty"`
-			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, micAvailable, micDevice, micProblem, string(s.host.link), true, capture.IsRunningAsSystem(), true}
+			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, micAvailable, micDevice, micProblem, string(s.host.link), runtime.GOOS, true, capture.IsRunningAsSystem(), true}
 			payload, _ := json.Marshal(capabilities)
 			_ = channel.SendText(string(payload))
 			s.controlDC.Store(channel)
