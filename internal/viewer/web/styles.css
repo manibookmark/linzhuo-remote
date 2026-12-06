@@ -1715,6 +1715,55 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
   outline-offset: 2px;
 }
 
+.keymap-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.keymap-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  min-height: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--ink);
+  text-align: left;
+  font-weight: 500;
+  cursor: pointer;
+}
+.keymap-opt:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-hover);
+}
+.keymap-opt[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+}
+.keymap-opt-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+}
+.keymap-opt[aria-checked="true"] .keymap-opt-title {
+  color: var(--accent-text);
+}
+.keymap-opt-desc {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.keymap-wheel-row {
+  margin-bottom: 0;
+}
+
 .shortcut-list {
   display: flex;
   flex-direction: column;

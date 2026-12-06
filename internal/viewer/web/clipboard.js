@@ -1,5 +1,6 @@
 import { randomUUID } from "./compat.js";
 import { desktopKey } from "./host.js";
+import { clipboardModifierMatches, loadCrossOSKeymap } from "./keymap.js";
 import { logClient } from "./logs.js";
 
 const feedback = document.querySelector("#clipboard-feedback");
@@ -469,19 +470,7 @@ export function clipboardShortcut(event) {
   if (!clipboard?.supported || !clipboard.ready || event.altKey || event.shiftKey) {
     return "";
   }
-  const macLocal = isMacClient();
-  const macHost = clipboard.hostOS === "darwin";
-  let modifierMatch = false;
-  if (macLocal && macHost) {
-    // Mac -> Mac: use Cmd+C/V; preserve Ctrl+C for macOS Terminal SIGINT.
-    modifierMatch = event.metaKey && !event.ctrlKey;
-  } else if (macLocal || macHost) {
-    // Cross-OS (Mac <-> Windows): accept either Cmd+C/V or Ctrl+C/V seamlessly.
-    modifierMatch = (event.ctrlKey && !event.metaKey) || (event.metaKey && !event.ctrlKey);
-  } else {
-    // Windows -> Windows: standard Ctrl+C/V.
-    modifierMatch = event.ctrlKey && !event.metaKey;
-  }
+  const modifierMatch = clipboardModifierMatches(event, isMacClient(), clipboard.hostOS || "", loadCrossOSKeymap());
   if (!modifierMatch) {
     return "";
   }

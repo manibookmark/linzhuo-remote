@@ -54,13 +54,11 @@ func encoderCandidates(platform string) map[string][]encoderSettings {
 		vtSCK.useSCK = true
 		vtCompat := vt
 		vtCompat.avfCompat = true
-		swSCK := software
-		swSCK.useSCK = true
 		swCompat := software
 		swCompat.avfCompat = true
 		return map[string][]encoderSettings{
 			vt.name:       {vtSCK, vt, vtCompat},
-			software.name: {swSCK, software, swCompat},
+			software.name: {software, swCompat},
 		}
 	default:
 		return nil
@@ -128,7 +126,9 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 			// rejects nv12 and prefers uyvy422.
 			pixFmt = "uyvy422"
 		}
-		args = append(args, "-f", "avfoundation", "-framerate", fps, "-capture_cursor", "1", "-pixel_format", pixFmt,
+		args = append(args,
+			"-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0",
+			"-f", "avfoundation", "-framerate", fps, "-capture_cursor", "1", "-pixel_format", pixFmt,
 			"-i", "Capture screen "+config.Display+":none", "-map", "0:v:0", "-vf", scale)
 	}
 	profile := config.H264Profile
@@ -156,6 +156,9 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 	case "h264_amf":
 		average := strconv.Itoa(max(config.BitrateKbps*3/5, 1000)) + "k"
 		args = append(args, "-rc", "vbr_latency", "-b:v", average, "-maxrate", bitrate, "-bufsize", vbvBuf)
+	case "h264_videotoolbox":
+		vtBuf := strconv.Itoa(max(config.BitrateKbps/4, 1500)) + "k"
+		args = append(args, "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", vtBuf)
 	case "libx264":
 		// Capped CRF halves static-screen bitrate versus CBR on software encoding.
 		args = append(args, "-crf", "23", "-maxrate", bitrate, "-bufsize", vbvBuf)
@@ -176,44 +179,6 @@ func formatH264Level(encoderName string, level int) string {
 		return fmt.Sprintf("%d.%d", level/10, level%10)
 	}
 	return strconv.Itoa(level)
-}
-
-func ffmpegRawVideoArgs(config Config, encoder encoderSettings, width, height int, addr string) []string {
-	bitrate := strconv.Itoa(config.BitrateKbps) + "k"
-	bufsize := strconv.Itoa(max(config.BitrateKbps/2, 500)) + "k"
-	vbvBuf := strconv.Itoa(max(config.BitrateKbps/3, 1500)) + "k"
-	profile := config.H264Profile
-	if profile == "" {
-		profile = "baseline"
-	}
-	gop := strconv.Itoa(min(max(config.FPS*2, 60), 120))
-	vf := "setsar=1"
-	if encoder.name == "libx264" {
-		vf = "format=yuv420p,setsar=1"
-	}
-	args := []string{
-		"-hide_banner", "-loglevel", "warning",
-		"-use_wallclock_as_timestamps", "1",
-		"-f", "rawvideo", "-pix_fmt", "nv12",
-		"-s", fmt.Sprintf("%dx%d", width, height),
-		"-i", "pipe:0",
-		"-vf", vf,
-		"-an", "-c:v", encoder.name, "-profile:v", profile,
-		"-bf", "0", "-g", gop,
-	}
-	switch encoder.name {
-	case "libx264":
-		args = append(args, "-crf", "23", "-maxrate", bitrate, "-bufsize", vbvBuf)
-	default:
-		args = append(args, "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bufsize)
-	}
-	args = append(args, "-fps_mode", "passthrough")
-	if config.H264Level != 0 {
-		args = append(args, "-level:v", formatH264Level(encoder.name, config.H264Level))
-	}
-	args = append(args, encoder.options...)
-	return append(args, "-flush_packets", "1", "-rtpflags", "skip_rtcp", "-payload_type", strconv.Itoa(payloadType),
-		"-f", "rtp", fmt.Sprintf("rtp://%s?pkt_size=%d", addr, packetSize))
 }
 
 // Keep the entire display, avoid upscaling, and produce even dimensions for 4:2:0 video.

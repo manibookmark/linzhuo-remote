@@ -4,17 +4,21 @@ package capture
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc
-#cgo LDFLAGS: -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework CoreAudio -framework Foundation
+#cgo LDFLAGS: -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework CoreAudio -framework VideoToolbox -framework Foundation
 
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreAudio/CoreAudio.h>
+#import <VideoToolbox/VideoToolbox.h>
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +38,18 @@ static int sckWriteAll(int fd, const uint8_t *buf, size_t len) {
         return -1;
     }
     return 0;
+}
+
+static inline void putBE16(uint8_t *dst, uint16_t v) {
+    dst[0] = (uint8_t)(v >> 8);
+    dst[1] = (uint8_t)(v & 0xff);
+}
+
+static inline void putBE32(uint8_t *dst, uint32_t v) {
+    dst[0] = (uint8_t)(v >> 24);
+    dst[1] = (uint8_t)((v >> 16) & 0xff);
+    dst[2] = (uint8_t)((v >> 8) & 0xff);
+    dst[3] = (uint8_t)(v & 0xff);
 }
 
 // Load ScreenCaptureKit dynamically so the Universal binary stays compatible
@@ -89,48 +105,190 @@ static int linzhuoSCKAudioSupported(void) {
 }
 
 API_AVAILABLE(macos(12.3))
-@interface LinzhuoSCKSession : NSObject <SCStreamOutput, SCStreamDelegate>
+@interface LinzhuoSCKSession : NSObject <SCStreamOutput, SCStreamDelegate> {
+@public
+    _Atomic int _stopped;
+    pthread_mutex_t _writeLock;
+    int _pipeFD;
+    VTCompressionSessionRef _vtSession;
+    CVPixelBufferRef _lastPixelBuf;
+    uint64_t _frameCount;
+    uint64_t _lastFrameMs;
+    int64_t _lastPTS90k;
+    int _targetFPS;
+    uint8_t *_copyBuf;
+    size_t _copyCap;
+}
 @property (nonatomic, strong) SCStream *stream;
 @property (nonatomic, strong) dispatch_queue_t sampleQueue;
 @property (nonatomic, strong) dispatch_source_t heartbeat;
-@property (nonatomic, assign) int pipeFD;
 @property (nonatomic, assign) int audioOnly;
-@property (nonatomic, assign) size_t outWidth;
-@property (nonatomic, assign) size_t outHeight;
-@property (nonatomic, assign) size_t frameBytes;
-@property (nonatomic, assign) uint8_t *frameBuf;
-@property (nonatomic, assign) uint8_t *lastFrame;
-@property (nonatomic, assign) int hasLastFrame;
-@property (nonatomic, assign) uint64_t lastFrameMs;
 @property (nonatomic, assign) float *interleaveBuf;
 @property (nonatomic, assign) size_t interleaveCap;
-@property (nonatomic, assign) int stopped;
 - (void)stopAndClose;
+- (void)encodePixelBuffer:(CVPixelBufferRef)img forceKey:(BOOL)forceKey;
 @end
+
+static void linzhuoVTOutputCallback(
+    void *outputCallbackRefCon,
+    void *sourceFrameRefCon,
+    OSStatus status,
+    VTEncodeInfoFlags infoFlags,
+    CMSampleBufferRef sampleBuffer
+) {
+    (void)sourceFrameRefCon;
+    (void)infoFlags;
+    if (status != noErr || !sampleBuffer || !CMSampleBufferDataIsReady(sampleBuffer)) {
+        return;
+    }
+    LinzhuoSCKSession *sess = (__bridge LinzhuoSCKSession *)outputCallbackRefCon;
+    if (!sess || atomic_load(&sess->_stopped)) {
+        return;
+    }
+
+    // Determine whether this encoded sample is an IDR keyframe.
+    BOOL isKey = YES;
+    CFArrayRef att = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+    if (att && CFArrayGetCount(att) > 0) {
+        CFDictionaryRef dict = (CFDictionaryRef)CFArrayGetValueAtIndex(att, 0);
+        if (dict && CFDictionaryContainsKey(dict, kCMSampleAttachmentKey_NotSync)) {
+            CFBooleanRef notSync = (CFBooleanRef)CFDictionaryGetValue(dict, kCMSampleAttachmentKey_NotSync);
+            if (notSync == kCFBooleanTrue) {
+                isKey = NO;
+            }
+        }
+    }
+
+    // Extract SPS/PPS parameter sets on keyframes and discover AVCC NAL length size.
+    int nalLenSize = 4;
+    uint8_t paramBuf[1024];
+    size_t paramLen = 0;
+    CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
+    if (fmt) {
+        size_t psCount = 0;
+        int hdrLen = 4;
+        if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, 0, NULL, NULL, &psCount, &hdrLen) == noErr) {
+            if (hdrLen >= 1 && hdrLen <= 4) {
+                nalLenSize = hdrLen;
+            }
+            if (isKey) {
+                for (size_t i = 0; i < psCount; i++) {
+                    const uint8_t *psPtr = NULL;
+                    size_t psSize = 0;
+                    if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, i, &psPtr, &psSize, NULL, NULL) == noErr &&
+                        psPtr && psSize > 0 && psSize <= 0xffff && paramLen + 2 + psSize <= sizeof(paramBuf)) {
+                        putBE16(paramBuf + paramLen, (uint16_t)psSize);
+                        memcpy(paramBuf + paramLen + 2, psPtr, psSize);
+                        paramLen += 2 + psSize;
+                    }
+                }
+            }
+        }
+    }
+
+    CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sampleBuffer);
+    if (!block) {
+        return;
+    }
+    size_t totalLen = CMBlockBufferGetDataLength(block);
+    if (totalLen == 0 || totalLen > (16 * 1024 * 1024)) {
+        return;
+    }
+
+    CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
+    uint32_t pts90k = 0;
+    if (CMTIME_IS_VALID(pts) && !CMTIME_IS_INDEFINITE(pts)) {
+        CMTime scaled = CMTimeConvertScale(pts, 90000, kCMTimeRoundingMethod_Default);
+        pts90k = (uint32_t)((uint64_t)scaled.value & 0xffffffffULL);
+    } else {
+        pts90k = (uint32_t)((uint64_t)([[NSProcessInfo processInfo] systemUptime] * 90000.0) & 0xffffffffULL);
+    }
+
+    uint8_t header[16];
+    uint32_t flags = ((uint32_t)(nalLenSize & 0xff) << 8) | (isKey ? 1u : 0u);
+    putBE32(header + 0, pts90k);
+    putBE32(header + 4, flags);
+    putBE32(header + 8, (uint32_t)paramLen);
+    putBE32(header + 12, (uint32_t)totalLen);
+
+    pthread_mutex_lock(&sess->_writeLock);
+    int fd = sess->_pipeFD;
+    if (fd >= 0 && !atomic_load(&sess->_stopped)) {
+        const uint8_t *avccPtr = NULL;
+        size_t lenAtOffset = 0;
+        char *rawPtr = NULL;
+        if (CMBlockBufferGetDataPointer(block, 0, &lenAtOffset, NULL, &rawPtr) == noErr && rawPtr && lenAtOffset >= totalLen) {
+            avccPtr = (const uint8_t *)rawPtr;
+        } else {
+            if (totalLen > sess->_copyCap) {
+                uint8_t *nb = (uint8_t *)realloc(sess->_copyBuf, totalLen);
+                if (nb) {
+                    sess->_copyBuf = nb;
+                    sess->_copyCap = totalLen;
+                }
+            }
+            if (sess->_copyBuf && sess->_copyCap >= totalLen &&
+                CMBlockBufferCopyDataBytes(block, 0, totalLen, sess->_copyBuf) == noErr) {
+                avccPtr = sess->_copyBuf;
+            }
+        }
+        if (avccPtr) {
+            int err = sckWriteAll(fd, header, sizeof(header));
+            if (err == 0 && paramLen > 0) {
+                err = sckWriteAll(fd, paramBuf, paramLen);
+            }
+            if (err == 0) {
+                err = sckWriteAll(fd, avccPtr, totalLen);
+            }
+            if (err != 0) {
+                atomic_store(&sess->_stopped, 1);
+            }
+        }
+    }
+    pthread_mutex_unlock(&sess->_writeLock);
+}
 
 API_AVAILABLE(macos(12.3))
 @implementation LinzhuoSCKSession
 
-- (void)dealloc {
-    if (_frameBuf) {
-        free(_frameBuf);
-        _frameBuf = NULL;
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        atomic_store(&_stopped, 0);
+        pthread_mutex_init(&_writeLock, NULL);
+        _pipeFD = -1;
+        _vtSession = NULL;
+        _lastPixelBuf = NULL;
+        _frameCount = 0;
+        _lastFrameMs = 0;
+        _lastPTS90k = 0;
+        _targetFPS = 60;
+        _copyBuf = NULL;
+        _copyCap = 0;
     }
-    if (_lastFrame) {
-        free(_lastFrame);
-        _lastFrame = NULL;
+    return self;
+}
+
+- (void)dealloc {
+    if (_lastPixelBuf) {
+        CVPixelBufferRelease(_lastPixelBuf);
+        _lastPixelBuf = NULL;
+    }
+    if (_copyBuf) {
+        free(_copyBuf);
+        _copyBuf = NULL;
     }
     if (_interleaveBuf) {
         free(_interleaveBuf);
         _interleaveBuf = NULL;
     }
+    pthread_mutex_destroy(&_writeLock);
 }
 
 - (void)stopAndClose {
-    if (_stopped) {
+    if (atomic_exchange(&_stopped, 1)) {
         return;
     }
-    _stopped = 1;
     if (_heartbeat) {
         dispatch_source_cancel(_heartbeat);
         _heartbeat = nil;
@@ -145,29 +303,72 @@ API_AVAILABLE(macos(12.3))
         }];
         dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)));
     }
+    // Wait for any in-flight sampleQueue encode work before invalidating VTCompressionSession.
+    if (_sampleQueue) {
+        dispatch_sync(_sampleQueue, ^{});
+    }
+    if (_vtSession) {
+        VTCompressionSessionInvalidate(_vtSession);
+        CFRelease(_vtSession);
+        _vtSession = NULL;
+    }
+    pthread_mutex_lock(&_writeLock);
     if (_pipeFD >= 0) {
         close(_pipeFD);
         _pipeFD = -1;
+    }
+    pthread_mutex_unlock(&_writeLock);
+    if (_lastPixelBuf) {
+        CVPixelBufferRelease(_lastPixelBuf);
+        _lastPixelBuf = NULL;
     }
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
     (void)stream;
     (void)error;
-    if (!_stopped && _pipeFD >= 0) {
-        _stopped = 1;
+    if (!atomic_exchange(&_stopped, 1)) {
         if (_heartbeat) {
             dispatch_source_cancel(_heartbeat);
             _heartbeat = nil;
         }
-        close(_pipeFD);
-        _pipeFD = -1;
+        pthread_mutex_lock(&_writeLock);
+        if (_pipeFD >= 0) {
+            close(_pipeFD);
+            _pipeFD = -1;
+        }
+        pthread_mutex_unlock(&_writeLock);
     }
+}
+
+- (void)encodePixelBuffer:(CVPixelBufferRef)img forceKey:(BOOL)forceKey {
+    if (!img || !_vtSession || atomic_load(&_stopped)) {
+        return;
+    }
+    double uptime = [[NSProcessInfo processInfo] systemUptime];
+    int64_t pts90k = (int64_t)(uptime * 90000.0);
+    if (pts90k <= _lastPTS90k) {
+        pts90k = _lastPTS90k + 1;
+    }
+    _lastPTS90k = pts90k;
+    int fps = _targetFPS > 0 ? _targetFPS : 60;
+    CMTime pts = CMTimeMake(pts90k, 90000);
+    CMTime dur = CMTimeMake(90000 / fps, 90000);
+    CFDictionaryRef props = NULL;
+    if (forceKey) {
+        NSDictionary *d = @{ (__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame : @YES };
+        props = (__bridge CFDictionaryRef)d;
+        VTCompressionSessionEncodeFrame(_vtSession, img, pts, dur, props, NULL, NULL);
+    } else {
+        VTCompressionSessionEncodeFrame(_vtSession, img, pts, dur, NULL, NULL, NULL);
+    }
+    _frameCount++;
+    _lastFrameMs = (uint64_t)(uptime * 1000.0);
 }
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
     (void)stream;
-    if (_stopped || _pipeFD < 0 || !CMSampleBufferIsValid(sampleBuffer) || !CMSampleBufferDataIsReady(sampleBuffer)) {
+    if (atomic_load(&_stopped) || !CMSampleBufferIsValid(sampleBuffer) || !CMSampleBufferDataIsReady(sampleBuffer)) {
         return;
     }
 
@@ -199,61 +400,66 @@ API_AVAILABLE(macos(12.3))
                 sampleBuffer, NULL, abl, ablSize, NULL, NULL,
                 kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, &blockBuf);
             if (st == noErr && abl->mNumberBuffers > 0) {
-                int nonInterleaved = (asbd->mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
-                if (nonInterleaved && abl->mNumberBuffers >= 2) {
-                    const float *left = (const float *)abl->mBuffers[0].mData;
-                    const float *right = (const float *)abl->mBuffers[1].mData;
-                    size_t frames = abl->mBuffers[0].mDataByteSize / sizeof(float);
-                    size_t rightFrames = abl->mBuffers[1].mDataByteSize / sizeof(float);
-                    if (rightFrames < frames) {
-                        frames = rightFrames;
-                    }
-                    if (left && right && frames > 0) {
-                        size_t need = frames * 2;
-                        if (need > _interleaveCap) {
-                            float *nb = (float *)realloc(_interleaveBuf, need * sizeof(float));
-                            if (nb) {
-                                _interleaveBuf = nb;
-                                _interleaveCap = need;
-                            }
-                        }
-                        if (_interleaveBuf && _interleaveCap >= need) {
-                            for (size_t i = 0; i < frames; i++) {
-                                _interleaveBuf[i * 2] = left[i];
-                                _interleaveBuf[i * 2 + 1] = right[i];
-                            }
-                            if (sckWriteAll(_pipeFD, (const uint8_t *)_interleaveBuf, need * sizeof(float)) != 0) {
-                                _stopped = 1;
-                            }
-                        }
-                    }
-                } else if (abl->mBuffers[0].mData && abl->mBuffers[0].mDataByteSize > 0) {
-                    if (asbd->mChannelsPerFrame == 1) {
-                        const float *mono = (const float *)abl->mBuffers[0].mData;
+                pthread_mutex_lock(&_writeLock);
+                int fd = _pipeFD;
+                if (fd >= 0 && !atomic_load(&_stopped)) {
+                    int nonInterleaved = (asbd->mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
+                    if (nonInterleaved && abl->mNumberBuffers >= 2) {
+                        const float *left = (const float *)abl->mBuffers[0].mData;
+                        const float *right = (const float *)abl->mBuffers[1].mData;
                         size_t frames = abl->mBuffers[0].mDataByteSize / sizeof(float);
-                        size_t need = frames * 2;
-                        if (need > _interleaveCap) {
-                            float *nb = (float *)realloc(_interleaveBuf, need * sizeof(float));
-                            if (nb) {
-                                _interleaveBuf = nb;
-                                _interleaveCap = need;
+                        size_t rightFrames = abl->mBuffers[1].mDataByteSize / sizeof(float);
+                        if (rightFrames < frames) {
+                            frames = rightFrames;
+                        }
+                        if (left && right && frames > 0) {
+                            size_t need = frames * 2;
+                            if (need > _interleaveCap) {
+                                float *nb = (float *)realloc(_interleaveBuf, need * sizeof(float));
+                                if (nb) {
+                                    _interleaveBuf = nb;
+                                    _interleaveCap = need;
+                                }
+                            }
+                            if (_interleaveBuf && _interleaveCap >= need) {
+                                for (size_t i = 0; i < frames; i++) {
+                                    _interleaveBuf[i * 2] = left[i];
+                                    _interleaveBuf[i * 2 + 1] = right[i];
+                                }
+                                if (sckWriteAll(fd, (const uint8_t *)_interleaveBuf, need * sizeof(float)) != 0) {
+                                    atomic_store(&_stopped, 1);
+                                }
                             }
                         }
-                        if (_interleaveBuf && _interleaveCap >= need) {
-                            for (size_t i = 0; i < frames; i++) {
-                                _interleaveBuf[i * 2] = mono[i];
-                                _interleaveBuf[i * 2 + 1] = mono[i];
+                    } else if (abl->mBuffers[0].mData && abl->mBuffers[0].mDataByteSize > 0) {
+                        if (asbd->mChannelsPerFrame == 1) {
+                            const float *mono = (const float *)abl->mBuffers[0].mData;
+                            size_t frames = abl->mBuffers[0].mDataByteSize / sizeof(float);
+                            size_t need = frames * 2;
+                            if (need > _interleaveCap) {
+                                float *nb = (float *)realloc(_interleaveBuf, need * sizeof(float));
+                                if (nb) {
+                                    _interleaveBuf = nb;
+                                    _interleaveCap = need;
+                                }
                             }
-                            if (sckWriteAll(_pipeFD, (const uint8_t *)_interleaveBuf, need * sizeof(float)) != 0) {
-                                _stopped = 1;
+                            if (_interleaveBuf && _interleaveCap >= need) {
+                                for (size_t i = 0; i < frames; i++) {
+                                    _interleaveBuf[i * 2] = mono[i];
+                                    _interleaveBuf[i * 2 + 1] = mono[i];
+                                }
+                                if (sckWriteAll(fd, (const uint8_t *)_interleaveBuf, need * sizeof(float)) != 0) {
+                                    atomic_store(&_stopped, 1);
+                                }
                             }
-                        }
-                    } else {
-                        if (sckWriteAll(_pipeFD, (const uint8_t *)abl->mBuffers[0].mData, abl->mBuffers[0].mDataByteSize) != 0) {
-                            _stopped = 1;
+                        } else {
+                            if (sckWriteAll(fd, (const uint8_t *)abl->mBuffers[0].mData, abl->mBuffers[0].mDataByteSize) != 0) {
+                                atomic_store(&_stopped, 1);
+                            }
                         }
                     }
                 }
+                pthread_mutex_unlock(&_writeLock);
             }
             if (blockBuf) {
                 CFRelease(blockBuf);
@@ -267,52 +473,28 @@ API_AVAILABLE(macos(12.3))
         return;
     }
     CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
-    if (!attachments || CFArrayGetCount(attachments) == 0) {
-        return;
-    }
-    NSDictionary *dict = (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0);
-    NSNumber *statusNum = dict[sckFrameInfoStatusKey()];
-    if (!statusNum || statusNum.integerValue != SCFrameStatusComplete) {
-        return;
+    if (attachments && CFArrayGetCount(attachments) > 0) {
+        NSDictionary *dict = (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0);
+        NSNumber *statusNum = dict[sckFrameInfoStatusKey()];
+        if (statusNum) {
+            NSInteger stVal = statusNum.integerValue;
+            if (stVal == SCFrameStatusBlank || stVal == SCFrameStatusSuspended || stVal == SCFrameStatusStopped) {
+                return;
+            }
+        }
     }
     CVImageBufferRef img = CMSampleBufferGetImageBuffer(sampleBuffer);
-    if (!img || CVPixelBufferGetPlaneCount(img) < 2) {
+    if (!img) {
         return;
     }
-    CVPixelBufferLockBaseAddress(img, kCVPixelBufferLock_ReadOnly);
-    size_t yW = CVPixelBufferGetWidthOfPlane(img, 0);
-    size_t yH = CVPixelBufferGetHeightOfPlane(img, 0);
-    size_t yStride = CVPixelBufferGetBytesPerRowOfPlane(img, 0);
-    const uint8_t *yBase = (const uint8_t *)CVPixelBufferGetBaseAddressOfPlane(img, 0);
-
-    size_t uvH = CVPixelBufferGetHeightOfPlane(img, 1);
-    size_t uvStride = CVPixelBufferGetBytesPerRowOfPlane(img, 1);
-    const uint8_t *uvBase = (const uint8_t *)CVPixelBufferGetBaseAddressOfPlane(img, 1);
-
-    int copied = 0;
-    if (yBase && uvBase && yW == _outWidth && yH == _outHeight && uvH == _outHeight / 2 && yStride >= _outWidth && uvStride >= _outWidth) {
-        uint8_t *dst = _frameBuf;
-        for (size_t row = 0; row < _outHeight; row++) {
-            memcpy(dst + row * _outWidth, yBase + row * yStride, _outWidth);
-        }
-        uint8_t *uvDst = dst + _outWidth * _outHeight;
-        for (size_t row = 0; row < uvH; row++) {
-            memcpy(uvDst + row * _outWidth, uvBase + row * uvStride, _outWidth);
-        }
-        copied = 1;
+    // Retain GPU IOSurface pixel buffer directly (zero CPU copy) for static-screen heartbeat.
+    CVPixelBufferRef prev = _lastPixelBuf;
+    _lastPixelBuf = CVPixelBufferRetain(img);
+    if (prev) {
+        CVPixelBufferRelease(prev);
     }
-    CVPixelBufferUnlockBaseAddress(img, kCVPixelBufferLock_ReadOnly);
-
-    if (!copied) {
-        return;
-    }
-    if (sckWriteAll(_pipeFD, _frameBuf, _frameBytes) != 0) {
-        _stopped = 1;
-        return;
-    }
-    memcpy(_lastFrame, _frameBuf, _frameBytes);
-    _hasLastFrame = 1;
-    _lastFrameMs = (uint64_t)([[NSProcessInfo processInfo] systemUptime] * 1000.0);
+    BOOL forceKey = (_frameCount == 0);
+    [self encodePixelBuffer:img forceKey:forceKey];
 }
 
 @end
@@ -327,7 +509,10 @@ static char* copyNSErrorMessage(NSError *err, const char *fallback) {
     return strdup(fallback);
 }
 
-static uintptr_t linzhuoSCKStartVideo(int displayIdx, int maxW, int maxH, int fps, int pipeFD, int *actualW, int *actualH, char **errOut) {
+static uintptr_t linzhuoSCKStartVideo(
+    int displayIdx, int maxW, int maxH, int fps, int bitrateKbps, int profileCode,
+    int pipeFD, int *actualW, int *actualH, char **errOut
+) {
     *errOut = NULL;
     if (@available(macOS 12.3, *)) {
         if (!ensureSCKLoaded()) {
@@ -369,7 +554,7 @@ static uintptr_t linzhuoSCKStartVideo(int displayIdx, int maxW, int maxH, int fp
                 target = content.displays[(NSUInteger)displayIdx];
             }
 
-            // Compute native pixel dimensions (Retina-aware) capped to maxW x maxH, even-aligned.
+            // Compute Retina-aware output dimensions capped to maxW x maxH, width 16px-aligned.
             size_t srcW = (size_t)target.width;
             size_t srcH = (size_t)target.height;
             CGDisplayModeRef mode = CGDisplayCopyDisplayMode(target.displayID);
@@ -389,10 +574,107 @@ static uintptr_t linzhuoSCKStartVideo(int displayIdx, int maxW, int maxH, int fp
             if (maxH > 0 && (double)maxH / (double)srcH < scale) {
                 scale = (double)maxH / (double)srcH;
             }
-            size_t outW = ((size_t)((double)srcW * scale)) & ~(size_t)1;
-            size_t outH = ((size_t)((double)srcH * scale)) & ~(size_t)1;
-            if (outW < 2) outW = 2;
-            if (outH < 2) outH = 2;
+            size_t outW = (size_t)llround((double)srcW * scale);
+            size_t outH = (size_t)llround((double)srcH * scale);
+            size_t alignedW = (outW + 8) & ~(size_t)15;
+            if (maxW > 0 && alignedW > (size_t)maxW) {
+                alignedW = ((size_t)maxW) & ~(size_t)15;
+            }
+            outW = alignedW >= 16 ? alignedW : (outW & ~(size_t)1);
+            outH = outH & ~(size_t)1;
+            if (maxH > 0 && outH > (size_t)maxH) {
+                outH = ((size_t)maxH) & ~(size_t)1;
+            }
+            if (outW < 16) outW = 16;
+            if (outH < 16) outH = 16;
+            if (fps <= 0) fps = 30;
+            if (bitrateKbps < 500) bitrateKbps = 2000;
+
+            LinzhuoSCKSession *sess = [[LinzhuoSCKSession alloc] init];
+            sess->_pipeFD = pipeFD;
+            sess->_targetFPS = fps;
+            sess.audioOnly = 0;
+
+            NSDictionary *encSpec = @{
+                (__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder : @YES,
+            };
+            VTCompressionSessionRef vtSession = NULL;
+            OSStatus vtSt = VTCompressionSessionCreate(
+                kCFAllocatorDefault,
+                (int32_t)outW,
+                (int32_t)outH,
+                kCMVideoCodecType_H264,
+                (__bridge CFDictionaryRef)encSpec,
+                NULL,
+                NULL,
+                linzhuoVTOutputCallback,
+                (__bridge void *)sess,
+                &vtSession
+            );
+            if (vtSt != noErr || !vtSession) {
+                char msgBuf[128];
+                snprintf(msgBuf, sizeof(msgBuf), "VideoToolbox 创建硬件编码器失败 (OSStatus=%d)", (int)vtSt);
+                *errOut = strdup(msgBuf);
+                return 0;
+            }
+
+            // Ultra-low-latency real-time H.264 configuration (0 B-frames, 0 frame delay, 2s GOP).
+            VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+            VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
+            int32_t zeroDelay = 0;
+            CFNumberRef delayNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &zeroDelay);
+            if (delayNum) {
+                VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_MaxFrameDelayCount, delayNum);
+                CFRelease(delayNum);
+            }
+            CFStringRef prof = kVTProfileLevel_H264_Main_AutoLevel;
+            if (profileCode == 0) {
+                prof = kVTProfileLevel_H264_Baseline_AutoLevel;
+            } else if (profileCode == 2) {
+                prof = kVTProfileLevel_H264_High_AutoLevel;
+            }
+            VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_ProfileLevel, prof);
+
+            int32_t gop = fps * 2;
+            if (gop < 60) gop = 60;
+            if (gop > 120) gop = 120;
+            CFNumberRef gopNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &gop);
+            if (gopNum) {
+                VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_MaxKeyFrameInterval, gopNum);
+                CFRelease(gopNum);
+            }
+            double gopDur = 2.0;
+            CFNumberRef gopDurNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &gopDur);
+            if (gopDurNum) {
+                VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, gopDurNum);
+                CFRelease(gopDurNum);
+            }
+            int32_t fps32 = fps;
+            CFNumberRef fpsNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &fps32);
+            if (fpsNum) {
+                VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_ExpectedFrameRate, fpsNum);
+                CFRelease(fpsNum);
+            }
+            int64_t avgBitrate = (int64_t)bitrateKbps * 1000LL;
+            CFNumberRef brNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &avgBitrate);
+            if (brNum) {
+                VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_AverageBitRate, brNum);
+                CFRelease(brNum);
+            }
+            int64_t limitBytesPerSec = (avgBitrate / 8LL) * 5LL / 4LL;
+            NSArray *limits = @[ @(limitBytesPerSec), @(1.0) ];
+            VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFArrayRef)limits);
+
+            vtSt = VTCompressionSessionPrepareToEncodeFrames(vtSession);
+            if (vtSt != noErr) {
+                VTCompressionSessionInvalidate(vtSession);
+                CFRelease(vtSession);
+                char msgBuf[128];
+                snprintf(msgBuf, sizeof(msgBuf), "VideoToolbox 初始化编码会话失败 (OSStatus=%d)", (int)vtSt);
+                *errOut = strdup(msgBuf);
+                return 0;
+            }
+            sess->_vtSession = vtSession;
 
             Class clsFilter = NSClassFromString(@"SCContentFilter");
             Class clsCfg = NSClassFromString(@"SCStreamConfiguration");
@@ -400,29 +682,21 @@ static uintptr_t linzhuoSCKStartVideo(int displayIdx, int maxW, int maxH, int fp
             SCStreamConfiguration *cfg = [[clsCfg alloc] init];
             cfg.width = outW;
             cfg.height = outH;
+            cfg.scalesToFit = YES;
             cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
-            cfg.minimumFrameInterval = CMTimeMake(1, fps > 0 ? fps : 30);
+            cfg.minimumFrameInterval = CMTimeMake(1, fps);
             cfg.showsCursor = YES;
             cfg.queueDepth = 3;
 
-            LinzhuoSCKSession *sess = [[LinzhuoSCKSession alloc] init];
-            sess.pipeFD = pipeFD;
-            sess.audioOnly = 0;
-            sess.outWidth = outW;
-            sess.outHeight = outH;
-            sess.frameBytes = outW * outH * 3 / 2;
-            sess.frameBuf = (uint8_t *)malloc(sess.frameBytes);
-            sess.lastFrame = (uint8_t *)malloc(sess.frameBytes);
-            if (!sess.frameBuf || !sess.lastFrame) {
-                *errOut = strdup("无法分配 ScreenCaptureKit 帧缓冲");
-                return 0;
-            }
             sess.sampleQueue = dispatch_queue_create("cn.zj-ai.linzhuo.sck.video", DISPATCH_QUEUE_SERIAL);
 
             Class clsStream = NSClassFromString(@"SCStream");
             SCStream *stream = [(SCStream *)[clsStream alloc] initWithFilter:filter configuration:cfg delegate:sess];
             NSError *addErr = nil;
             if (![stream addStreamOutput:sess type:SCStreamOutputTypeScreen sampleHandlerQueue:sess.sampleQueue error:&addErr]) {
+                VTCompressionSessionInvalidate(vtSession);
+                CFRelease(vtSession);
+                sess->_vtSession = NULL;
                 *errOut = copyNSErrorMessage(addErr, "无法添加 ScreenCaptureKit 视频输出");
                 return 0;
             }
@@ -435,16 +709,22 @@ static uintptr_t linzhuoSCKStartVideo(int displayIdx, int maxW, int maxH, int fp
                 dispatch_semaphore_signal(startSem);
             }];
             if (dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC))) != 0) {
+                VTCompressionSessionInvalidate(vtSession);
+                CFRelease(vtSession);
+                sess->_vtSession = NULL;
                 *errOut = strdup("ScreenCaptureKit 启动超时");
                 return 0;
             }
             if (startErr) {
+                VTCompressionSessionInvalidate(vtSession);
+                CFRelease(vtSession);
+                sess->_vtSession = NULL;
                 *errOut = copyNSErrorMessage(startErr, "ScreenCaptureKit 启动失败（请确认已允许屏幕录制权限）");
                 return 0;
             }
 
-            // Re-emit latest frame every 400ms on completely static desktops so FFmpeg
-            // never hits stallTimeout while keeping static-screen CPU/bitrate minimal.
+            // Re-encode the retained GPU pixel buffer every 400ms on completely static desktops
+            // (zero CPU copy) so stallTimeout never triggers while static-screen bitrate stays minimal.
             dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, sess.sampleQueue);
             dispatch_source_set_timer(timer,
                 dispatch_time(DISPATCH_TIME_NOW, (int64_t)(400 * NSEC_PER_MSEC)),
@@ -453,16 +733,12 @@ static uintptr_t linzhuoSCKStartVideo(int displayIdx, int maxW, int maxH, int fp
             __weak LinzhuoSCKSession *weakSess = sess;
             dispatch_source_set_event_handler(timer, ^{
                 LinzhuoSCKSession *s = weakSess;
-                if (!s || s.stopped || s.pipeFD < 0 || !s.hasLastFrame) {
+                if (!s || atomic_load(&s->_stopped) || !s->_lastPixelBuf) {
                     return;
                 }
                 uint64_t nowMs = (uint64_t)([[NSProcessInfo processInfo] systemUptime] * 1000.0);
-                if (nowMs >= s.lastFrameMs && nowMs - s.lastFrameMs >= 350) {
-                    if (sckWriteAll(s.pipeFD, s.lastFrame, s.frameBytes) != 0) {
-                        s.stopped = 1;
-                    } else {
-                        s.lastFrameMs = nowMs;
-                    }
+                if (nowMs >= s->_lastFrameMs && nowMs - s->_lastFrameMs >= 350) {
+                    [s encodePixelBuffer:s->_lastPixelBuf forceKey:NO];
                 }
             });
             sess.heartbeat = timer;
@@ -527,7 +803,7 @@ static uintptr_t linzhuoSCKStartAudio(int pipeFD, char **errOut) {
             cfg.channelCount = 2;
 
             LinzhuoSCKSession *sess = [[LinzhuoSCKSession alloc] init];
-            sess.pipeFD = pipeFD;
+            sess->_pipeFD = pipeFD;
             sess.audioOnly = 1;
             sess.sampleQueue = dispatch_queue_create("cn.zj-ai.linzhuo.sck.audio", DISPATCH_QUEUE_SERIAL);
 
@@ -576,14 +852,17 @@ static void linzhuoSCKStop(uintptr_t handle) {
 import "C"
 
 import (
+	"bufio"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
-	"net"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -639,8 +918,9 @@ func (s *sckAudioStream) Close() {
 	}
 }
 
-// streamSCKVideo captures GPU-scaled NV12 frames via macOS ScreenCaptureKit
-// and pipes them into FFmpeg (h264_videotoolbox or libx264) for RTP output.
+// streamSCKVideo captures GPU-scaled frames via macOS ScreenCaptureKit and encodes
+// them zero-copy in hardware VideoToolbox (VTCompressionSession), packetizing H.264
+// NAL units directly to RFC 6184 RTP without CPU copies or an FFmpeg video subprocess.
 func streamSCKVideo(ctx context.Context, config Config, encoder encoderSettings, write func([]byte) error) (bool, error) {
 	if !sckVideoSupported() {
 		return false, errors.New("ScreenCaptureKit unavailable")
@@ -655,105 +935,117 @@ func streamSCKVideo(ctx context.Context, config Config, encoder encoderSettings,
 		_ = r.Close()
 		return false, err
 	}
+
+	profileCode := 1 // main
+	switch strings.ToLower(config.H264Profile) {
+	case "baseline", "constrained_baseline":
+		profileCode = 0
+	case "high":
+		profileCode = 2
+	}
+
 	displayIdx, _ := strconv.Atoi(config.Display)
+	startAt := time.Now()
 	var actualW, actualH C.int
 	var cErr *C.char
 	handle := uintptr(C.linzhuoSCKStartVideo(
 		C.int(displayIdx), C.int(config.Width), C.int(config.Height), C.int(config.FPS),
+		C.int(config.BitrateKbps), C.int(profileCode),
 		C.int(dupFD), &actualW, &actualH, &cErr,
 	))
 	if handle == 0 {
 		_ = syscall.Close(dupFD)
 		_ = r.Close()
-		msg := "ScreenCaptureKit 视频启动失败"
+		msg := "ScreenCaptureKit+VideoToolbox 视频启动失败"
 		if cErr != nil {
 			msg = C.GoString(cErr)
 			C.free(unsafe.Pointer(cErr))
 		}
 		return false, errors.New(msg)
 	}
-	defer func() {
-		C.linzhuoSCKStop(C.uintptr_t(handle))
-		_ = r.Close()
-	}()
 
-	listener := net.ListenConfig{Control: configureLoopbackSocket}
-	conn, err := listener.ListenPacket(ctx, "udp4", "127.0.0.1:0")
-	if err != nil {
-		return false, fmt.Errorf("listen for FFmpeg RTP: %w", err)
+	var stopOnce sync.Once
+	stopNative := func() {
+		stopOnce.Do(func() {
+			C.linzhuoSCKStop(C.uintptr_t(handle))
+			_ = r.Close()
+		})
 	}
-	defer conn.Close()
-	_ = conn.(*net.UDPConn).SetReadBuffer(4 * 1024 * 1024)
-	if err := conn.SetReadDeadline(time.Now().Add(startupTimeout)); err != nil {
-		return false, err
-	}
+	defer stopNative()
 
-	args := ffmpegRawVideoArgs(config, encoder, int(actualW), int(actualH), conn.LocalAddr().String())
-	slog.Info("starting ScreenCaptureKit + FFmpeg capture",
-		"encoder", encoder.name, "size", fmt.Sprintf("%dx%d", int(actualW), int(actualH)),
-		"fps", config.FPS, "args", strings.Join(args, " "))
-
-	processCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	var stderr diagnosticTail
-	cmd := ffmpegCommand(processCtx, config.FFmpeg, args...)
-	cmd.Stdin = r
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		return false, fmt.Errorf("start FFmpeg (%s): %w", encoder.name, err)
-	}
-	_ = r.Close() // Child owns read end now.
-
-	finished := make(chan error, 1)
+	doneWatch := make(chan struct{})
+	defer close(doneWatch)
 	go func() {
-		finished <- cmd.Wait()
-		_ = conn.Close()
+		select {
+		case <-ctx.Done():
+			stopNative()
+		case <-doneWatch:
+		}
 	}()
 
-	var readErr, writeErr error
+	slog.Info("starting ScreenCaptureKit + VideoToolbox zero-copy capture",
+		"encoder", encoder.name, "size", fmt.Sprintf("%dx%d", int(actualW), int(actualH)),
+		"fps", config.FPS, "bitrateKbps", config.BitrateKbps, "profile", config.H264Profile)
+
+	const sckStartupTimeout = 3 * time.Second
+	_ = r.SetReadDeadline(time.Now().Add(sckStartupTimeout))
+
+	br := bufio.NewReaderSize(r, 256*1024)
+	packetizer := newH264RTPPacketizer()
+	var hdr [16]byte
+	var payloadBuf []byte
+	var nals [][]byte
 	started := false
-	packet := make([]byte, packetSize+1)
+
 	for {
-		size, _, err := conn.ReadFrom(packet)
-		if err != nil {
-			readErr = err
-			break
+		if _, err := io.ReadFull(br, hdr[:]); err != nil {
+			if ctx.Err() != nil {
+				return started, ctx.Err()
+			}
+			return started, fmt.Errorf("ScreenCaptureKit+VideoToolbox (%s): %w", encoder.name, err)
 		}
-		if size < 12 || size > packetSize || packet[0]>>6 != 2 || packet[1]&0x7f != payloadType {
+		pts90k := binary.BigEndian.Uint32(hdr[0:4])
+		flags := binary.BigEndian.Uint32(hdr[4:8])
+		paramLen := int(binary.BigEndian.Uint32(hdr[8:12]))
+		avccLen := int(binary.BigEndian.Uint32(hdr[12:16]))
+		nalLenSize := int((flags >> 8) & 0xff)
+		if nalLenSize < 1 || nalLenSize > 4 {
+			nalLenSize = 4
+		}
+		need := paramLen + avccLen
+		if paramLen < 0 || avccLen <= 0 || need > 16*1024*1024 {
+			return started, fmt.Errorf("ScreenCaptureKit+VideoToolbox: invalid frame sizes param=%d avcc=%d", paramLen, avccLen)
+		}
+		if cap(payloadBuf) < need {
+			payloadBuf = make([]byte, need)
+		}
+		buf := payloadBuf[:need]
+		if _, err := io.ReadFull(br, buf); err != nil {
+			if ctx.Err() != nil {
+				return started, ctx.Err()
+			}
+			return started, fmt.Errorf("ScreenCaptureKit+VideoToolbox (%s) payload: %w", encoder.name, err)
+		}
+
+		nals = nals[:0]
+		if paramLen > 0 {
+			nals = append(nals, parseParamSets(buf[:paramLen])...)
+		}
+		nals = append(nals, parseAVCCNALUs(buf[paramLen:], nalLenSize)...)
+		if len(nals) == 0 {
 			continue
 		}
+
 		if !started {
 			started = true
-			slog.Info("ScreenCaptureKit desktop capture started", "encoder", encoder.name, "size", fmt.Sprintf("%dx%d", int(actualW), int(actualH)))
+			slog.Info("ScreenCaptureKit+VideoToolbox zero-copy capture started",
+				"size", fmt.Sprintf("%dx%d", int(actualW), int(actualH)),
+				"fps", config.FPS, "firstFrameMs", time.Since(startAt).Milliseconds())
 		}
-		if err := conn.SetReadDeadline(time.Now().Add(stallTimeout)); err != nil {
-			readErr = err
-			break
-		}
-		if err := write(packet[:size]); err != nil {
-			writeErr = err
-			break
-		}
-	}
-	cancel()
-	C.linzhuoSCKStop(C.uintptr_t(handle))
-	handle = 0
-	processErr := <-finished
-	if ctx.Err() != nil {
-		return started, ctx.Err()
-	}
-	if writeErr != nil {
-		return started, fmt.Errorf("deliver RTP packet: %w", writeErr)
-	}
-	if errors.Is(readErr, net.ErrClosed) {
-		readErr = processErr
-		if readErr == nil {
-			readErr = errors.New("FFmpeg exited")
+		_ = r.SetReadDeadline(time.Now().Add(stallTimeout))
+
+		if err := packetizer.Packetize(nals, pts90k, write); err != nil {
+			return started, fmt.Errorf("deliver RTP packet: %w", err)
 		}
 	}
-	diagnostics := strings.TrimSpace(string(stderr))
-	if diagnostics != "" {
-		return started, fmt.Errorf("ScreenCaptureKit+FFmpeg (%s): %w\n%s", encoder.name, readErr, diagnostics)
-	}
-	return started, fmt.Errorf("ScreenCaptureKit+FFmpeg (%s): %w", encoder.name, readErr)
 }

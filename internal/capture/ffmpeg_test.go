@@ -51,7 +51,7 @@ func TestDarwinAVFoundationPixelFormatFallback(t *testing.T) {
 	cfg := Config{Display: "0", Width: 1920, Height: 1080, FPS: 30, BitrateKbps: 10000, H264Level: 42, H264Profile: "high"}
 	vt := encoderSettings{name: "h264_videotoolbox", options: []string{"-realtime", "1", "-allow_sw", "1"}}
 	primary := strings.Join(ffmpegArgs("darwin", cfg, vt, "127.0.0.1:50000"), " ")
-	for _, want := range []string{"-f avfoundation", "-pixel_format nv12", "-i Capture screen 0:none", "-c:v h264_videotoolbox", "-level:v 4.2"} {
+	for _, want := range []string{"-fflags nobuffer", "-flags low_delay", "-f avfoundation", "-pixel_format nv12", "-i Capture screen 0:none", "-c:v h264_videotoolbox", "-bufsize 2500k", "-level:v 4.2"} {
 		if !strings.Contains(primary, want) {
 			t.Errorf("darwin primary avfoundation args missing %q: %s", want, primary)
 		}

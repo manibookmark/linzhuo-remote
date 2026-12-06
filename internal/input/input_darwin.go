@@ -46,6 +46,7 @@ type macRect struct {
 
 type macInputAPI struct {
 	canPost       func() bool
+	axTrusted     func() bool
 	requestPost   func() bool
 	mainDisplay   func() uint32
 	displayBounds func(uint32) macRect
@@ -72,6 +73,9 @@ type nativeInput struct {
 	api            *macInputAPI
 	modifiers      map[uint16]uint64
 	capsLock       bool
+	postTrusted    bool
+	boundsCache    macRect
+	boundsAt       time.Time
 	clicks         [3]macClick
 	wheelX, wheelY float64
 }
@@ -117,6 +121,13 @@ var loadMacInput = sync.OnceValues(func() (*macInputAPI, error) {
 		}
 		purego.RegisterFunc(target, address)
 	}
+	// Load live AXIsProcessTrusted from ApplicationServices so Accessibility grants
+	// activate immediately without waiting for CGPreflightPostEventAccess cache reset.
+	if appServices, err := purego.Dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", purego.RTLD_NOW|purego.RTLD_LOCAL); err == nil {
+		if sym, err := purego.Dlsym(appServices, "AXIsProcessTrusted"); err == nil {
+			purego.RegisterFunc(&api.axTrusted, sym)
+		}
+	}
 	return api, nil
 })
 
@@ -138,6 +149,9 @@ func AccessibilityGranted() bool {
 	if err != nil {
 		return false
 	}
+	if api.axTrusted != nil {
+		return api.axTrusted()
+	}
 	return api.canPost()
 }
 
@@ -147,7 +161,7 @@ func RequestAccessibility() bool {
 	if err != nil {
 		return false
 	}
-	if api.canPost() {
+	if (api.axTrusted != nil && api.axTrusted()) || api.canPost() {
 		return true
 	}
 	return api.requestPost()
@@ -159,10 +173,14 @@ func (n *nativeInput) ensureCanPost() error {
 	if n.api == nil {
 		return errors.New("macOS 输入子系统未初始化")
 	}
-	if !n.api.canPost() {
-		return errMacAccessibilityDenied
+	if n.postTrusted {
+		return nil
 	}
-	return nil
+	if (n.api.axTrusted != nil && n.api.axTrusted()) || n.api.canPost() {
+		n.postTrusted = true
+		return nil
+	}
+	return errMacAccessibilityDenied
 }
 
 func (n *nativeInput) sendCmdChord(keyCode uint16, cmdHeld bool) error {
@@ -285,10 +303,17 @@ func (n *nativeInput) button(event Event, position bool) error {
 
 func (n *nativeInput) point(event Event) (macPoint, error) {
 	// Quartz uses global display coordinates, which differ from native video
-	// pixel dimensions on Retina displays.
-	bounds := n.api.displayBounds(n.api.mainDisplay())
-	if bounds.Size.Width < 1 || bounds.Size.Height < 1 {
-		return macPoint{}, errors.New("macOS primary display is unavailable")
+	// pixel dimensions on Retina displays. Cache bounds briefly to avoid a
+	// CoreGraphics IPC lookup on every 120Hz+ pointer move event.
+	now := time.Now()
+	bounds := n.boundsCache
+	if bounds.Size.Width < 1 || bounds.Size.Height < 1 || now.Sub(n.boundsAt) >= 2*time.Second {
+		bounds = n.api.displayBounds(n.api.mainDisplay())
+		if bounds.Size.Width < 1 || bounds.Size.Height < 1 {
+			return macPoint{}, errors.New("macOS primary display is unavailable")
+		}
+		n.boundsCache = bounds
+		n.boundsAt = now
 	}
 	return macPoint{
 		X: bounds.Origin.X + event.X*(bounds.Size.Width-1),

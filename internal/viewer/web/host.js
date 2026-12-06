@@ -9,6 +9,10 @@ import {
   sameShortcut, saveSwitchShortcuts, setShortcutRecording, shortcutFromEvent,
   syncNativeSwitchShortcuts,
 } from "./shortcuts.js";
+import {
+  CROSS_OS_MODES, loadCrossOSKeymap, loadCrossOSWheelInvert,
+  saveCrossOSKeymap, saveCrossOSWheelInvert,
+} from "./keymap.js";
 
 export const desktopKey = new URLSearchParams(location.hash.slice(1)).get("desktop");
 const localBar = document.querySelector("#local-bar");
@@ -119,6 +123,9 @@ const shortcutPrevBtn = document.querySelector("#shortcut-prev-btn");
 const shortcutNextBtn = document.querySelector("#shortcut-next-btn");
 const shortcutResetBtn = document.querySelector("#shortcut-reset");
 const shortcutError = document.querySelector("#shortcut-error");
+const keymapModeTag = document.querySelector("#keymap-mode-tag");
+const keymapModeButtons = [...document.querySelectorAll(".keymap-opt[data-keymap-mode]")];
+const keymapWheelInvertToggle = document.querySelector("#keymap-wheel-invert");
 const autoStartRow = document.querySelector("#autostart-row");
 const autoStartToggle = document.querySelector("#autostart-toggle");
 const autoStartError = document.querySelector("#autostart-error");
@@ -163,6 +170,20 @@ let pageAvailable = true;
 let switchShortcuts = loadSwitchShortcuts();
 let recordingSlot = "";
 
+function renderKeymapControls() {
+  const mode = loadCrossOSKeymap();
+  const invert = loadCrossOSWheelInvert();
+  if (keymapModeTag) {
+    keymapModeTag.textContent = mode === CROSS_OS_MODES.physical ? "物理键位" : "快捷键习惯";
+  }
+  for (const btn of keymapModeButtons) {
+    btn.setAttribute("aria-checked", String(btn.dataset.keymapMode === mode));
+  }
+  if (keymapWheelInvertToggle) {
+    keymapWheelInvertToggle.checked = invert;
+  }
+}
+
 function renderShortcutControls() {
   if (shortcutPrevBtn) {
     shortcutPrevBtn.dataset.recording = String(recordingSlot === "prev");
@@ -202,6 +223,7 @@ function setSettingsOpen(open) {
     if (open) {
       switchShortcuts = loadSwitchShortcuts();
       renderShortcutControls();
+      renderKeymapControls();
       showMessage(shortcutError);
       showMessage(settingsNameMsg);
       if (settingsNameInput) {
@@ -1344,6 +1366,17 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
     renderShortcutControls();
   });
   renderShortcutControls();
+  renderKeymapControls();
+  for (const btn of keymapModeButtons) {
+    btn.addEventListener("click", () => {
+      saveCrossOSKeymap(btn.dataset.keymapMode || CROSS_OS_MODES.habit);
+      renderKeymapControls();
+    });
+  }
+  keymapWheelInvertToggle?.addEventListener("change", () => {
+    saveCrossOSWheelInvert(keymapWheelInvertToggle.checked);
+    renderKeymapControls();
+  });
   syncNativeSwitchShortcuts(switchShortcuts);
   window.addEventListener("load", () => syncNativeSwitchShortcuts(switchShortcuts), { once: true });
   autoStartToggle?.addEventListener("change", async () => {

@@ -482,6 +482,31 @@
           </div>
         </section>
 
+        <section id="keymap-settings" class="settings-block" aria-labelledby="keymap-title">
+          <div class="settings-block-head">
+            <h3 id="keymap-title">跨系统键鼠映射（Win ↔ Mac）</h3>
+            <span id="keymap-mode-tag" class="version-tag">快捷键习惯</span>
+          </div>
+          <p class="section-desc">仅在 Windows 与 macOS 互控时生效（同系统互控不受影响），修改后立即生效。</p>
+          <div class="keymap-options" role="radiogroup" aria-labelledby="keymap-title">
+            <button id="keymap-mode-habit" class="keymap-opt" type="button" role="radio" data-keymap-mode="habit" aria-checked="true">
+              <span class="keymap-opt-title">快捷键习惯映射（推荐）</span>
+              <span class="keymap-opt-desc">Ctrl ↔ Cmd ⌘，Win ↔ Control ⌃，Alt ↔ Option ⌥；Windows 控 Mac 时支持 Alt+Tab 切应用，复制/粘贴/撤销/全选/保存沿用本机习惯</span>
+            </button>
+            <button id="keymap-mode-physical" class="keymap-opt" type="button" role="radio" data-keymap-mode="physical" aria-checked="false">
+              <span class="keymap-opt-title">物理键位原样映射</span>
+              <span class="keymap-opt-desc">Win → Cmd ⌘，Alt → Option ⌥，Ctrl → Control ⌃（原样透传，适合终端重度用户）</span>
+            </button>
+          </div>
+          <label class="toggle-row keymap-wheel-row">
+            <span class="toggle-copy">
+              <strong>反转跨系统滚轮方向</strong>
+              <span>Windows 与 Mac 互控时若感觉滚轮方向相反，开启此项即可反转</span>
+            </span>
+            <input id="keymap-wheel-invert" type="checkbox">
+          </label>
+        </section>
+
         <section id="shortcut-settings" class="settings-block" aria-labelledby="shortcut-title">
           <div class="settings-block-head">
             <h3 id="shortcut-title">多设备切换快捷键</h3>

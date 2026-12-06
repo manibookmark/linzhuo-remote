@@ -18,6 +18,10 @@ import {
   formatShortcutPair, isShortcutRecording, loadSwitchShortcuts,
   matchesShortcut, onSwitchShortcutsChange, syncNativeSwitchShortcuts,
 } from "./shortcuts.js";
+import {
+  isCrossOSPair, loadCrossOSKeymap, loadCrossOSWheelInvert,
+  mapCrossOSKeyCode, onKeymapChange, shouldSwapAltTab,
+} from "./keymap.js";
 
 const workspace = document.querySelector("#workspace");
 const form = document.querySelector("#connection-form");
@@ -86,11 +90,22 @@ let lastMoveSent = 0;
 let pendingMove = null;
 let dragPointer = null;
 const pressedKeys = new Set();
+const mappedKeys = new Map(); // physical DOM code -> sent remote code
 const pressedButtons = new Set();
 const physicalControls = new Set();
 const physicalMetas = new Set();
+const physicalAlts = new Set();
 const controlKeys = new Set(["ControlLeft", "ControlRight"]);
 const metaKeys = new Set(["MetaLeft", "MetaRight"]);
+const altKeys = new Set(["AltLeft", "AltRight"]);
+const remoteModifierCodes = ["ControlLeft", "ControlRight", "MetaLeft", "MetaRight"];
+let crossOSKeymap = loadCrossOSKeymap();
+let crossOSWheelInvert = loadCrossOSWheelInvert();
+let altTabSwitched = false;
+onKeymapChange(({ mode, wheelInvert }) => {
+  crossOSKeymap = mode;
+  crossOSWheelInvert = wheelInvert;
+});
 const mouseButtons = [[0, 1], [1, 4], [2, 2]];
 const isMacViewer = () => window.__linzhuoPlatform === "darwin" || /Mac/i.test(navigator.platform || "");
 window.addEventListener("error", (ev) => {
@@ -1383,9 +1398,12 @@ function releaseInput() {
   clipboardFocusLost();
   setNativeKeyboardHook(false);
   pressedKeys.clear();
+  mappedKeys.clear();
   pressedButtons.clear();
   physicalControls.clear();
   physicalMetas.clear();
+  physicalAlts.clear();
+  altTabSwitched = false;
   updateInputHint();
 }
 
@@ -1500,6 +1518,76 @@ function sendRemotePasteChord(channel) {
     send(channel, { type: "key", code: "KeyV", down: true }) &&
     send(channel, { type: "key", code: "KeyV", down: false }) &&
     send(channel, { type: "key", code: mod, down: false });
+}
+
+function mapKeyForActiveHost(code) {
+  return mapCrossOSKeyCode(code, isMacViewer(), active?.hostOS || "", crossOSKeymap);
+}
+
+function pressPhysicalKey(code, allowRepeat = false) {
+  if (!code) {
+    return;
+  }
+  if (controlKeys.has(code)) {
+    physicalControls.add(code);
+  }
+  if (metaKeys.has(code)) {
+    physicalMetas.add(code);
+  }
+  if (altKeys.has(code)) {
+    physicalAlts.add(code);
+  }
+  // Windows -> Mac habit mode: Alt+Tab opens macOS Cmd+Tab App Switcher and holds
+  // Cmd until Alt is released so repeated Tab taps cycle Mac applications smoothly.
+  if (code === "Tab" && physicalAlts.size > 0 && physicalControls.size === 0 && physicalMetas.size === 0
+      && shouldSwapAltTab(isMacViewer(), active?.hostOS || "", crossOSKeymap)) {
+    if (!altTabSwitched) {
+      for (const altCode of physicalAlts) {
+        const sentAlt = mappedKeys.get(altCode) || altCode;
+        if (pressedKeys.has(sentAlt)) {
+          changeKey(sentAlt, false);
+        }
+      }
+      if (!pressedKeys.has("MetaLeft")) {
+        changeKey("MetaLeft", true);
+      }
+      altTabSwitched = true;
+    }
+    mappedKeys.set("Tab", "Tab");
+    if (!pressedKeys.has("Tab") || allowRepeat) {
+      changeKey("Tab", true);
+    }
+    return;
+  }
+  const targetCode = mappedKeys.get(code) || mapKeyForActiveHost(code);
+  mappedKeys.set(code, targetCode);
+  if (!pressedKeys.has(targetCode) || allowRepeat) {
+    changeKey(targetCode, true);
+  }
+}
+
+function releasePhysicalKey(code) {
+  if (!code) {
+    return false;
+  }
+  physicalControls.delete(code);
+  physicalMetas.delete(code);
+  physicalAlts.delete(code);
+  let handled = false;
+  if (altKeys.has(code) && altTabSwitched && physicalAlts.size === 0) {
+    altTabSwitched = false;
+    if (pressedKeys.has("MetaLeft")) {
+      changeKey("MetaLeft", false);
+      handled = true;
+    }
+  }
+  const targetCode = mappedKeys.get(code) || code;
+  mappedKeys.delete(code);
+  if (pressedKeys.has(targetCode)) {
+    changeKey(targetCode, false);
+    handled = true;
+  }
+  return handled;
 }
 
 function changeKey(code, down) {
@@ -1650,7 +1738,8 @@ screen.addEventListener("wheel", (event) => {
     return;
   }
   const scale = [1, 16, screen.clientHeight][event.deltaMode] || 1;
-  const delta = { deltaX: event.deltaX * scale, deltaY: event.deltaY * scale };
+  const invert = crossOSWheelInvert && isCrossOSPair(isMacViewer(), active?.hostOS || "") ? -1 : 1;
+  const delta = { deltaX: event.deltaX * scale * invert, deltaY: event.deltaY * scale * invert };
   flushDrag();
   if (active.positionedWheel) {
     sendPosition("wheel", position, delta, true);
@@ -1732,11 +1821,9 @@ window.__linzhuoNativeKey = (code, down) => {
     return;
   }
   if (down) {
-    if (!pressedKeys.has(code)) {
-      changeKey(code, true);
-    }
-  } else if (pressedKeys.has(code)) {
-    changeKey(code, false);
+    pressPhysicalKey(code, false);
+  } else {
+    releasePhysicalKey(code);
   }
 };
 
@@ -1809,17 +1896,21 @@ window.addEventListener("keydown", (event) => {
   if (metaKeys.has(code)) {
     physicalMetas.add(code);
   }
-  const shortcut = clipboardShortcut(event);
+  if (altKeys.has(code)) {
+    physicalAlts.add(code);
+  }
+  const shortcut = clipboardShortcut({
+    code,
+    ctrlKey: event.ctrlKey || physicalControls.size > 0,
+    metaKey: event.metaKey || physicalMetas.size > 0,
+    altKey: event.altKey || physicalAlts.size > 0,
+    shiftKey: event.shiftKey,
+  });
   if (shortcut) {
     if (!event.repeat) {
-      for (const control of physicalControls) {
-        if (pressedKeys.has(control)) {
-          changeKey(control, false);
-        }
-      }
-      for (const meta of physicalMetas) {
-        if (pressedKeys.has(meta)) {
-          changeKey(meta, false);
+      for (const modCode of remoteModifierCodes) {
+        if (pressedKeys.has(modCode)) {
+          changeKey(modCode, false);
         }
       }
       void performClipboard(shortcut, sendRemotePasteChord);
@@ -1837,28 +1928,28 @@ window.addEventListener("keydown", (event) => {
   }
   if (event.ctrlKey && !controlKeys.has(code)) {
     for (const control of physicalControls) {
-      if (!pressedKeys.has(control)) {
-        changeKey(control, true);
+      const target = mappedKeys.get(control) || mapKeyForActiveHost(control);
+      mappedKeys.set(control, target);
+      if (!pressedKeys.has(target)) {
+        changeKey(target, true);
       }
     }
   }
   if (event.metaKey && !metaKeys.has(code)) {
     for (const meta of physicalMetas) {
-      if (!pressedKeys.has(meta)) {
-        changeKey(meta, true);
+      const target = mappedKeys.get(meta) || mapKeyForActiveHost(meta);
+      mappedKeys.set(meta, target);
+      if (!pressedKeys.has(target)) {
+        changeKey(target, true);
       }
     }
   }
-  if (!pressedKeys.has(code) || (event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey)) {
-    changeKey(code, true);
-  }
+  const allowRepeat = Boolean(event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey);
+  pressPhysicalKey(code, allowRepeat);
 });
 
 window.addEventListener("keyup", (event) => {
-  physicalControls.delete(event.code);
-  physicalMetas.delete(event.code);
-  if (pressedKeys.has(event.code)) {
-    changeKey(event.code, false);
+  if (releasePhysicalKey(event.code)) {
     event.preventDefault();
   }
 });
