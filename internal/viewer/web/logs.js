@@ -1,4 +1,5 @@
 // Client-side diagnostic logger and LAN multi-device log viewer modal.
+import { timeoutSignal } from "./compat.js";
 
 export function logClient(tag, message, session = "", level = "info") {
   if (typeof fetch !== "function" || !message) {
@@ -129,7 +130,7 @@ export function initializeLanLogs(desktopKey) {
       const mode = modeSelect?.value === "raw" ? "raw" : "summary";
       const response = await fetch(`/api/host/logs?target=all&mode=${encodeURIComponent(mode)}&lines=400`, {
         headers: { "X-LanRemote-Desktop": desktopKey },
-        signal: AbortSignal.timeout(10000),
+        signal: timeoutSignal(10000),
       });
       const result = await response.json();
       if (!response.ok) {

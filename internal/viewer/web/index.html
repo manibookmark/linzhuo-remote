@@ -83,6 +83,19 @@
         <p id="error" class="alert-banner alert-error" role="alert" hidden></p>
         <p id="discovery-error" class="alert-banner alert-warn" role="status" hidden></p>
 
+        <!-- macOS 被控权限一键引导（仅 macOS 且存在未授权项时显示） -->
+        <section id="mac-perm-banner" class="mac-perm-banner" aria-label="macOS 权限引导" hidden>
+          <div class="mac-perm-banner-head">
+            <strong id="mac-perm-banner-title">待授予 macOS 被控权限</strong>
+            <button id="mac-perm-banner-dismiss" class="link-btn" type="button">仅当主控，暂不授权</button>
+          </div>
+          <p id="mac-perm-banner-desc" class="mac-perm-banner-desc">点下方按钮会弹出系统授权提示，在弹窗里点「打开系统偏好设置」并勾选「邻桌 Linzhuo」即可（授权后自动刷新状态）。</p>
+          <div class="mac-perm-banner-actions">
+            <button id="mac-perm-banner-screen" class="btn-primary btn-sm" type="button" hidden>弹出「屏幕录制」授权</button>
+            <button id="mac-perm-banner-access" class="btn-primary btn-sm" type="button" hidden>弹出「辅助功能」授权</button>
+          </div>
+        </section>
+
         <!-- 在线附近设备 -->
         <section id="nearby" class="device-section" aria-labelledby="nearby-heading" hidden>
           <div class="section-head">

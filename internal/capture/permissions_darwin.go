@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin && !cgo
 
 package capture
 
@@ -40,11 +40,24 @@ var loadMacPermAPI = sync.OnceValues(func() (*macPermAPI, error) {
 func PlatformPermissions() (screenOK, accessOK bool) {
 	api, err := loadMacPermAPI()
 	if err != nil || api == nil {
-		return true, true
+		return false, false
 	}
-	screenOK = api.preflightScreen == nil || api.preflightScreen()
-	accessOK = api.preflightAccess == nil || api.preflightAccess()
+	screenOK = api.preflightScreen != nil && api.preflightScreen()
+	accessOK = api.preflightAccess != nil && api.preflightAccess()
 	return screenOK, accessOK
+}
+
+// PlatformPermissionsDetail returns raw macOS TCC probe values for diagnostics.
+func PlatformPermissionsDetail() string {
+	s, a := PlatformPermissions()
+	return "nocgo(screen=" + boolStr(s) + ",access=" + boolStr(a) + ")"
+}
+
+func boolStr(v bool) string {
+	if v {
+		return "true"
+	}
+	return "false"
 }
 
 // RequestScreenPermission triggers macOS's Screen Recording authorization prompt.

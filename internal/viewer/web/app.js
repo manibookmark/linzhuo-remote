@@ -1,3 +1,4 @@
+import { timeoutSignal } from "./compat.js";
 import { displayDeviceName, onAliasesChange } from "./aliases.js";
 import { connectDiscoveredDevice, initializeDesktop, setViewerActive } from "./host.js";
 import { logClient } from "./logs.js";
@@ -86,6 +87,15 @@ const controlKeys = new Set(["ControlLeft", "ControlRight"]);
 const metaKeys = new Set(["MetaLeft", "MetaRight"]);
 const mouseButtons = [[0, 1], [1, 4], [2, 2]];
 const isMacViewer = () => window.__linzhuoPlatform === "darwin" || /Mac/i.test(navigator.platform || "");
+window.addEventListener("error", (ev) => {
+  const detail = ev?.error?.stack || ev?.message || "unknown script error";
+  logClient("js-error", String(detail).slice(0, 400), "", "error");
+});
+window.addEventListener("unhandledrejection", (ev) => {
+  const reason = ev?.reason;
+  const detail = reason instanceof Error ? (reason.stack || reason.message) : String(reason || "unhandled rejection");
+  logClient("js-error", String(detail).slice(0, 400), "", "error");
+});
 if (shortcutClipKeys && isMacViewer()) {
   shortcutClipKeys.textContent = "Cmd+C/V";
 }
@@ -1153,7 +1163,7 @@ async function detectViewerLink(session) {
     const response = await fetch("/api/link", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      signal: AbortSignal.timeout(800),
+      signal: timeoutSignal(800),
       body: JSON.stringify({ invite: session.invite }),
     });
     if (response.ok) {

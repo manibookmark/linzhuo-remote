@@ -537,6 +537,26 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
     download.delegate = self;
 }
 
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    (void)webView;
+    (void)navigation;
+    linzhuoGoWebEvent((char *)"didFinishNavigation", (char *)"");
+}
+
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    (void)webView;
+    (void)navigation;
+    const char *msg = error ? [[error localizedDescription] UTF8String] : "unknown";
+    linzhuoGoWebEvent((char *)"didFailProvisionalNavigation", (char *)(msg ? msg : "unknown"));
+}
+
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    (void)webView;
+    (void)navigation;
+    const char *msg = error ? [[error localizedDescription] UTF8String] : "unknown";
+    linzhuoGoWebEvent((char *)"didFailNavigation", (char *)(msg ? msg : "unknown"));
+}
+
 // WKDownloadDelegate: save received files and exported logs into ~/Downloads/Linzhuo.
 - (void)download:(WKDownload *)download
 decideDestinationUsingResponse:(NSURLResponse *)response
@@ -586,6 +606,26 @@ completionHandler:(void (^)(NSURL * _Nullable destination))completionHandler API
 static NSString* bridgeInitScript(void) {
     return @"(function() {\n"
            @"  window.__linzhuoPlatform = 'darwin';\n"
+           @"  if (typeof Object.hasOwn !== 'function') {\n"
+           @"    Object.hasOwn = function(o, k) { return o != null && Object.prototype.hasOwnProperty.call(o, k); };\n"
+           @"  }\n"
+           @"  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout !== 'function') {\n"
+           @"    AbortSignal.timeout = function(ms) {\n"
+           @"      var c = new AbortController();\n"
+           @"      setTimeout(function() { try { c.abort(new DOMException('Timeout', 'TimeoutError')); } catch(_) { c.abort(); } }, ms);\n"
+           @"      return c.signal;\n"
+           @"    };\n"
+           @"  }\n"
+           @"  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID !== 'function') {\n"
+           @"    crypto.randomUUID = function() {\n"
+           @"      var b = new Uint8Array(16);\n"
+           @"      crypto.getRandomValues(b);\n"
+           @"      b[6] = (b[6] & 0x0f) | 0x40;\n"
+           @"      b[8] = (b[8] & 0x3f) | 0x80;\n"
+           @"      var h = Array.from(b, function(x) { return x.toString(16).padStart(2, '0'); }).join('');\n"
+           @"      return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);\n"
+           @"    };\n"
+           @"  }\n"
            @"  let seq = 1;\n"
            @"  const pending = new Map();\n"
            @"  window.__linzhuoBridgeResolve = function(id, ok, payload) {\n"
@@ -658,6 +698,7 @@ void linzhuoMacRun(const char *launchURL, const uint8_t *iconPNG, size_t iconLen
         win.title = @"邻桌 Linzhuo";
         win.titlebarAppearsTransparent = YES;
         win.titleVisibility = NSWindowTitleHidden;
+        win.backgroundColor = [NSColor windowBackgroundColor];
         win.releasedWhenClosed = NO;
         win.minSize = NSMakeSize(540, 420);
         win.delegate = ctrl;

@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -56,8 +57,11 @@ type macBridgeState struct {
 }
 
 var (
-	bridgeMu    sync.RWMutex
-	bridgeState *macBridgeState
+	bridgeMu         sync.RWMutex
+	bridgeState      *macBridgeState
+	macLaunchStart   = time.Now()
+	macScreenPrompts atomic.Int32
+	macAccessPrompts atomic.Int32
 )
 
 func main() {
@@ -92,11 +96,13 @@ func run() error {
 	go update.CleanupOldStages()
 	go host.CleanupClipboardCache()
 
+	macLaunchStart = time.Now()
 	launchURL, desktopHost, stop, err := viewer.StartDesktop(ctx)
 	if err != nil {
 		return fmt.Errorf("无法启动本机界面：%w", err)
 	}
 	defer stop()
+	log.Printf("[startup] StartDesktop 就绪 (%dms) perms=[%s]", time.Since(macLaunchStart).Milliseconds(), capture.PlatformPermissionsDetail())
 
 	_, desktopKey, ok := strings.Cut(launchURL, "#desktop=")
 	if !ok || desktopKey == "" {
@@ -153,6 +159,7 @@ func run() error {
 		startMin = 1
 	}
 
+	log.Printf("[startup] 正在打开 macOS 窗口与 WebView (%dms)", time.Since(macLaunchStart).Milliseconds())
 	C.linzhuoMacRun(cURL, iconPtr, iconLen, startMin)
 	return nil
 }
@@ -198,6 +205,17 @@ type bridgeRequest struct {
 	ID   int64             `json:"id"`
 	Name string            `json:"name"`
 	Args []json.RawMessage `json:"args"`
+}
+
+//export linzhuoGoWebEvent
+func linzhuoGoWebEvent(kind *C.char, detail *C.char) {
+	k := C.GoString(kind)
+	d := C.GoString(detail)
+	if d != "" {
+		log.Printf("[webview] %s (%dms): %s", k, time.Since(macLaunchStart).Milliseconds(), d)
+	} else {
+		log.Printf("[webview] %s (%dms)", k, time.Since(macLaunchStart).Milliseconds())
+	}
 }
 
 //export linzhuoGoBridgeMessage
@@ -298,12 +316,18 @@ func handleBridgeMessage(raw string) {
 			_ = exec.Command("/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone").Start()
 			replyBridge(req.ID, false, nil)
 		case "request-privacy-screen":
-			if !capture.RequestScreenPermission() {
+			granted := capture.RequestScreenPermission()
+			// First click pops Apple's native Screen Recording prompt cleanly
+			// in front without immediately covering it with System Settings.
+			// Subsequent clicks (in case macOS suppressed repeat prompts) open
+			// the Screen Recording privacy pane directly so the user is never stuck.
+			if !granted && macScreenPrompts.Add(1) >= 2 {
 				_ = exec.Command("/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture").Start()
 			}
 			replyBridge(req.ID, false, nil)
 		case "request-privacy-accessibility":
-			if !capture.RequestAccessibilityPermission() {
+			granted := capture.RequestAccessibilityPermission()
+			if !granted && macAccessPrompts.Add(1) >= 2 {
 				_ = exec.Command("/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").Start()
 			}
 			replyBridge(req.ID, false, nil)

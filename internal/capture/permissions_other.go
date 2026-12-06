@@ -8,6 +8,9 @@ func PlatformPermissions() (screenOK, accessOK bool) {
 	return true, true
 }
 
+// PlatformPermissionsDetail returns a short diagnostic string for platform permissions.
+func PlatformPermissionsDetail() string { return "" }
+
 // RequestScreenPermission is a no-op outside macOS.
 func RequestScreenPermission() bool { return true }
 

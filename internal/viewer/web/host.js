@@ -1,3 +1,4 @@
+import { hasOwn, timeoutSignal } from "./compat.js";
 import { displayDeviceName, getDeviceAlias, onAliasesChange, setDeviceAlias } from "./aliases.js";
 import { initializeWake, updateWake } from "./wake.js";
 import { updateTargetShare } from "./file-inbox.js";
@@ -96,6 +97,13 @@ const macPermScreenState = document.querySelector("#mac-perm-screen-state");
 const macPermAccessState = document.querySelector("#mac-perm-access-state");
 const macPermScreenBtn = document.querySelector("#mac-perm-screen-btn");
 const macPermAccessBtn = document.querySelector("#mac-perm-access-btn");
+const macPermBanner = document.querySelector("#mac-perm-banner");
+const macPermBannerTitle = document.querySelector("#mac-perm-banner-title");
+const macPermBannerDesc = document.querySelector("#mac-perm-banner-desc");
+const macPermBannerScreenBtn = document.querySelector("#mac-perm-banner-screen");
+const macPermBannerAccessBtn = document.querySelector("#mac-perm-banner-access");
+const macPermBannerDismissBtn = document.querySelector("#mac-perm-banner-dismiss");
+let macPermBannerDismissed = false;
 const autoStartDesc = document.querySelector("#autostart-desc");
 const trayDesc = document.querySelector("#tray-desc");
 const shortcutPrevBtn = document.querySelector("#shortcut-prev-btn");
@@ -253,7 +261,7 @@ async function saveLocalDeviceName(rawName, feedbackEl = null) {
   }
   const version = ++statusVersion;
   try {
-    const next = await hostRequest("name", { name: String(rawName || "").trim() }, AbortSignal.timeout(8000));
+    const next = await hostRequest("name", { name: String(rawName || "").trim() }, timeoutSignal(8000));
     if (version === statusVersion) {
       statusVersion++;
       updateStatus(next);
@@ -613,32 +621,64 @@ function render() {
   if (macPermSection) {
     macPermSection.hidden = !macHost;
     if (macHost) {
-      const scrOk = status.screenPermission !== false;
-      const accOk = status.accessibilityPermission !== false;
+      const scrKnown = typeof status.screenPermission === "boolean";
+      const accKnown = typeof status.accessibilityPermission === "boolean";
+      const scrOk = status.screenPermission === true;
+      const accOk = status.accessibilityPermission === true;
       if (macPermBadge) {
-        macPermBadge.textContent = (scrOk && accOk) ? "已全部授权" : "待授权";
-        macPermBadge.style.color = (scrOk && accOk) ? "var(--success)" : "var(--warning)";
+        if (!scrKnown || !accKnown) {
+          macPermBadge.textContent = "检测中…";
+          macPermBadge.style.color = "var(--muted)";
+        } else {
+          macPermBadge.textContent = (scrOk && accOk) ? "已全部授权" : "待授权";
+          macPermBadge.style.color = (scrOk && accOk) ? "var(--success)" : "var(--warning)";
+        }
       }
       if (macPermScreenState) {
-        macPermScreenState.textContent = scrOk ? "已授权" : "未授权";
-        macPermScreenState.style.color = scrOk ? "var(--success)" : "var(--warning)";
+        macPermScreenState.textContent = !scrKnown ? "检测中" : (scrOk ? "已授权" : "未授权");
+        macPermScreenState.style.color = !scrKnown ? "var(--muted)" : (scrOk ? "var(--success)" : "var(--warning)");
       }
       if (macPermAccessState) {
-        macPermAccessState.textContent = accOk ? "已授权" : "未授权";
-        macPermAccessState.style.color = accOk ? "var(--success)" : "var(--warning)";
+        macPermAccessState.textContent = !accKnown ? "检测中" : (accOk ? "已授权" : "未授权");
+        macPermAccessState.style.color = !accKnown ? "var(--muted)" : (accOk ? "var(--success)" : "var(--warning)");
       }
       if (macPermScreenBtn) {
-        macPermScreenBtn.textContent = scrOk ? "打开设置" : "前往授权";
+        macPermScreenBtn.textContent = scrOk ? "打开设置" : "弹出系统授权";
       }
       if (macPermAccessBtn) {
-        macPermAccessBtn.textContent = accOk ? "打开设置" : "前往授权";
+        macPermAccessBtn.textContent = accOk ? "打开设置" : "弹出系统授权";
       }
       if (macPermStatus) {
-        macPermStatus.textContent = (scrOk && accOk)
+        macPermStatus.textContent = (scrKnown && accKnown && scrOk && accOk)
           ? "屏幕录制与辅助功能均已授权，这台 Mac 可随时作为被控端接收其他电脑连接，也可作为主控端控制 Windows / Mac 设备。"
-          : "作为主控端连接其他电脑无需任何权限；若希望其他电脑远程控制这台 Mac，请勾选下方两项权限（授权后如画面未刷新，退出并重开一次邻桌即可生效）。";
+          : "作为主控端连接其他电脑无需任何权限；若希望其他电脑远程控制这台 Mac，点下方按钮弹出系统授权提示，在弹窗里点「打开系统偏好设置」并勾选「邻桌 Linzhuo」即可。";
+      }
+      if (macPermBanner) {
+        const missingScreen = scrKnown && !scrOk;
+        const missingAccess = accKnown && !accOk;
+        const needBanner = (missingScreen || missingAccess) && !macPermBannerDismissed;
+        macPermBanner.hidden = !needBanner;
+        if (needBanner) {
+          const missingNames = [];
+          if (missingScreen) missingNames.push("屏幕录制");
+          if (missingAccess) missingNames.push("辅助功能");
+          if (macPermBannerTitle) {
+            macPermBannerTitle.textContent = `待授予 macOS 权限：${missingNames.join("、")}`;
+          }
+          if (macPermBannerDesc) {
+            macPermBannerDesc.textContent = "仅当其他电脑需要控制这台 Mac 时才需授权。点下方按钮弹出系统提示，点「打开系统偏好设置」勾选「邻桌 Linzhuo」即可。";
+          }
+          if (macPermBannerScreenBtn) {
+            macPermBannerScreenBtn.hidden = !missingScreen;
+          }
+          if (macPermBannerAccessBtn) {
+            macPermBannerAccessBtn.hidden = !missingAccess;
+          }
+        }
       }
     }
+  } else if (macPermBanner) {
+    macPermBanner.hidden = true;
   }
   if (!macHost && headlessBadge && headlessStatus) {
     const svcRunning = Boolean(status.serviceRunning);
@@ -749,7 +789,7 @@ async function hostRequest(path, payload, signal) {
 }
 
 function updateStatus(result) {
-  if (result?.available !== true || !Object.hasOwn(localLabels, result.state)) {
+  if (result?.available !== true || !hasOwn(localLabels, result.state)) {
     throw new Error("无法读取本机远控状态。");
   }
   status = { ...result, devices: Array.isArray(result.devices) ? result.devices : [] };
@@ -764,7 +804,7 @@ async function refresh() {
   refreshing = true;
   const version = statusVersion;
   try {
-    const result = await hostRequest("status", null, AbortSignal.timeout(5000));
+    const result = await hostRequest("status", null, timeoutSignal(5000));
     if (version === statusVersion) {
       updateStatus(result);
     }
@@ -789,7 +829,7 @@ async function changeHost(action) {
   render();
   const version = ++statusVersion;
   try {
-    const next = await hostRequest(action, {}, AbortSignal.timeout(10000));
+    const next = await hostRequest(action, {}, timeoutSignal(10000));
     if (version === statusVersion) {
       statusVersion++;
       updateStatus(next);
@@ -812,7 +852,7 @@ async function approve(allow) {
   renderIncoming(status.request);
   const version = ++statusVersion;
   try {
-    const next = await hostRequest("approve", { id: approval.id, allow }, AbortSignal.timeout(8000));
+    const next = await hostRequest("approve", { id: approval.id, allow }, timeoutSignal(8000));
     if (version === statusVersion) {
       statusVersion++;
       updateStatus(next);
@@ -891,7 +931,7 @@ export async function connectDiscoveredDevice(device, presetOverride = "") {
     return false;
   }
   try {
-    const result = await hostRequest("request", { id: device.id }, AbortSignal.timeout(12000));
+    const result = await hostRequest("request", { id: device.id }, timeoutSignal(12000));
     if (typeof result?.invite !== "string" || !result.invite.startsWith("lanremote://")) {
       return false;
     }
@@ -1073,7 +1113,7 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
     }
     render();
     try {
-      const next = await hostRequest("mic/install", {}, AbortSignal.timeout(80000));
+      const next = await hostRequest("mic/install", {}, timeoutSignal(80000));
       updateStatus(next);
       if (micInstallMsg) {
         micInstallMsg.dataset.error = "false";
@@ -1091,11 +1131,24 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
     }
   });
   openVBCableBtn?.addEventListener("click", () => windowAction("open-vbcable"));
-  macPermScreenBtn?.addEventListener("click", () => {
-    windowAction(status.screenPermission ? "open-privacy-screen" : "request-privacy-screen");
-  });
-  macPermAccessBtn?.addEventListener("click", () => {
-    windowAction(status.accessibilityPermission ? "open-privacy-accessibility" : "request-privacy-accessibility");
+  const triggerMacPerm = (kind) => {
+    const granted = kind === "screen" ? status.screenPermission === true : status.accessibilityPermission === true;
+    const action = granted
+      ? (kind === "screen" ? "open-privacy-screen" : "open-privacy-accessibility")
+      : (kind === "screen" ? "request-privacy-screen" : "request-privacy-accessibility");
+    windowAction(action);
+    setTimeout(() => void refresh(), 1200);
+    setTimeout(() => void refresh(), 3200);
+  };
+  macPermScreenBtn?.addEventListener("click", () => triggerMacPerm("screen"));
+  macPermAccessBtn?.addEventListener("click", () => triggerMacPerm("access"));
+  macPermBannerScreenBtn?.addEventListener("click", () => triggerMacPerm("screen"));
+  macPermBannerAccessBtn?.addEventListener("click", () => triggerMacPerm("access"));
+  macPermBannerDismissBtn?.addEventListener("click", () => {
+    macPermBannerDismissed = true;
+    if (macPermBanner) {
+      macPermBanner.hidden = true;
+    }
   });
   headlessSetupAllBtn?.addEventListener("click", async () => {
     if (headlessBusy) {
@@ -1111,7 +1164,7 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
     }
     render();
     try {
-      const next = await hostRequest("headless/setup", { installVDD: needVDD, installService: true }, AbortSignal.timeout(95000));
+      const next = await hostRequest("headless/setup", { installVDD: needVDD, installService: true }, timeoutSignal(95000));
       updateStatus(next);
       if (headlessMsg) {
         headlessMsg.dataset.error = "false";
@@ -1139,7 +1192,7 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
     }
     render();
     try {
-      const next = await hostRequest("headless/setup", { installVDD: false, installService: true }, AbortSignal.timeout(95000));
+      const next = await hostRequest("headless/setup", { installVDD: false, installService: true }, timeoutSignal(95000));
       updateStatus(next);
       if (headlessMsg) {
         headlessMsg.dataset.error = "false";
@@ -1167,7 +1220,7 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
     }
     render();
     try {
-      const next = await hostRequest("vdd/install", {}, AbortSignal.timeout(95000));
+      const next = await hostRequest("vdd/install", {}, timeoutSignal(95000));
       updateStatus(next);
       if (headlessMsg) {
         headlessMsg.dataset.error = "false";
@@ -1195,7 +1248,7 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
     }
     render();
     try {
-      const next = await hostRequest("headless/uninstall", {}, AbortSignal.timeout(65000));
+      const next = await hostRequest("headless/uninstall", {}, timeoutSignal(65000));
       updateStatus(next);
       if (headlessMsg) {
         headlessMsg.dataset.error = "false";
@@ -1264,7 +1317,7 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
   stopButton.addEventListener("click", () => void changeHost("stop"));
   copyButton.addEventListener("click", () => void copyInvite(copyFeedback));
   hostCopyQuick?.addEventListener("click", () => void copyInvite(hostQuickFeedback));
-  initializeWake((payload) => hostRequest("wake", payload, AbortSignal.timeout(5000)), openAliasModal);
+  initializeWake((payload) => hostRequest("wake", payload, timeoutSignal(5000)), openAliasModal);
   allowButton.addEventListener("click", () => void approve(true));
   rejectButton.addEventListener("click", () => void approve(false));
   window.addEventListener("focus", () => void refresh());

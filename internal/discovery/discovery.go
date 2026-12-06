@@ -25,7 +25,7 @@ const (
 	protocol      = "lanremote"
 	version       = 1
 	interval      = 2 * time.Second
-	expiry        = 7 * time.Second
+	expiry        = 14 * time.Second
 	maxPacketSize = 768
 	maxNameRunes  = 64
 	maxDevices    = 64

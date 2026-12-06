@@ -3,6 +3,7 @@ package viewer
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"strings"
@@ -105,5 +106,40 @@ func TestCLIHostAPIUnavailable(t *testing.T) {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusNotFound {
 		t.Fatalf("CLI host API returned %s", response.Status)
+	}
+}
+
+// Guard against Safari 15 / macOS 12 Monterey WebKit regressions:
+// AbortSignal.timeout (Safari 16+), Object.hasOwn and crypto.randomUUID (Safari 15.4+)
+// must go through compat.js so macOS 12 WKWebView never throws during startup/polling.
+func TestWebAssetsAvoidSafari15MissingAPIs(t *testing.T) {
+	entries, err := fs.ReadDir(assets, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	forbidden := []string{"AbortSignal.timeout(", "Object.hasOwn(", "crypto.randomUUID("}
+	foundCompat := false
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".js") {
+			continue
+		}
+		if name == "compat.js" {
+			foundCompat = true
+			continue
+		}
+		raw, err := fs.ReadFile(assets, "web/"+name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := string(raw)
+		for _, tok := range forbidden {
+			if strings.Contains(src, tok) {
+				t.Errorf("web/%s uses %s directly (breaks macOS 12 Safari 15 WKWebView); use compat.js helper instead", name, tok)
+			}
+		}
+	}
+	if !foundCompat {
+		t.Fatal("web/compat.js missing from embedded viewer assets")
 	}
 }

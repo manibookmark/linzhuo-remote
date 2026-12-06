@@ -90,9 +90,11 @@ type Desktop struct {
 	serviceBridge  ServiceBridge
 	serviceMode    bool
 	micInstalling  bool
+	micRefreshing  bool
 	micChecked     time.Time
 	micDevice      string
 	micProblem     string
+	vddRefreshing  bool
 	vddChecked     time.Time
 	vddInstalled   bool
 	vddDetail      string
@@ -119,9 +121,44 @@ func NewDesktop(ctx context.Context) *Desktop {
 		name:        effectiveDeviceName(custom, defName),
 	}
 	d.status = d.statusFor("idle")
-	// Undo speaker/default-device changes left by a session that was killed.
+	// Undo speaker/default-device changes left by a session that was killed,
+	// and warm audio/display probes asynchronously so desktop startup never stalls.
 	go capture.RestorePendingAudioRouting()
+	d.triggerProbeRefresh()
 	return d
+}
+
+func (d *Desktop) triggerProbeRefresh() {
+	d.mu.Lock()
+	doMic := !d.micRefreshing && (d.micChecked.IsZero() || time.Since(d.micChecked) >= 5*time.Second)
+	if doMic {
+		d.micRefreshing = true
+	}
+	doVDD := !d.vddRefreshing && (d.vddChecked.IsZero() || time.Since(d.vddChecked) >= 5*time.Second)
+	if doVDD {
+		d.vddRefreshing = true
+	}
+	d.mu.Unlock()
+	if doMic {
+		go func() {
+			dev, prob := capture.MicStatus()
+			d.mu.Lock()
+			d.micDevice, d.micProblem = dev, prob
+			d.micChecked = time.Now()
+			d.micRefreshing = false
+			d.mu.Unlock()
+		}()
+	}
+	if doVDD {
+		go func() {
+			inst, detail := capture.VDDStatus()
+			d.mu.Lock()
+			d.vddInstalled, d.vddDetail = inst, detail
+			d.vddChecked = time.Now()
+			d.vddRefreshing = false
+			d.mu.Unlock()
+		}()
+	}
 }
 
 // SetServiceBridge attaches the Windows SCM / headless setup bridge.
@@ -168,26 +205,11 @@ func (d *Desktop) Status() DesktopStatus {
 	if d.run != nil && d.run.ctx.Err() == nil {
 		listener, search = d.run.host, d.run.search
 	}
-	needMicRefresh := d.micChecked.IsZero() || time.Since(d.micChecked) >= 5*time.Second
 	micDevice, micProblem := d.micDevice, d.micProblem
-	needVDDRefresh := d.vddChecked.IsZero() || time.Since(d.vddChecked) >= 5*time.Second
 	vddInstalled, vddDetail := d.vddInstalled, d.vddDetail
 	svcMode := d.serviceMode
 	d.mu.Unlock()
-	if needMicRefresh {
-		micDevice, micProblem = capture.MicStatus()
-		d.mu.Lock()
-		d.micDevice, d.micProblem = micDevice, micProblem
-		d.micChecked = time.Now()
-		d.mu.Unlock()
-	}
-	if needVDDRefresh {
-		vddInstalled, vddDetail = capture.VDDStatus()
-		d.mu.Lock()
-		d.vddInstalled, d.vddDetail = vddInstalled, vddDetail
-		d.vddChecked = time.Now()
-		d.mu.Unlock()
-	}
+	d.triggerProbeRefresh()
 	svcInstalled, svcRunning := d.serviceState()
 	screenOK, accessOK := capture.PlatformPermissions()
 	status.AppVersion = update.BuildVersion
@@ -309,6 +331,11 @@ func (d *Desktop) InstallVirtualMic(ctx context.Context) (DesktopStatus, error) 
 		d.mu.Unlock()
 	}()
 	err := capture.InstallVBCable(ctx)
+	dev, prob := capture.MicStatus()
+	d.mu.Lock()
+	d.micDevice, d.micProblem = dev, prob
+	d.micChecked = time.Now()
+	d.mu.Unlock()
 	return d.Status(), err
 }
 
@@ -335,6 +362,11 @@ func (d *Desktop) InstallVirtualDisplay(ctx context.Context) (DesktopStatus, err
 	} else {
 		err = capture.InstallVDD(ctx)
 	}
+	inst, detail := capture.VDDStatus()
+	d.mu.Lock()
+	d.vddInstalled, d.vddDetail = inst, detail
+	d.vddChecked = time.Now()
+	d.mu.Unlock()
 	return d.Status(), err
 }
 

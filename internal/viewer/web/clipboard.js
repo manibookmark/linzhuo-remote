@@ -1,3 +1,4 @@
+import { randomUUID } from "./compat.js";
 import { desktopKey } from "./host.js";
 import { logClient } from "./logs.js";
 
@@ -259,7 +260,7 @@ async function writeLocal(context, job, text) {
 
 function checkRemoteAnchor(context, job, anchor) {
   return new Promise((resolve) => {
-    const id = crypto.randomUUID();
+    const id = randomUUID();
     job.id = id;
     job.posted = true;
     job.anchorResolve = resolve;
@@ -529,7 +530,7 @@ function performCopy(context) {
 
   cancelCopyJob(context);
   const job = {
-    id: crypto.randomUUID(),
+    id: randomUUID(),
     kind: "copy",
     posted: false,
     localSeqAtStartPromise: null,
@@ -558,7 +559,7 @@ async function performPaste(context, onRemotePasteFallback) {
     return;
   }
   const job = {
-    id: crypto.randomUUID(),
+    id: randomUUID(),
     kind: "paste",
     reading: true,
     posted: false,
@@ -621,7 +622,7 @@ async function performPaste(context, onRemotePasteFallback) {
         finishPaste(context, job, "");
         return;
       }
-      job.id = crypto.randomUUID();
+      job.id = randomUUID();
       request.id = job.id;
     }
     clearTimeout(job.timer);

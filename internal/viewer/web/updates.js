@@ -1,3 +1,4 @@
+import { timeoutSignal } from "./compat.js";
 import { logClient } from "./logs.js";
 
 const panel = document.querySelector("#software-update");
@@ -320,7 +321,7 @@ export function initializeUpdates(desktopKey, onOpenSettings, onBeforeLocalResta
         method: "POST",
         headers,
         body: JSON.stringify({ install: true, targets: [] }),
-        signal: AbortSignal.timeout(12000),
+        signal: timeoutSignal(12000),
       });
       const data = await resp.json();
       if (!resp.ok) {
@@ -366,7 +367,7 @@ export function initializeUpdates(desktopKey, onOpenSettings, onBeforeLocalResta
       try {
         const resp = await fetch("/api/host/sync-update", {
           headers: { "X-LanRemote-Desktop": desktopKey },
-          signal: AbortSignal.timeout(6000),
+          signal: timeoutSignal(6000),
         });
         if (resp.ok) {
           const data = await resp.json();

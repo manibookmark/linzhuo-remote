@@ -1,3 +1,5 @@
+import { hasOwn } from "./compat.js";
+
 const STORAGE_KEY = "linzhuo.switchShortcuts.v1";
 
 export const DEFAULT_SWITCH_SHORTCUTS = Object.freeze({
@@ -85,7 +87,7 @@ function validSpec(spec) {
 }
 
 export function codeToVK(code) {
-  if (Object.hasOwn(CODE_TO_VK, code)) {
+  if (hasOwn(CODE_TO_VK, code)) {
     return CODE_TO_VK[code];
   }
   if (/^Key[A-Z]$/.test(code)) {
@@ -204,7 +206,7 @@ export function shortcutFromEvent(event) {
 }
 
 export function keyLabel(code) {
-  if (Object.hasOwn(KEY_LABELS, code)) {
+  if (hasOwn(KEY_LABELS, code)) {
     return KEY_LABELS[code];
   }
   if (/^Key[A-Z]$/.test(code)) {

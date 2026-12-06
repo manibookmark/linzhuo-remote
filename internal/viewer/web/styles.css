@@ -615,6 +615,37 @@ input[readonly] {
 .alert-error { color: var(--danger); background: var(--danger-wash); }
 .alert-warn { color: var(--warning); background: var(--warning-wash); }
 
+.mac-perm-banner {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--warning);
+  background: var(--warning-wash);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mac-perm-banner[hidden] { display: none; }
+.mac-perm-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.mac-perm-banner-head strong {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+.mac-perm-banner-desc {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+.mac-perm-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .outgoing-banner {
   display: flex;
   align-items: center;
@@ -848,7 +879,7 @@ body[data-remote="true"] .topbar-actions { display: none; }
 .screen:focus,
 .screen:focus-visible { outline: none; }
 .screen:fullscreen { height: 100%; width: 100%; }
-body[data-fullscreen="native"] .screen { position: fixed; z-index: 20; inset: 0; height: 100dvh; width: 100vw; }
+body[data-fullscreen="native"] .screen { position: fixed; z-index: 20; inset: 0; height: 100vh; height: 100dvh; width: 100vw; }
 body[data-fullscreen="native"] .incoming { z-index: 30; }
 
 .screen-stage {
@@ -1260,6 +1291,7 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
 }
 .modal {
   width: min(460px, 100%);
+  max-height: calc(100vh - 40px);
   max-height: calc(100dvh - 40px);
   display: flex;
   flex-direction: column;
