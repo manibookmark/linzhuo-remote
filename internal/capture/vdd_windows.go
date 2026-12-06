@@ -26,6 +26,7 @@ import (
 )
 
 const (
+	parsecVDDMirrorURL   = "https://yl.zj-ai.cn/linzhuo/runtime/parsec-vdd-0.45.0.0.exe"
 	parsecVDDDownloadURL = "https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe"
 	parsecVDDSHA256      = "e23332448fdaf5aa017cb308db5ef6855fac526a7ded05d80c039404126d5362"
 	parsecVDDMaxBytes    = 8 << 20 // 8 MiB safety cap
@@ -79,29 +80,49 @@ func VDDStatus() (installed bool, detail string) {
 }
 
 // DownloadVerifiedVDD downloads the official Parsec Virtual Display Driver
-// installer into destPath and verifies its SHA-256 checksum.
+// installer into destPath (preferring our fast domestic mirror on yl.zj-ai.cn,
+// falling back to Parsec's upstream host) and verifies its SHA-256 checksum.
 func DownloadVerifiedVDD(ctx context.Context, destPath string) error {
+	urls := []string{parsecVDDMirrorURL, parsecVDDDownloadURL}
+	var lastErr error
+	for i, rawURL := range urls {
+		if err := downloadVerifiedVDDFrom(ctx, rawURL, destPath); err == nil {
+			return nil
+		} else {
+			lastErr = err
+			if ctx.Err() != nil {
+				return err
+			}
+			if i+1 < len(urls) {
+				log.Printf("[vdd-install] 主镜像下载失败，自动切换官方备用源重试: %v", err)
+			}
+		}
+	}
+	return lastErr
+}
+
+func downloadVerifiedVDDFrom(ctx context.Context, rawURL, destPath string) error {
 	dlCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, parsecVDDDownloadURL, nil)
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
 	}
 	client := &http.Client{
 		CheckRedirect: func(next *http.Request, via []*http.Request) error {
-			if len(via) >= 3 || !isOfficialParsecHost(next.URL) {
-				return errors.New("下载跳转到了非官方域名")
+			if len(via) >= 3 || !isAllowedVDDHost(next.URL) {
+				return errors.New("下载跳转到了非信任域名")
 			}
 			return nil
 		},
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("无法下载官方虚拟显示器驱动，请检查网络连接：%w", err)
+		return fmt.Errorf("无法下载虚拟显示器驱动，请检查网络连接：%w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("官方虚拟显示器驱动下载返回 HTTP %d", resp.StatusCode)
+		return fmt.Errorf("虚拟显示器驱动下载返回 HTTP %d", resp.StatusCode)
 	}
 	f, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -121,16 +142,19 @@ func DownloadVerifiedVDD(ctx context.Context, destPath string) error {
 	}
 	actual := hex.EncodeToString(h.Sum(nil))
 	if !strings.EqualFold(actual, parsecVDDSHA256) {
-		return errors.New("官方虚拟显示器驱动安装包校验和不匹配")
+		return errors.New("虚拟显示器驱动安装包校验和不匹配")
 	}
 	return nil
 }
 
-func isOfficialParsecHost(u *url.URL) bool {
-	if u == nil || u.Scheme != "https" {
+func isAllowedVDDHost(u *url.URL) bool {
+	if u == nil || u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
+	if host == "yl.zj-ai.cn" {
+		return strings.HasPrefix(u.Path, "/linzhuo/runtime/")
+	}
 	return host == "parsec.app" || strings.HasSuffix(host, ".parsec.app")
 }
 

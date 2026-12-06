@@ -25,6 +25,7 @@ import (
 )
 
 const (
+	vbCableMirrorURL   = "https://yl.zj-ai.cn/linzhuo/runtime/VBCABLE_Driver_Pack46.zip"
 	vbCableDownloadURL = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip"
 	vbCableZIPSHA256   = "bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90"
 	vbCableMaxBytes    = 10 << 20 // 10 MiB safety limit
@@ -91,8 +92,8 @@ func InstallVBCable(ctx context.Context) error {
 	defer os.RemoveAll(workDir)
 
 	zipPath := filepath.Join(workDir, "VBCABLE_Driver_Pack.zip")
-	log.Printf("[mic-install] 正在从 VB-Audio 官方源下载虚拟声卡驱动...")
-	if err := downloadVerifiedVBCable(ctx, vbCableDownloadURL, vbCableZIPSHA256, zipPath); err != nil {
+	log.Printf("[mic-install] 正在下载虚拟声卡驱动...")
+	if err := downloadVerifiedVBCableWithFallback(ctx, []string{vbCableMirrorURL, vbCableDownloadURL}, vbCableZIPSHA256, zipPath); err != nil {
 		return err
 	}
 
@@ -157,6 +158,24 @@ func InstallVBCable(ctx context.Context) error {
 	return errors.New("驱动安装程序已执行完成；若状态未自动变为「已就绪」，重启一次电脑即可生效")
 }
 
+func downloadVerifiedVBCableWithFallback(ctx context.Context, urls []string, expectedSHA256, destPath string) error {
+	var lastErr error
+	for i, rawURL := range urls {
+		if err := downloadVerifiedVBCable(ctx, rawURL, expectedSHA256, destPath); err == nil {
+			return nil
+		} else {
+			lastErr = err
+			if ctx.Err() != nil {
+				return err
+			}
+			if i+1 < len(urls) {
+				log.Printf("[mic-install] 主镜像下载失败，自动切换官方备用源重试: %v", err)
+			}
+		}
+	}
+	return lastErr
+}
+
 func downloadVerifiedVBCable(ctx context.Context, rawURL, expectedSHA256, destPath string) error {
 	dlCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
@@ -166,8 +185,8 @@ func downloadVerifiedVBCable(ctx context.Context, rawURL, expectedSHA256, destPa
 	}
 	client := &http.Client{
 		CheckRedirect: func(next *http.Request, via []*http.Request) error {
-			if len(via) >= 3 || !isOfficialVBAudioHost(next.URL) {
-				return errors.New("下载跳转到了非官方域名")
+			if len(via) >= 3 || !isAllowedVBCableHost(next.URL) {
+				return errors.New("下载跳转到了非信任域名")
 			}
 			return nil
 		},
@@ -201,6 +220,16 @@ func downloadVerifiedVBCable(ctx context.Context, rawURL, expectedSHA256, destPa
 		return errors.New("官方驱动包版本已更新（校验和变化），请点击「官网手动下载」获取最新版")
 	}
 	return nil
+}
+
+func isAllowedVBCableHost(u *url.URL) bool {
+	if u == nil || u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") {
+		return false
+	}
+	if strings.EqualFold(u.Hostname(), "yl.zj-ai.cn") {
+		return strings.HasPrefix(u.Path, "/linzhuo/runtime/")
+	}
+	return isOfficialVBAudioHost(u)
 }
 
 func isOfficialVBAudioHost(u *url.URL) bool {
