@@ -9,7 +9,7 @@ import { attachFiles, updateFiles } from "./files.js";
 import { attachInbox, updateInbox } from "./file-inbox.js";
 import {
   attachAudio, audioError, detachAudio, isMicActive, micError, onAudioStateChange,
-  receiveAudio, retryActiveAudio, toggleVoiceInput, updateAudio, voiceInputEnabled,
+  receiveAudio, refreshAudioLabels, retryActiveAudio, toggleVoiceInput, updateAudio, voiceInputEnabled,
 } from "./audio.js";
 import { makeFullscreen } from "./fullscreen.js";
 import {
@@ -1020,7 +1020,7 @@ function monitorSession(session) {
       }
     }
     if (event.track.kind === "audio") {
-      receiveAudio(session, event.track);
+      receiveAudio(session, event.track, event.receiver);
     } else if (event.track.kind === "video") {
       session.stream = new MediaStream([event.track]);
       session.video.srcObject = session.stream;
@@ -1676,6 +1676,7 @@ onAliasesChange(() => {
   }
   if (changed) {
     renderSessionTabs();
+    refreshAudioLabels();
   }
 });
 syncNativeSwitchShortcuts(switchShortcuts);

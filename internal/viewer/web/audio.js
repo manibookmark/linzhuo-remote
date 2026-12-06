@@ -2,11 +2,23 @@ import { logClient } from "./logs.js";
 
 const button = document.querySelector("#audio-toggle");
 const feedback = document.querySelector("#audio-feedback");
+const handoffButton = document.querySelector("#audio-handoff");
+const handoffText = document.querySelector("#audio-handoff-text");
 
 const VOICE_KEY = "linzhuo.voiceInput.v3";
+// Consider remote audio "actively outputting" if non-silent audio was observed
+// within the last 4 seconds (covers short pauses between spoken sentences).
+const SOUND_ACTIVE_WINDOW_MS = 4000;
+const SOUND_LEVEL_THRESHOLD = 0.003;
 
 const contexts = new WeakMap();
+// activeAudio tracks the currently visible remote session (always owns mic input).
+// soundOwner tracks which remote session is currently outputting system audio.
+// When switching away from a device that is actively playing sound, soundOwner
+// stays pinned to the previous device until the user clicks the top-right prompt.
 let activeAudio = null;
+let soundOwner = null;
+let soundMonitorTimer = 0;
 let feedbackTimer = 0;
 let stateListener = null;
 
@@ -50,14 +62,137 @@ function notify(session = activeAudio?.session) {
   stateListener?.(session || null);
 }
 
-function render() {
-  if (!button) {
+function isOutputtingSound(ctx) {
+  return Boolean(
+    ctx &&
+    ctx.enabled &&
+    ctx.ready &&
+    ctx.supported &&
+    !ctx.player.paused &&
+    ctx.lastSoundAt > 0 &&
+    (Date.now() - ctx.lastSoundAt) <= SOUND_ACTIVE_WINDOW_MS
+  );
+}
+
+function renderHandoff() {
+  if (!handoffButton || !handoffText) {
     return;
   }
-  const enabled = Boolean(activeAudio?.enabled);
-  button.hidden = !activeAudio?.ready || !activeAudio.supported;
+  const showPrompt = Boolean(
+    activeAudio &&
+    soundOwner &&
+    soundOwner !== activeAudio &&
+    soundOwner.enabled &&
+    contexts.has(soundOwner.session)
+  );
+  if (!showPrompt) {
+    handoffButton.hidden = true;
+    return;
+  }
+  const sourceName = soundOwner.session?.name || "原设备";
+  const targetName = activeAudio.session?.name || "当前设备";
+  handoffText.textContent = `声音来自 ${sourceName}`;
+  handoffButton.title = `当前声音输出仍来自 ${sourceName}，点击切换到 ${targetName}`;
+  handoffButton.hidden = false;
+}
+
+async function sampleSoundOwnerActivity() {
+  const ctx = soundOwner;
+  if (!ctx || !ctx.enabled || !contexts.has(ctx.session)) {
+    return;
+  }
+  const statsSource = ctx.audioReceiver || ctx.session?.peer;
+  if (!statsSource?.getStats) {
+    return;
+  }
+  let report;
+  try {
+    report = await statsSource.getStats();
+  } catch {
+    return;
+  }
+  if (soundOwner !== ctx || !ctx.enabled) {
+    return;
+  }
+  let inbound = null;
+  for (const entry of report.values()) {
+    if (entry.type === "inbound-rtp" && (entry.kind === "audio" || entry.mediaType === "audio")) {
+      inbound = entry;
+      break;
+    }
+  }
+  if (!inbound) {
+    return;
+  }
+  const now = Date.now();
+  const level = Number(inbound.audioLevel) || 0;
+  const energy = Number.isFinite(inbound.totalAudioEnergy) ? Number(inbound.totalAudioEnergy) : null;
+  let rms = 0;
+  if (energy !== null && ctx.prevEnergy !== null && ctx.prevEnergyAt > 0) {
+    const dt = (now - ctx.prevEnergyAt) / 1000;
+    if (dt > 0.05) {
+      rms = Math.sqrt(Math.max(0, energy - ctx.prevEnergy) / dt);
+    }
+  }
+  if (energy !== null) {
+    ctx.prevEnergy = energy;
+    ctx.prevEnergyAt = now;
+  }
+  if (level >= SOUND_LEVEL_THRESHOLD || rms >= SOUND_LEVEL_THRESHOLD) {
+    ctx.lastSoundAt = now;
+  }
+}
+
+function syncSoundMonitor() {
+  const need = Boolean(soundOwner && soundOwner.enabled && contexts.has(soundOwner.session));
+  if (need && !soundMonitorTimer) {
+    soundMonitorTimer = setInterval(() => void sampleSoundOwnerActivity(), 500);
+    void sampleSoundOwnerActivity();
+  } else if (!need && soundMonitorTimer) {
+    clearInterval(soundMonitorTimer);
+    soundMonitorTimer = 0;
+  }
+}
+
+function switchSoundOwner(nextCtx, allowAutoEnable = true) {
+  if (soundOwner && soundOwner !== nextCtx) {
+    setSessionAudio(soundOwner, false, false);
+  }
+  soundOwner = nextCtx || null;
+  if (soundOwner && allowAutoEnable && soundOwner.ready && soundOwner.supported && !soundOwner.manualMute) {
+    setSessionAudio(soundOwner, true, false);
+  }
+  render();
+  renderHandoff();
+  syncSoundMonitor();
+}
+
+export function switchSoundToActive() {
+  if (!activeAudio || soundOwner === activeAudio) {
+    renderHandoff();
+    return;
+  }
+  const prevName = soundOwner?.session?.name || "";
+  activeAudio.manualMute = false;
+  switchSoundOwner(activeAudio, true);
+  logClient("audio", `sound output switched ${prevName ? `${prevName} -> ` : ""}${activeAudio.session?.name || ""}`, activeAudio.session?.name || "");
+}
+
+export function refreshAudioLabels() {
+  renderHandoff();
+}
+
+function render() {
+  if (!button) {
+    renderHandoff();
+    return;
+  }
+  const target = soundOwner || activeAudio;
+  const enabled = Boolean(target?.enabled);
+  button.hidden = !target?.ready || !target.supported;
   button.setAttribute("aria-pressed", String(enabled));
   button.textContent = enabled ? "声音已开" : "声音已关";
+  renderHandoff();
 }
 
 function sendControl(context, type) {
@@ -135,10 +270,14 @@ function setSessionAudio(context, enabled, userInitiated = false) {
     playPlayer(context);
   } else {
     pausePlayer(context);
+    context.lastSoundAt = 0;
+    context.prevEnergy = null;
+    context.prevEnergyAt = 0;
   }
-  if (activeAudio === context) {
+  if (activeAudio === context || soundOwner === context) {
     render();
   }
+  syncSoundMonitor();
 }
 
 // ---------- Controller microphone (remote voice input) ----------
@@ -339,11 +478,13 @@ export function isMicActive(session) {
 
 export function attachAudio(session) {
   if (!session) {
-    if (activeAudio) {
-      setSessionAudio(activeAudio, false, false);
-      activeAudio = null;
+    if (soundOwner) {
+      setSessionAudio(soundOwner, false, false);
+      soundOwner = null;
     }
+    activeAudio = null;
     render();
+    syncSoundMonitor();
     show();
     void requestMicSync();
     return;
@@ -356,11 +497,15 @@ export function attachAudio(session) {
     ctx = {
       session,
       player,
+      audioReceiver: null,
       ready: false,
       supported: false,
       enabled: false,
       manualMute: false,
       revision: 0,
+      lastSoundAt: 0,
+      prevEnergy: null,
+      prevEnergyAt: 0,
       micSupported: false,
       micPausedError: false,
       micDevice: "",
@@ -370,16 +515,23 @@ export function attachAudio(session) {
     };
     contexts.set(session, ctx);
   }
-  if (activeAudio && activeAudio !== ctx) {
-    setSessionAudio(activeAudio, false, false);
-  }
+  const keepPreviousSound = Boolean(
+    soundOwner &&
+    soundOwner !== ctx &&
+    contexts.has(soundOwner.session) &&
+    isOutputtingSound(soundOwner)
+  );
   ctx.micPausedError = false;
   activeAudio = ctx;
   show();
-  if (ctx.ready && ctx.supported && !ctx.manualMute) {
-    setSessionAudio(ctx, true, false);
-  } else {
+  if (keepPreviousSound) {
+    // Keep sound output on the previous device that is actively playing audio,
+    // while voice input (microphone) switches immediately to the newly active device.
+    logClient("audio", `keep sound output on ${soundOwner.session?.name || ""} while viewing ${ctx.session?.name || ""}`, ctx.session?.name || "");
     render();
+    syncSoundMonitor();
+  } else {
+    switchSoundOwner(ctx, true);
   }
   void requestMicSync();
 }
@@ -396,8 +548,19 @@ export function detachAudio(session) {
     micOwner = null;
     ctx.micEnabled = false;
   }
-  if (activeAudio === ctx) {
+  const wasActive = activeAudio === ctx;
+  if (wasActive) {
     activeAudio = null;
+  }
+  if (soundOwner === ctx) {
+    soundOwner = null;
+    if (activeAudio && contexts.has(activeAudio.session)) {
+      switchSoundOwner(activeAudio, true);
+    } else {
+      render();
+      syncSoundMonitor();
+    }
+  } else if (wasActive) {
     render();
     show();
   }
@@ -417,38 +580,49 @@ export function updateAudio(session, options) {
     ctx.enabled = false;
     ctx.revision++;
     pausePlayer(ctx);
-  } else if (activeAudio === ctx && !ctx.manualMute && !ctx.enabled) {
-    // Automatically activate audio for whichever remote window is currently active.
+    if (soundOwner === ctx && activeAudio && activeAudio !== ctx && contexts.has(activeAudio.session)) {
+      switchSoundOwner(activeAudio, true);
+    }
+  } else if (soundOwner === ctx && !ctx.manualMute && !ctx.enabled) {
+    // Automatically activate audio for the session that currently owns sound output.
     setSessionAudio(ctx, true, false);
+  } else if (!soundOwner && activeAudio === ctx && !ctx.manualMute && !ctx.enabled) {
+    switchSoundOwner(ctx, true);
   }
-  if (activeAudio === ctx) {
+  if (activeAudio === ctx || soundOwner === ctx) {
     render();
   }
+  syncSoundMonitor();
   void requestMicSync();
 }
 
-export function receiveAudio(session, track) {
+export function receiveAudio(session, track, receiver = null) {
   const ctx = contexts.get(session);
   if (!ctx) {
     return;
   }
+  if (receiver) {
+    ctx.audioReceiver = receiver;
+  }
   ctx.player.srcObject = new MediaStream([track]);
   track.addEventListener?.("unmute", () => {
-    if (activeAudio === ctx && ctx.enabled && ctx.player.paused) {
+    if (soundOwner === ctx && ctx.enabled && ctx.player.paused) {
       playPlayer(ctx);
     }
   });
-  if (activeAudio === ctx && ctx.enabled) {
+  if (soundOwner === ctx && ctx.enabled) {
     playPlayer(ctx);
   }
+  syncSoundMonitor();
 }
 
 export function retryActiveAudio() {
-  if (!activeAudio) {
+  const target = soundOwner || activeAudio;
+  if (!target) {
     return;
   }
-  if (activeAudio.ready && activeAudio.supported && !activeAudio.manualMute && !activeAudio.enabled) {
-    setSessionAudio(activeAudio, true, false);
+  if (target.ready && target.supported && !target.manualMute && !target.enabled) {
+    setSessionAudio(target, true, false);
   }
 }
 
@@ -462,10 +636,13 @@ export function audioError(session, message) {
   ctx.revision++;
   pausePlayer(ctx);
   logClient("audio", `audio-error: ${typeof message === "string" ? message : "unknown"}`, session?.name || "", "error");
-  if (activeAudio === ctx) {
+  if (soundOwner === ctx && activeAudio && activeAudio !== ctx && contexts.has(activeAudio.session)) {
+    switchSoundOwner(activeAudio, true);
+  } else if (activeAudio === ctx || soundOwner === ctx) {
     render();
     show(typeof message === "string" && message ? message : "对方电脑未能共享声音");
   }
+  syncSoundMonitor();
 }
 
 export function micError(session, message, reason = "") {
@@ -501,7 +678,14 @@ navigator.mediaDevices?.addEventListener?.("devicechange", () => {
 
 button?.addEventListener("click", () => {
   show();
-  if (activeAudio) {
-    setSessionAudio(activeAudio, !activeAudio.enabled, true);
+  const target = soundOwner || activeAudio;
+  if (target) {
+    setSessionAudio(target, !target.enabled, true);
   }
+});
+
+handoffButton?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  switchSoundToActive();
+  document.querySelector("#screen")?.focus?.({ preventScroll: true });
 });
