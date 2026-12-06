@@ -3,6 +3,7 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import <Foundation/Foundation.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -203,7 +204,7 @@ static void ensureMacEventTap(void) {
         CGEventTapEnable(g_eventTap, true);
         return;
     }
-    if (!CGPreflightPostEventAccess()) {
+    if (!AXIsProcessTrusted() && !CGPreflightPostEventAccess()) {
         return;
     }
     CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
@@ -488,6 +489,7 @@ static void teardownMacEventTap(void) {
 - (void)windowDidBecomeKey:(NSNotification *)notification {
     (void)notification;
     [self layoutTrafficLights];
+    linzhuoGoWebEvent((char *)"windowFocus", (char *)"");
 }
 
 - (void)windowDidDeminiaturize:(NSNotification *)notification {

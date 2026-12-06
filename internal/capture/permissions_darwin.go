@@ -53,6 +53,12 @@ func PlatformPermissionsDetail() string {
 	return "nocgo(screen=" + boolStr(s) + ",access=" + boolStr(a) + ")"
 }
 
+// ScreenPermissionPendingRestart is always false in !cgo builds.
+func ScreenPermissionPendingRestart() bool { return false }
+
+// SetScreenPermissionPendingRestart is a no-op in !cgo builds.
+func SetScreenPermissionPendingRestart(bool) {}
+
 func boolStr(v bool) string {
 	if v {
 		return "true"

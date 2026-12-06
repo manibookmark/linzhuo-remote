@@ -217,6 +217,10 @@ body[data-platform="darwin"][data-fullscreen="native"] .topbar {
   background: var(--success-wash);
   color: var(--success);
 }
+.perm-pill[data-state="info"] {
+  background: var(--accent-wash);
+  color: var(--accent-text);
+}
 .perm-pill[data-state="warn"] {
   background: var(--warning-wash);
   color: var(--warning);
@@ -835,6 +839,14 @@ progress::-webkit-progress-value {
   display: flex;
   align-items: flex-start;
   gap: 11px;
+}
+.mac-perm-banner[data-tone="info"] {
+  border-color: var(--line-strong);
+  background: var(--panel);
+}
+.mac-perm-banner[data-tone="info"] .mac-perm-icon {
+  background: var(--accent-wash);
+  color: var(--accent-text);
 }
 .mac-perm-banner[hidden] { display: none; }
 .mac-perm-icon {

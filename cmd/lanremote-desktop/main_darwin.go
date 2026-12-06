@@ -57,20 +57,149 @@ type macBridgeState struct {
 }
 
 var (
-	bridgeMu         sync.RWMutex
-	bridgeState      *macBridgeState
-	macLaunchStart   = time.Now()
-	macScreenPrompts atomic.Int32
-	macAccessPrompts atomic.Int32
+	bridgeMu           sync.RWMutex
+	bridgeState        *macBridgeState
+	macLaunchStart     = time.Now()
+	macScreenPrompts   atomic.Int32
+	macAccessPrompts   atomic.Int32
+	macPermProbeMu     sync.Mutex
+	macPermProbeLast   time.Time
+	macPermProbeActive bool
 )
 
+const macBundleID = "cn.zj-ai.linzhuo"
+
+type macPermProbeResult struct {
+	Screen bool   `json:"screen"`
+	Access bool   `json:"access"`
+	Detail string `json:"detail"`
+}
+
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "--probe-permissions" {
+		screenOK, accessOK := capture.PlatformPermissions()
+		_ = json.NewEncoder(os.Stdout).Encode(macPermProbeResult{
+			Screen: screenOK,
+			Access: accessOK,
+			Detail: capture.PlatformPermissionsDetail(),
+		})
+		return
+	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := run(); err != nil {
 		showMacError(err.Error())
 		os.Exit(1)
 	}
+}
+
+// probeFreshMacPermissions launches a short-lived child of the current binary
+// to read macOS TCC without this process's stale WindowServer/TCC cache.
+// On macOS 12+, checking Screen Recording in System Settings does not update
+// CGPreflightScreenCaptureAccess() inside an already-running process until relaunch.
+func probeFreshMacPermissions() (macPermProbeResult, bool) {
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return macPermProbeResult{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, exe, "--probe-permissions").Output()
+	if err != nil {
+		return macPermProbeResult{}, false
+	}
+	var res macPermProbeResult
+	if err := json.Unmarshal(out, &res); err != nil {
+		return macPermProbeResult{}, false
+	}
+	return res, true
+}
+
+func probeMacPermissionsAfterFocus() {
+	screenOK, _ := capture.PlatformPermissions()
+	if screenOK || capture.ScreenPermissionPendingRestart() {
+		return
+	}
+	macPermProbeMu.Lock()
+	if macPermProbeActive || time.Since(macPermProbeLast) < 2500*time.Millisecond {
+		macPermProbeMu.Unlock()
+		return
+	}
+	macPermProbeActive = true
+	macPermProbeLast = time.Now()
+	macPermProbeMu.Unlock()
+	defer func() {
+		macPermProbeMu.Lock()
+		macPermProbeActive = false
+		macPermProbeMu.Unlock()
+	}()
+
+	res, ok := probeFreshMacPermissions()
+	if !ok {
+		return
+	}
+	if res.Screen {
+		capture.SetScreenPermissionPendingRestart(true)
+		log.Printf("[perm] 切回窗口检测到系统已勾选「屏幕录制」，需重启邻桌生效 (fresh=[%s])", res.Detail)
+	}
+}
+
+func resolveMacAppTarget() string {
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != "" {
+		exe = resolved
+	}
+	// .../Linzhuo.app/Contents/MacOS/Linzhuo -> .../Linzhuo.app
+	cur := exe
+	for i := 0; i < 4; i++ {
+		if strings.HasSuffix(strings.ToLower(cur), ".app") {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return exe
+}
+
+func relaunchMacApp(resetTCC bool) {
+	target := resolveMacAppTarget()
+	if target == "" {
+		return
+	}
+	pid := os.Getpid()
+	log.Printf("[perm] 正在重启邻桌使 macOS 权限生效 (resetTCC=%v): %s", resetTCC, target)
+	resetCmd := ""
+	if resetTCC {
+		resetCmd = `/usr/bin/tccutil reset ScreenCapture cn.zj-ai.linzhuo 2>/dev/null || true
+/usr/bin/tccutil reset Accessibility cn.zj-ai.linzhuo 2>/dev/null || true
+`
+	}
+	var launchCmd string
+	if strings.HasSuffix(strings.ToLower(target), ".app") {
+		launchCmd = `/usr/bin/open -n "$2"`
+	} else {
+		launchCmd = `"$2" >/dev/null 2>&1 &`
+	}
+	script := `PID="$1"
+i=0
+while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 60 ]; do
+  sleep 0.1
+  i=$((i + 1))
+done
+` + resetCmd + launchCmd
+	cmd := exec.Command("/bin/sh", "-c", script, "_", strconv.Itoa(pid), target)
+	if err := cmd.Start(); err != nil {
+		log.Printf("[perm] 启动重启脚本失败: %v", err)
+		return
+	}
+	_ = cmd.Process.Release()
+	C.linzhuoMacQuit()
 }
 
 func run() error {
@@ -211,6 +340,10 @@ type bridgeRequest struct {
 func linzhuoGoWebEvent(kind *C.char, detail *C.char) {
 	k := C.GoString(kind)
 	d := C.GoString(detail)
+	if k == "windowFocus" {
+		go probeMacPermissionsAfterFocus()
+		return
+	}
 	if d != "" {
 		log.Printf("[webview] %s (%dms): %s", k, time.Since(macLaunchStart).Milliseconds(), d)
 	} else {
@@ -316,21 +449,43 @@ func handleBridgeMessage(raw string) {
 			_ = exec.Command("/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone").Start()
 			replyBridge(req.ID, false, nil)
 		case "request-privacy-screen":
-			granted := capture.RequestScreenPermission()
-			// First click pops Apple's native Screen Recording prompt cleanly
-			// in front without immediately covering it with System Settings.
-			// Subsequent clicks (in case macOS suppressed repeat prompts) open
-			// the Screen Recording privacy pane directly so the user is never stuck.
-			if !granted && macScreenPrompts.Add(1) >= 2 {
+			screenOK, _ := capture.PlatformPermissions()
+			if !screenOK {
+				if fresh, ok := probeFreshMacPermissions(); ok && fresh.Screen {
+					capture.SetScreenPermissionPendingRestart(true)
+					log.Printf("[perm] 屏幕录制已在系统中勾选，标记需重启生效 (fresh=[%s])", fresh.Detail)
+					replyBridge(req.ID, true, nil)
+					return
+				}
+				attempt := macScreenPrompts.Add(1)
+				granted := capture.RequestScreenPermission()
+				log.Printf("[perm] 请求屏幕录制授权 attempt=%d granted=%v detail=[%s]", attempt, granted, capture.PlatformPermissionsDetail())
+				if !granted && attempt >= 2 {
+					_ = exec.Command("/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture").Start()
+				}
+			} else {
 				_ = exec.Command("/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture").Start()
 			}
 			replyBridge(req.ID, false, nil)
 		case "request-privacy-accessibility":
-			granted := capture.RequestAccessibilityPermission()
-			if !granted && macAccessPrompts.Add(1) >= 2 {
+			_, accessOK := capture.PlatformPermissions()
+			if !accessOK {
+				attempt := macAccessPrompts.Add(1)
+				granted := capture.RequestAccessibilityPermission()
+				log.Printf("[perm] 请求辅助功能授权 attempt=%d granted=%v detail=[%s]", attempt, granted, capture.PlatformPermissionsDetail())
+				if !granted && attempt >= 2 {
+					_ = exec.Command("/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").Start()
+				}
+			} else {
 				_ = exec.Command("/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").Start()
 			}
 			replyBridge(req.ID, false, nil)
+		case "relaunch":
+			replyBridge(req.ID, true, nil)
+			go relaunchMacApp(false)
+		case "reset-privacy-relaunch":
+			replyBridge(req.ID, true, nil)
+			go relaunchMacApp(true)
 		default:
 			cAct := C.CString(act)
 			zoomed := C.linzhuoMacWindowAction(cAct) != 0

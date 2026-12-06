@@ -105,8 +105,14 @@ const macPermBannerTitle = document.querySelector("#mac-perm-banner-title");
 const macPermBannerDesc = document.querySelector("#mac-perm-banner-desc");
 const macPermBannerScreenBtn = document.querySelector("#mac-perm-banner-screen");
 const macPermBannerAccessBtn = document.querySelector("#mac-perm-banner-access");
+const macPermBannerRelaunchBtn = document.querySelector("#mac-perm-banner-relaunch");
+const macPermBannerResetBtn = document.querySelector("#mac-perm-banner-reset");
 const macPermBannerDismissBtn = document.querySelector("#mac-perm-banner-dismiss");
+const macPermFooterActions = document.querySelector("#mac-perm-footer-actions");
+const macPermRelaunchBtn = document.querySelector("#mac-perm-relaunch-btn");
+const macPermResetBtn = document.querySelector("#mac-perm-reset-btn");
 let macPermBannerDismissed = false;
+let macPermAttempted = false;
 const autoStartDesc = document.querySelector("#autostart-desc");
 const trayDesc = document.querySelector("#tray-desc");
 const shortcutPrevBtn = document.querySelector("#shortcut-prev-btn");
@@ -629,56 +635,102 @@ function render() {
       const scrKnown = typeof status.screenPermission === "boolean";
       const accKnown = typeof status.accessibilityPermission === "boolean";
       const scrOk = status.screenPermission === true;
+      const scrPending = !scrOk && status.screenPermissionPendingRestart === true;
       const accOk = status.accessibilityPermission === true;
       if (macPermBadge) {
         if (!scrKnown || !accKnown) {
           macPermBadge.textContent = "检测中…";
           macPermBadge.style.color = "var(--muted)";
+        } else if (scrOk && accOk) {
+          macPermBadge.textContent = "已全部授权";
+          macPermBadge.style.color = "var(--success)";
+        } else if (scrPending && accOk) {
+          macPermBadge.textContent = "需重启生效";
+          macPermBadge.style.color = "var(--accent-text)";
         } else {
-          macPermBadge.textContent = (scrOk && accOk) ? "已全部授权" : "待授权";
-          macPermBadge.style.color = (scrOk && accOk) ? "var(--success)" : "var(--warning)";
+          macPermBadge.textContent = "待授权";
+          macPermBadge.style.color = "var(--warning)";
         }
       }
       if (macPermScreenState) {
-        macPermScreenState.textContent = !scrKnown ? "检测中" : (scrOk ? "已授权" : "未授权");
-        macPermScreenState.dataset.state = !scrKnown ? "checking" : (scrOk ? "ok" : "warn");
+        macPermScreenState.textContent = !scrKnown ? "检测中" : (scrOk ? "已授权" : (scrPending ? "已勾选 · 待重启" : "未授权"));
+        macPermScreenState.dataset.state = !scrKnown ? "checking" : (scrOk ? "ok" : (scrPending ? "info" : "warn"));
       }
       if (macPermAccessState) {
         macPermAccessState.textContent = !accKnown ? "检测中" : (accOk ? "已授权" : "未授权");
         macPermAccessState.dataset.state = !accKnown ? "checking" : (accOk ? "ok" : "warn");
       }
       if (macPermScreenBtn) {
-        macPermScreenBtn.textContent = scrOk ? "打开设置" : "弹出系统授权";
+        macPermScreenBtn.textContent = scrOk ? "打开设置" : (scrPending ? "立即重启生效" : "弹出系统授权");
+        macPermScreenBtn.className = scrPending ? "btn-primary btn-sm" : "btn-subtle btn-sm";
       }
       if (macPermAccessBtn) {
         macPermAccessBtn.textContent = accOk ? "打开设置" : "弹出系统授权";
       }
+      if (macPermFooterActions) {
+        const needAny = scrKnown && accKnown && (!scrOk || !accOk);
+        macPermFooterActions.hidden = !needAny;
+      }
+      if (macPermRelaunchBtn) {
+        macPermRelaunchBtn.hidden = !scrPending;
+      }
+      if (macPermResetBtn) {
+        macPermResetBtn.hidden = !(scrKnown && accKnown && ((!scrOk && !scrPending) || !accOk));
+      }
       if (macPermStatus) {
-        macPermStatus.textContent = (scrKnown && accKnown && scrOk && accOk)
-          ? "屏幕录制与辅助功能均已授权，这台 Mac 可随时作为被控端接收其他电脑连接，也可作为主控端控制 Windows / Mac 设备。"
-          : "作为主控端连接其他电脑无需任何权限；若希望其他电脑远程控制这台 Mac，点下方按钮弹出系统授权提示，在弹窗里点「打开系统偏好设置」并勾选「邻桌 Linzhuo」即可。";
+        if (scrKnown && accKnown && scrOk && accOk) {
+          macPermStatus.textContent = "屏幕录制与辅助功能均已授权，这台 Mac 可随时作为被控端接收其他电脑连接，也可作为主控端控制 Windows / Mac 设备。";
+        } else if (scrPending && accOk) {
+          macPermStatus.textContent = "系统已收到「屏幕录制」勾选，macOS 需重启邻桌后才能激活屏幕采集；点击下方「立即重启邻桌生效」即可。";
+        } else {
+          macPermStatus.textContent = "作为主控端连接其他电脑无需任何权限；若希望其他电脑远程控制这台 Mac，点下方按钮在系统设置中勾选「邻桌 Linzhuo」。若升级覆盖后已勾选仍显示未授权，请点「重置旧权限并重启」清理旧签名条目。";
+        }
       }
       if (macPermBanner) {
-        const missingScreen = scrKnown && !scrOk;
+        const missingScreen = scrKnown && !scrOk && !scrPending;
         const missingAccess = accKnown && !accOk;
-        const needBanner = (missingScreen || missingAccess) && !macPermBannerDismissed;
+        const needBanner = (missingScreen || scrPending || missingAccess) && !macPermBannerDismissed;
         macPermBanner.hidden = !needBanner;
         if (needBanner) {
-          const missingNames = [];
-          if (missingScreen) missingNames.push("屏幕录制");
-          if (missingAccess) missingNames.push("辅助功能");
-          if (macPermBannerTitle) {
-            macPermBannerTitle.textContent = `仅被控时需要授权：${missingNames.join("、")}`;
-          }
-          if (macPermBannerDesc) {
-            macPermBannerDesc.textContent = "主控其他电脑无需授权；点击按钮弹出系统提示，在弹窗中点「打开系统偏好设置」勾选即可。";
+          macPermBanner.dataset.tone = (scrPending && !missingAccess) ? "info" : "warn";
+          if (scrPending && !missingAccess) {
+            if (macPermBannerTitle) {
+              macPermBannerTitle.textContent = "屏幕录制已勾选，重启邻桌后生效";
+            }
+            if (macPermBannerDesc) {
+              macPermBannerDesc.textContent = "macOS 规定勾选「屏幕录制」后需重启应用才能开始共享画面，点下方按钮 1 秒自动重启。";
+            }
+          } else if (scrPending && missingAccess) {
+            if (macPermBannerTitle) {
+              macPermBannerTitle.textContent = "屏幕录制待重启生效，另需授予「辅助功能」";
+            }
+            if (macPermBannerDesc) {
+              macPermBannerDesc.textContent = "先勾选「辅助功能」（立即生效），再点「立即重启邻桌生效」激活屏幕录制即可。";
+            }
+          } else {
+            const missingNames = [];
+            if (missingScreen) missingNames.push("屏幕录制");
+            if (missingAccess) missingNames.push("辅助功能");
+            if (macPermBannerTitle) {
+              macPermBannerTitle.textContent = `仅被控时需要授权：${missingNames.join("、")}`;
+            }
+            if (macPermBannerDesc) {
+              macPermBannerDesc.textContent = "主控其他电脑无需授权；点击按钮在系统设置中勾选「邻桌 Linzhuo」。勾选「屏幕录制」后需重启邻桌生效；若升级后已勾选仍未生效，可点右侧重置并重启。";
+            }
           }
           if (macPermBannerScreenBtn) {
             macPermBannerScreenBtn.hidden = !missingScreen;
           }
           if (macPermBannerAccessBtn) {
             macPermBannerAccessBtn.hidden = !missingAccess;
-            macPermBannerAccessBtn.className = missingScreen ? "btn-subtle btn-sm" : "btn-primary btn-sm";
+            macPermBannerAccessBtn.className = (missingScreen || scrPending) ? "btn-subtle btn-sm" : "btn-primary btn-sm";
+          }
+          if (macPermBannerRelaunchBtn) {
+            macPermBannerRelaunchBtn.hidden = !scrPending;
+            macPermBannerRelaunchBtn.className = missingAccess ? "btn-subtle btn-sm" : "btn-primary btn-sm";
+          }
+          if (macPermBannerResetBtn) {
+            macPermBannerResetBtn.hidden = !((missingScreen || missingAccess) && macPermAttempted);
           }
         }
       }
@@ -1138,18 +1190,31 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
   });
   openVBCableBtn?.addEventListener("click", () => windowAction("open-vbcable"));
   const triggerMacPerm = (kind) => {
+    if (kind === "screen" && status.screenPermission !== true && status.screenPermissionPendingRestart === true) {
+      windowAction("relaunch");
+      return;
+    }
     const granted = kind === "screen" ? status.screenPermission === true : status.accessibilityPermission === true;
     const action = granted
       ? (kind === "screen" ? "open-privacy-screen" : "open-privacy-accessibility")
       : (kind === "screen" ? "request-privacy-screen" : "request-privacy-accessibility");
+    if (!granted) {
+      macPermAttempted = true;
+      render();
+    }
     windowAction(action);
-    setTimeout(() => void refresh(), 1200);
-    setTimeout(() => void refresh(), 3200);
+    setTimeout(() => void refresh(), 700);
+    setTimeout(() => void refresh(), 1800);
+    setTimeout(() => void refresh(), 3500);
   };
   macPermScreenBtn?.addEventListener("click", () => triggerMacPerm("screen"));
   macPermAccessBtn?.addEventListener("click", () => triggerMacPerm("access"));
   macPermBannerScreenBtn?.addEventListener("click", () => triggerMacPerm("screen"));
   macPermBannerAccessBtn?.addEventListener("click", () => triggerMacPerm("access"));
+  macPermBannerRelaunchBtn?.addEventListener("click", () => windowAction("relaunch"));
+  macPermRelaunchBtn?.addEventListener("click", () => windowAction("relaunch"));
+  macPermBannerResetBtn?.addEventListener("click", () => windowAction("reset-privacy-relaunch"));
+  macPermResetBtn?.addEventListener("click", () => windowAction("reset-privacy-relaunch"));
   macPermBannerDismissBtn?.addEventListener("click", () => {
     macPermBannerDismissed = true;
     if (macPermBanner) {
@@ -1326,7 +1391,12 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
   initializeWake((payload) => hostRequest("wake", payload, timeoutSignal(5000)), openAliasModal);
   allowButton.addEventListener("click", () => void approve(true));
   rejectButton.addEventListener("click", () => void approve(false));
-  window.addEventListener("focus", () => void refresh());
+  window.addEventListener("focus", () => {
+    void refresh();
+    if (isMacPlatform() && (status.screenPermission !== true || status.accessibilityPermission !== true)) {
+      setTimeout(() => void refresh(), 650);
+    }
+  });
   document.addEventListener("visibilitychange", () => void refresh());
   document.addEventListener("fullscreenchange", () => {
     (document.fullscreenElement || document.body).append(incoming);

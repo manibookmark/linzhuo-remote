@@ -100,15 +100,41 @@ static int linzhuoRequestAccessPrompt(void) {
 }
 */
 import "C"
-import "fmt"
+import (
+	"fmt"
+	"sync/atomic"
+)
+
+var screenPendingRestart atomic.Bool
 
 // PlatformPermissions reports live macOS Screen Recording and Accessibility grants.
+// Note:
+//   - AXIsProcessTrusted() queries tccd live without requiring an app restart,
+//     whereas CGPreflightPostEventAccess() is cached per-process until restart
+//     (and Accessibility grants PostEvent). So accessOK must rely on AXIsProcessTrusted().
+//   - CGPreflightScreenCaptureAccess() is also cached per-process on macOS 12+;
+//     if our passive window-title probe (winProbe == 1) succeeds live, Screen Recording
+//     is genuinely active even if CGPreflightScreenCaptureAccess() cached false.
 func PlatformPermissions() (screenOK, accessOK bool) {
 	cgScreen := C.linzhuoPreflightScreenCG() != 0
 	winProbe := int(C.linzhuoWindowListScreenProbe())
-	screenOK = cgScreen && winProbe != 0
-	accessOK = C.linzhuoPreflightAccessAX() != 0 && C.linzhuoPreflightAccessPost() != 0
+	screenOK = (winProbe == 1) || (cgScreen && winProbe != 0)
+	if screenOK {
+		screenPendingRestart.Store(false)
+	}
+	accessOK = C.linzhuoPreflightAccessAX() != 0
 	return screenOK, accessOK
+}
+
+// ScreenPermissionPendingRestart reports whether a fresh-process probe confirmed
+// Screen Recording is already checked in System Settings and only needs an app relaunch.
+func ScreenPermissionPendingRestart() bool {
+	return screenPendingRestart.Load()
+}
+
+// SetScreenPermissionPendingRestart updates the pending-relaunch Screen Recording state.
+func SetScreenPermissionPendingRestart(pending bool) {
+	screenPendingRestart.Store(pending)
 }
 
 // PlatformPermissionsDetail returns raw macOS TCC probe values for diagnostics.

@@ -11,6 +11,12 @@ func PlatformPermissions() (screenOK, accessOK bool) {
 // PlatformPermissionsDetail returns a short diagnostic string for platform permissions.
 func PlatformPermissionsDetail() string { return "" }
 
+// ScreenPermissionPendingRestart is always false outside macOS.
+func ScreenPermissionPendingRestart() bool { return false }
+
+// SetScreenPermissionPendingRestart is a no-op outside macOS.
+func SetScreenPermissionPendingRestart(bool) {}
+
 // RequestScreenPermission is a no-op outside macOS.
 func RequestScreenPermission() bool { return true }
 

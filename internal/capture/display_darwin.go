@@ -136,9 +136,13 @@ func ReclaimSessionToConsole(uint32) error { return nil }
 func DesktopDiagnostics() DesktopDiag {
 	w, h, vendor := PrimaryDisplayInfo()
 	screenOK, accessOK := PlatformPermissions()
+	screenText := fmt.Sprintf("%v", screenOK)
+	if !screenOK && ScreenPermissionPendingRestart() {
+		screenText = "pending-restart"
+	}
 	var adapters []string
 	if vendor != "" {
-		adapters = append(adapters, fmt.Sprintf("%s (screen=%v, access=%v)", vendor, screenOK, accessOK))
+		adapters = append(adapters, fmt.Sprintf("%s (screen=%s, access=%v)", vendor, screenText, accessOK))
 	}
 	return DesktopDiag{
 		Width:    w,

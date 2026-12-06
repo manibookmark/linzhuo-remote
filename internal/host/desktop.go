@@ -71,9 +71,10 @@ type DesktopStatus struct {
 	ServiceRunning          bool   `json:"serviceRunning"`
 	ServiceManaged          bool   `json:"serviceManaged"`
 	ServiceVersion          string `json:"serviceVersion,omitempty"`
-	Platform                string `json:"platform,omitempty"`
-	ScreenPermission        bool   `json:"screenPermission"`
-	AccessibilityPermission bool   `json:"accessibilityPermission"`
+	Platform                       string `json:"platform,omitempty"`
+	ScreenPermission               bool   `json:"screenPermission"`
+	ScreenPermissionPendingRestart bool   `json:"screenPermissionPendingRestart,omitempty"`
+	AccessibilityPermission        bool   `json:"accessibilityPermission"`
 }
 
 // Desktop manages the discoverable host listener and its current session.
@@ -98,6 +99,10 @@ type Desktop struct {
 	vddChecked     time.Time
 	vddInstalled   bool
 	vddDetail      string
+	permInit       bool
+	lastScreenOK   bool
+	lastScreenPend bool
+	lastAccessOK   bool
 	headlessBusy   bool
 }
 
@@ -212,9 +217,23 @@ func (d *Desktop) Status() DesktopStatus {
 	d.triggerProbeRefresh()
 	svcInstalled, svcRunning := d.serviceState()
 	screenOK, accessOK := capture.PlatformPermissions()
+	screenPending := !screenOK && capture.ScreenPermissionPendingRestart()
+	if runtime.GOOS == "darwin" {
+		d.mu.Lock()
+		changed := d.permInit && (d.lastScreenOK != screenOK || d.lastScreenPend != screenPending || d.lastAccessOK != accessOK)
+		d.permInit = true
+		d.lastScreenOK = screenOK
+		d.lastScreenPend = screenPending
+		d.lastAccessOK = accessOK
+		d.mu.Unlock()
+		if changed {
+			log.Printf("[perm] macOS 权限状态更新: screen=%v pendingRestart=%v access=%v (%s)", screenOK, screenPending, accessOK, capture.PlatformPermissionsDetail())
+		}
+	}
 	status.AppVersion = update.BuildVersion
 	status.Platform = runtime.GOOS
 	status.ScreenPermission = screenOK
+	status.ScreenPermissionPendingRestart = screenPending
 	status.AccessibilityPermission = accessOK
 	status.MicDevice, status.MicProblem = micDevice, micProblem
 	status.VDDInstalled, status.VDDDetail = vddInstalled, vddDetail

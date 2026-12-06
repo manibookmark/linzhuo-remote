@@ -170,6 +170,8 @@ on run argv
 end run
 EOF
 fi
+/usr/bin/tccutil reset ScreenCapture cn.zj-ai.linzhuo 2>/dev/null || true
+/usr/bin/tccutil reset Accessibility cn.zj-ai.linzhuo 2>/dev/null || true
 open -n "$OLD_APP"
 `
 	scriptPath := filepath.Join(s.dir, "apply-update.sh")
