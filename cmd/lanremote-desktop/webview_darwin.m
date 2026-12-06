@@ -308,6 +308,54 @@ static void teardownMacEventTap(void) {
     self.statusItem.menu = menu;
 }
 
+- (void)layoutTrafficLights {
+    if (!self.window || atomic_load(&g_fullscreen)) {
+        return;
+    }
+    NSButton *closeBtn = [self.window standardWindowButton:NSWindowCloseButton];
+    NSButton *miniBtn = [self.window standardWindowButton:NSWindowMiniaturizeButton];
+    NSButton *zoomBtn = [self.window standardWindowButton:NSWindowZoomButton];
+    if (!closeBtn || !miniBtn || !zoomBtn) {
+        return;
+    }
+    NSView *container = closeBtn.superview;
+    if (!container) {
+        return;
+    }
+    CGFloat containerH = container.bounds.size.height;
+    if (containerH <= 0) {
+        return;
+    }
+    // Center traffic lights vertically inside the 38px custom macOS topbar (center = 19pt from top),
+    // clamped safely inside the native titlebar view so buttons never clip on any macOS version.
+    CGFloat bh = closeBtn.frame.size.height;
+    if (bh <= 0) {
+        bh = 12.0;
+    }
+    CGFloat desiredTop = 19.0 - (bh / 2.0);
+    CGFloat maxTop = fmax(2.0, containerH - bh - 2.0);
+    CGFloat topOffset = fmax(2.0, fmin(desiredTop, maxTop));
+    CGFloat y = container.isFlipped ? topOffset : (containerH - topOffset - bh);
+
+    NSButton *buttons[3] = { closeBtn, miniBtn, zoomBtn };
+    CGFloat x = 14.0;
+    for (int i = 0; i < 3; i++) {
+        NSRect f = buttons[i].frame;
+        f.origin.x = x;
+        f.origin.y = y;
+        buttons[i].frame = f;
+        x += 20.0;
+    }
+}
+
+- (void)scheduleLayoutTrafficLights {
+    [self layoutTrafficLights];
+    __weak LinzhuoAppController *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [weakSelf layoutTrafficLights];
+    });
+}
+
 - (void)showMainWindow:(id)sender {
     (void)sender;
     if (!self.window) {
@@ -317,6 +365,7 @@ static void teardownMacEventTap(void) {
         [self.window deminiaturize:nil];
     }
     [self.window makeKeyAndOrderFront:nil];
+    [self scheduleLayoutTrafficLights];
     [NSApp activateIgnoringOtherApps:YES];
 }
 
@@ -401,6 +450,7 @@ static void teardownMacEventTap(void) {
             [self.window setFrame:self.savedFrame display:YES];
         }
         [self.window makeKeyAndOrderFront:nil];
+        [self scheduleLayoutTrafficLights];
         return YES;
     }
 }
@@ -425,6 +475,26 @@ static void teardownMacEventTap(void) {
 }
 
 // NSWindowDelegate
+- (void)windowDidResize:(NSNotification *)notification {
+    (void)notification;
+    [self layoutTrafficLights];
+}
+
+- (void)windowDidEndLiveResize:(NSNotification *)notification {
+    (void)notification;
+    [self scheduleLayoutTrafficLights];
+}
+
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+    (void)notification;
+    [self layoutTrafficLights];
+}
+
+- (void)windowDidDeminiaturize:(NSNotification *)notification {
+    (void)notification;
+    [self scheduleLayoutTrafficLights];
+}
+
 - (BOOL)windowShouldClose:(NSWindow *)sender {
     (void)sender;
     if (atomic_load(&g_quitting)) {
@@ -681,8 +751,8 @@ void linzhuoMacRun(const char *launchURL, const uint8_t *iconPNG, size_t iconLen
 
         NSScreen *scr = [NSScreen mainScreen];
         NSRect vis = scr ? scr.visibleFrame : NSMakeRect(0, 0, 1280, 800);
-        CGFloat w = fmin(780.0, fmax(540.0, vis.size.width - 32.0));
-        CGFloat h = fmin(560.0, fmax(420.0, vis.size.height - 32.0));
+        CGFloat w = fmin(820.0, fmax(560.0, vis.size.width - 32.0));
+        CGFloat h = fmin(580.0, fmax(440.0, vis.size.height - 32.0));
         NSRect frame = NSMakeRect(
             vis.origin.x + (vis.size.width - w) / 2.0,
             vis.origin.y + (vis.size.height - h) / 2.0,
@@ -698,9 +768,19 @@ void linzhuoMacRun(const char *launchURL, const uint8_t *iconPNG, size_t iconLen
         win.title = @"邻桌 Linzhuo";
         win.titlebarAppearsTransparent = YES;
         win.titleVisibility = NSWindowTitleHidden;
-        win.backgroundColor = [NSColor windowBackgroundColor];
+        if (@available(macOS 10.15, *)) {
+            win.backgroundColor = [NSColor colorWithName:nil dynamicProvider:^NSColor * _Nonnull(NSAppearance * _Nonnull appearance) {
+                NSAppearanceName best = [appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]];
+                if ([best isEqualToString:NSAppearanceNameDarkAqua]) {
+                    return [NSColor colorWithSRGBRed:17.0/255.0 green:22.0/255.0 blue:31.0/255.0 alpha:1.0];
+                }
+                return [NSColor colorWithSRGBRed:245.0/255.0 green:247.0/255.0 blue:251.0/255.0 alpha:1.0];
+            }];
+        } else {
+            win.backgroundColor = [NSColor windowBackgroundColor];
+        }
         win.releasedWhenClosed = NO;
-        win.minSize = NSMakeSize(540, 420);
+        win.minSize = NSMakeSize(560, 440);
         win.delegate = ctrl;
 
         WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
@@ -715,6 +795,11 @@ void linzhuoMacRun(const char *launchURL, const uint8_t *iconPNG, size_t iconLen
 
         WKWebView *wv = [[WKWebView alloc] initWithFrame:win.contentView.bounds configuration:cfg];
         wv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        @try {
+            [wv setValue:@NO forKey:@"drawsBackground"];
+        } @catch (NSException *e) {
+            (void)e;
+        }
         wv.UIDelegate = ctrl;
         wv.navigationDelegate = ctrl;
         [win.contentView addSubview:wv];
@@ -722,6 +807,7 @@ void linzhuoMacRun(const char *launchURL, const uint8_t *iconPNG, size_t iconLen
         win.webView = wv;
         ctrl.window = win;
         ctrl.webView = wv;
+        [ctrl scheduleLayoutTrafficLights];
 
         // Local monitor catches custom switch shortcuts even if Accessibility isn't granted yet.
         ctrl.localKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskKeyDown | NSEventMaskKeyUp)
@@ -757,6 +843,7 @@ void linzhuoMacRun(const char *launchURL, const uint8_t *iconPNG, size_t iconLen
 
         if (!startMinimized) {
             [win makeKeyAndOrderFront:nil];
+            [ctrl scheduleLayoutTrafficLights];
             [NSApp activateIgnoringOtherApps:YES];
         }
 

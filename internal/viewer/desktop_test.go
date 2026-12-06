@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -141,5 +142,49 @@ func TestWebAssetsAvoidSafari15MissingAPIs(t *testing.T) {
 	}
 	if !foundCompat {
 		t.Fatal("web/compat.js missing from embedded viewer assets")
+	}
+}
+
+// Guard against macOS WKWebView / Safari 15 visual regressions in styles.css:
+// undefined CSS custom properties, unprefixed backdrop-filter / user-select,
+// and missing -webkit-appearance reset on native form controls.
+func TestWebStylesMacOSWebKitParity(t *testing.T) {
+	raw, err := fs.ReadFile(assets, "web/styles.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := string(raw)
+
+	defRe := regexp.MustCompile(`(--[a-zA-Z0-9_-]+)\s*:`)
+	useRe := regexp.MustCompile(`var\(\s*(--[a-zA-Z0-9_-]+)`)
+	defined := make(map[string]bool)
+	for _, m := range defRe.FindAllStringSubmatch(css, -1) {
+		defined[m[1]] = true
+	}
+	for _, m := range useRe.FindAllStringSubmatch(css, -1) {
+		if !defined[m[1]] {
+			t.Errorf("styles.css references undefined CSS variable %s", m[1])
+		}
+	}
+
+	if !strings.Contains(css, "-webkit-appearance: none") {
+		t.Error("styles.css must reset -webkit-appearance: none for macOS WebKit form controls")
+	}
+
+	// Every rule block containing unprefixed backdrop-filter or user-select must include the -webkit- prefix.
+	blocks := strings.Split(css, "}")
+	for _, block := range blocks {
+		body := block
+		if idx := strings.LastIndex(block, "{"); idx >= 0 {
+			body = block[idx+1:]
+		}
+		hasUnprefixedBackdrop := regexp.MustCompile(`(^|[;\s])backdrop-filter\s*:`).MatchString(body)
+		if hasUnprefixedBackdrop && !strings.Contains(body, "-webkit-backdrop-filter:") {
+			t.Errorf("styles.css block uses backdrop-filter without -webkit-backdrop-filter: %q", strings.TrimSpace(block))
+		}
+		hasUnprefixedSelect := regexp.MustCompile(`(^|[;\s])user-select\s*:`).MatchString(body)
+		if hasUnprefixedSelect && !strings.Contains(body, "-webkit-user-select:") {
+			t.Errorf("styles.css block uses user-select without -webkit-user-select: %q", strings.TrimSpace(block))
+		}
 	}
 }

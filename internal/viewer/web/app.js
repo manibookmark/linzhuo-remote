@@ -23,6 +23,11 @@ const workspace = document.querySelector("#workspace");
 const form = document.querySelector("#connection-form");
 const inviteField = document.querySelector("#invite");
 const presetField = document.querySelector("#preset");
+const presetPicker = document.querySelector("#preset-picker");
+const presetTrigger = document.querySelector("#preset-trigger");
+const presetTriggerText = document.querySelector("#preset-trigger-text");
+const presetMenu = document.querySelector("#preset-menu");
+const presetOptions = [...document.querySelectorAll(".quality-opt[data-value]")];
 const connectButton = document.querySelector("#connect");
 const sessionBar = document.querySelector("#session-bar");
 const sessionTabs = document.querySelector("#session-tabs");
@@ -40,6 +45,7 @@ const shortcutSwitch = document.querySelector("#shortcut-switch");
 const shortcutSwitchKeys = document.querySelector("#shortcut-switch-keys");
 const switchFeedback = document.querySelector("#switch-feedback");
 const shortcutMic = document.querySelector("#shortcut-mic");
+const shortcutMicKeys = document.querySelector("#shortcut-mic-keys");
 const shortcutMicLabel = document.querySelector("#shortcut-mic-label");
 const shortcutClipKeys = document.querySelector("#shortcut-clip-keys");
 const stats = document.querySelector("#stats");
@@ -96,8 +102,13 @@ window.addEventListener("unhandledrejection", (ev) => {
   const detail = reason instanceof Error ? (reason.stack || reason.message) : String(reason || "unhandled rejection");
   logClient("js-error", String(detail).slice(0, 400), "", "error");
 });
-if (shortcutClipKeys && isMacViewer()) {
-  shortcutClipKeys.textContent = "Cmd+C/V";
+if (isMacViewer()) {
+  if (shortcutClipKeys) {
+    shortcutClipKeys.textContent = "Cmd+C/V";
+  }
+  if (shortcutMicKeys) {
+    shortcutMicKeys.textContent = "Ctrl+Option+M";
+  }
 }
 
 const fullscreen = makeFullscreen({
@@ -1865,6 +1876,26 @@ window.addEventListener("pagehide", () => {
   }
 });
 
+function syncPresetPicker() {
+  const val = presetField?.value || "auto";
+  const matched = presetOptions.find((opt) => opt.dataset.value === val) || presetOptions[0];
+  for (const opt of presetOptions) {
+    opt.setAttribute("aria-selected", String(opt === matched));
+  }
+  if (presetTriggerText && matched) {
+    const main = matched.querySelector(".quality-opt-main");
+    presetTriggerText.textContent = main ? main.textContent : (PRESET_NAMES[val] || "自动（推荐）");
+  }
+}
+
+function setPresetMenuOpen(open) {
+  if (!presetMenu || !presetTrigger) {
+    return;
+  }
+  presetMenu.hidden = !open;
+  presetTrigger.setAttribute("aria-expanded", String(Boolean(open)));
+}
+
 try {
   const savedPreset = localStorage.getItem("linzhuo.preset.v2");
   if (savedPreset && [...presetField.options].some((opt) => opt.value === savedPreset)) {
@@ -1873,7 +1904,10 @@ try {
 } catch {
   // Ignore unavailable storage.
 }
+syncPresetPicker();
+
 presetField.addEventListener("change", () => {
+  syncPresetPicker();
   try {
     localStorage.setItem("linzhuo.preset.v2", presetField.value);
   } catch {
@@ -1881,13 +1915,60 @@ presetField.addEventListener("change", () => {
   }
 });
 
-window.addEventListener("error", (event) => {
-  logClient("js-error", `${event.message || "unknown"} at ${event.filename || ""}:${event.lineno || 0}`, active?.name || "", "error");
-});
-window.addEventListener("unhandledrejection", (event) => {
-  const reason = event.reason instanceof Error ? (event.reason.stack || event.reason.message) : String(event.reason || "rejected");
-  logClient("js-reject", reason, active?.name || "", "error");
-});
+if (presetTrigger && presetMenu) {
+  presetTrigger.addEventListener("click", (event) => {
+    event.stopPropagation();
+    setPresetMenuOpen(presetMenu.hidden);
+  });
+  presetTrigger.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (presetMenu.hidden) {
+        setPresetMenuOpen(true);
+      }
+      const idx = Math.max(0, presetOptions.findIndex((o) => o.dataset.value === presetField.value));
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      const next = presetOptions[(idx + step + presetOptions.length) % presetOptions.length];
+      if (next) {
+        next.focus();
+      }
+    } else if (event.key === "Escape") {
+      setPresetMenuOpen(false);
+    }
+  });
+  for (const opt of presetOptions) {
+    opt.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const nextVal = opt.dataset.value;
+      if (nextVal && presetField.value !== nextVal) {
+        presetField.value = nextVal;
+        presetField.dispatchEvent(new Event("change", { bubbles: true }));
+      } else {
+        syncPresetPicker();
+      }
+      setPresetMenuOpen(false);
+    });
+    opt.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setPresetMenuOpen(false);
+        presetTrigger.focus();
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const idx = presetOptions.indexOf(opt);
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        const target = presetOptions[(idx + step + presetOptions.length) % presetOptions.length];
+        target?.focus();
+      }
+    });
+  }
+  document.addEventListener("pointerdown", (event) => {
+    if (!presetMenu.hidden && presetPicker && !presetPicker.contains(event.target)) {
+      setPresetMenuOpen(false);
+    }
+  });
+  window.addEventListener("blur", () => setPresetMenuOpen(false));
+}
 
 initializeDesktop(
   (invite, meta) => connect(invite, meta?.presetOverride || presetField.value, meta),

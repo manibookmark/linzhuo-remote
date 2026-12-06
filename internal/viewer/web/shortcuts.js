@@ -197,7 +197,11 @@ export function shortcutFromEvent(event) {
     meta: Boolean(event.metaKey),
   };
   if (!validSpec(spec)) {
-    return { error: "请配合 Ctrl、Alt 或 Win 键使用（或使用 F1–F12 功能键）" };
+    return {
+      error: isMacShortcutOS()
+        ? "请配合 Ctrl、Option 或 Cmd 键使用（或使用 F1–F12 功能键）"
+        : "请配合 Ctrl、Alt 或 Win 键使用（或使用 F1–F12 功能键）",
+    };
   }
   if (codeToVK(code) === 0) {
     return { error: "暂不支持此按键作为切换快捷键，请换用方向键、字母、数字或方括号等" };

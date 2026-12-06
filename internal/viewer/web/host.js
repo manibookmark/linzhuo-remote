@@ -58,6 +58,9 @@ const rejectButton = document.querySelector("#reject-request");
 const approvalError = document.querySelector("#approval-error");
 const windowControls = document.querySelector("#window-controls");
 const dragRegion = document.querySelector("#title-drag");
+const brandDragRegion = document.querySelector("#brand-drag");
+
+const PENCIL_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>';
 
 const openSettingsBtn = document.querySelector("#open-settings");
 const closeSettingsBtn = document.querySelector("#close-settings");
@@ -364,14 +367,16 @@ function installWindowControls() {
   if (typeof window.lanremoteWindow !== "function") {
     return;
   }
-  if (!dragRegion.dataset.dragBound) {
-    dragRegion.dataset.dragBound = "true";
-    dragRegion.addEventListener("pointerdown", (event) => {
-      if (event.button === 0 && event.isPrimary) {
-        windowAction("drag");
-      }
-    });
-    dragRegion.addEventListener("dblclick", () => windowAction("toggleMaximize"));
+  for (const el of [dragRegion, brandDragRegion]) {
+    if (el && !el.dataset.dragBound) {
+      el.dataset.dragBound = "true";
+      el.addEventListener("pointerdown", (event) => {
+        if (event.button === 0 && event.isPrimary) {
+          windowAction("drag");
+        }
+      });
+      el.addEventListener("dblclick", () => windowAction("toggleMaximize"));
+    }
   }
   if (window.__linzhuoPlatform === "darwin") {
     windowControls.hidden = true;
@@ -467,7 +472,7 @@ function updateDevices(next, forceRender = false) {
     renameBtn.dataset.renameDevice = device.id;
     renameBtn.title = "编辑备注名";
     renameBtn.setAttribute("aria-label", `编辑 ${device.displayName} 的备注名`);
-    renameBtn.textContent = "✎";
+    renameBtn.innerHTML = PENCIL_SVG;
 
     item.append(button, renameBtn);
     cards.append(item);
@@ -636,11 +641,11 @@ function render() {
       }
       if (macPermScreenState) {
         macPermScreenState.textContent = !scrKnown ? "检测中" : (scrOk ? "已授权" : "未授权");
-        macPermScreenState.style.color = !scrKnown ? "var(--muted)" : (scrOk ? "var(--success)" : "var(--warning)");
+        macPermScreenState.dataset.state = !scrKnown ? "checking" : (scrOk ? "ok" : "warn");
       }
       if (macPermAccessState) {
         macPermAccessState.textContent = !accKnown ? "检测中" : (accOk ? "已授权" : "未授权");
-        macPermAccessState.style.color = !accKnown ? "var(--muted)" : (accOk ? "var(--success)" : "var(--warning)");
+        macPermAccessState.dataset.state = !accKnown ? "checking" : (accOk ? "ok" : "warn");
       }
       if (macPermScreenBtn) {
         macPermScreenBtn.textContent = scrOk ? "打开设置" : "弹出系统授权";
@@ -663,16 +668,17 @@ function render() {
           if (missingScreen) missingNames.push("屏幕录制");
           if (missingAccess) missingNames.push("辅助功能");
           if (macPermBannerTitle) {
-            macPermBannerTitle.textContent = `待授予 macOS 权限：${missingNames.join("、")}`;
+            macPermBannerTitle.textContent = `仅被控时需要授权：${missingNames.join("、")}`;
           }
           if (macPermBannerDesc) {
-            macPermBannerDesc.textContent = "仅当其他电脑需要控制这台 Mac 时才需授权。点下方按钮弹出系统提示，点「打开系统偏好设置」勾选「邻桌 Linzhuo」即可。";
+            macPermBannerDesc.textContent = "主控其他电脑无需授权；点击按钮弹出系统提示，在弹窗中点「打开系统偏好设置」勾选即可。";
           }
           if (macPermBannerScreenBtn) {
             macPermBannerScreenBtn.hidden = !missingScreen;
           }
           if (macPermBannerAccessBtn) {
             macPermBannerAccessBtn.hidden = !missingAccess;
+            macPermBannerAccessBtn.className = missingScreen ? "btn-subtle btn-sm" : "btn-primary btn-sm";
           }
         }
       }

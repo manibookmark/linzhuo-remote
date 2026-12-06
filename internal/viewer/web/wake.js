@@ -63,6 +63,9 @@ function showFeedback(message = "", failed = false) {
   }
 }
 
+const PENCIL_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>';
+const CLOSE_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>';
+
 function renderOffline(offline) {
   const labeled = offline.map(([mac, device]) => [
     mac,
@@ -110,7 +113,7 @@ function renderOffline(offline) {
     renameBtn.dataset.wakeAction = "rename";
     renameBtn.title = "编辑备注名";
     renameBtn.setAttribute("aria-label", `编辑离线设备 ${device.displayName} 的备注名`);
-    renameBtn.textContent = "✎";
+    renameBtn.innerHTML = PENCIL_SVG;
 
     const forgetBtn = document.createElement("button");
     forgetBtn.type = "button";
@@ -118,7 +121,7 @@ function renderOffline(offline) {
     forgetBtn.dataset.wakeAction = "forget";
     forgetBtn.title = "移除此记录";
     forgetBtn.setAttribute("aria-label", `移除离线设备 ${device.displayName}`);
-    forgetBtn.textContent = "✕";
+    forgetBtn.innerHTML = CLOSE_SVG;
 
     actions.append(wakeBtn, renameBtn, forgetBtn);
     item.append(icon, info, actions);
