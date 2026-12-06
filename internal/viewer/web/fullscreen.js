@@ -69,12 +69,23 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
     }
   }
 
+  function releaseKeyboardLock() {
+    if (navigator.keyboard && typeof navigator.keyboard.unlock === "function") {
+      try {
+        navigator.keyboard.unlock();
+      } catch {
+        // Ignore browser keyboard unlock errors.
+      }
+    }
+  }
+
   async function restoreWindow() {
+    releaseKeyboardLock();
     if (document.fullscreenElement === screen) {
       try {
         await document.exitFullscreen();
       } catch {
-        onError("无法退出浏览器全屏，请按 Esc 重试");
+        onError("无法退出浏览器全屏，请按 F11 重试");
         return false;
       }
     }
@@ -125,21 +136,27 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
     transitioning = true;
     release();
     try {
-      if (typeof screen.requestFullscreen === "function") {
-        try {
-          await screen.requestFullscreen();
-        } catch {
-          // The desktop shell can still fill the monitor.
-        }
-      }
-      if (requested && typeof window.lanremoteFullscreen === "function") {
+      // Prefer native borderless monitor fullscreen in the desktop app without
+      // invoking the HTML5 Fullscreen API, because Chromium/WebView2 hardcodes
+      // Esc to exit HTML5 fullscreen — breaking Esc inside remote sessions.
+      // Only F11 (or the HUD button / F8) exits native fullscreen.
+      if (typeof window.lanremoteFullscreen === "function") {
         nativeFullscreen = await window.lanremoteFullscreen(true) === true;
         if (!nativeFullscreen) {
           throw new Error("系统未能进入全屏");
         }
+      } else if (typeof screen.requestFullscreen === "function") {
+        await screen.requestFullscreen();
+        if (navigator.keyboard && typeof navigator.keyboard.lock === "function") {
+          try {
+            await navigator.keyboard.lock(["Escape"]);
+          } catch {
+            // Optional browser Keyboard Lock API; fallback gracefully if unavailable.
+          }
+        }
       }
       if (requested) {
-        const mode = document.fullscreenElement === screen ? "document" : nativeFullscreen && "native";
+        const mode = nativeFullscreen ? "native" : (document.fullscreenElement === screen ? "document" : "");
         if (!mode) {
           throw new Error("当前环境无法进入全屏");
         }
@@ -179,6 +196,7 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
     const fullscreen = document.fullscreenElement === screen;
     if (!fullscreen && documentFullscreen) {
       documentFullscreen = false;
+      releaseKeyboardLock();
       void leave();
     } else {
       documentFullscreen = fullscreen;
