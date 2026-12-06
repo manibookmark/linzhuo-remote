@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
+	"github.com/pion/webrtc/v4"
 
 	"lanremote/internal/capture"
 	"lanremote/internal/input"
@@ -137,4 +138,127 @@ func TestChooseAutoProfile(t *testing.T) {
 	// Log live display/GPU probe on the local host.
 	w, h, gpu := capture.PrimaryDisplayInfo()
 	t.Logf("PrimaryDisplayInfo: %dx%d gpu=%q", w, h, gpu)
+}
+
+func TestInjectPlayoutDelayZeroMatchesPionAndZeroAlloc(t *testing.T) {
+	base := &rtp.Packet{
+		Header: rtp.Header{
+			Version:        2,
+			PayloadType:    96,
+			Marker:         true,
+			SequenceNumber: 42123,
+			Timestamp:      987654321,
+			SSRC:           0x11223344,
+		},
+		Payload: bytes.Repeat([]byte{0x65, 0x88, 0x99, 0xaa}, 250),
+	}
+	raw, err := base.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Reference output via Pion's Unmarshal + SetExtension + Marshal.
+	var ref rtp.Packet
+	if err := ref.Unmarshal(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := ref.SetExtension(5, playoutDelayZero); err != nil {
+		t.Fatal(err)
+	}
+	want, err := ref.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	buf := make([]byte, 0, len(raw)+16)
+	got, ok := injectPlayoutDelayZero(buf, raw, 5)
+	if !ok {
+		t.Fatal("injectPlayoutDelayZero returned ok=false")
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("injected RTP mismatch:\ngot  %x\nwant %x", got[:32], want[:32])
+	}
+
+	// Verify steady-state hot path performs 0 heap allocations.
+	allocs := testing.AllocsPerRun(1000, func() {
+		var ok bool
+		buf, ok = injectPlayoutDelayZero(buf, raw, 5)
+		if !ok {
+			t.Fatal("unexpected fallback")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("injectPlayoutDelayZero allocated %.2f times/op, want 0", allocs)
+	}
+}
+
+func TestSelectH264Profile(t *testing.T) {
+	makeOffer := func(fmtps ...string) webrtc.SessionDescription {
+		var lines []string
+		lines = append(lines,
+			"v=0",
+			"o=- 0 2 IN IP4 127.0.0.1",
+			"s=-",
+			"t=0 0",
+			"m=video 9 UDP/TLS/RTP/SAVPF 102 104 106",
+			"c=IN IP4 0.0.0.0",
+			"a=rtpmap:102 H264/90000",
+			"a=rtpmap:104 H264/90000",
+			"a=rtpmap:106 H264/90000",
+		)
+		for _, f := range fmtps {
+			lines = append(lines, "a=fmtp:"+f)
+		}
+		return webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: strings.Join(lines, "\r\n") + "\r\n"}
+	}
+
+	prefix, profile := selectH264Profile(makeOffer(
+		"102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+		"104 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f",
+		"106 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f",
+	))
+	if prefix != "6400" || profile != "high" {
+		t.Fatalf("high offer -> (%q, %q), want (6400, high)", prefix, profile)
+	}
+
+	prefix, profile = selectH264Profile(makeOffer(
+		"102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+		"104 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f",
+	))
+	if prefix != "4d00" || profile != "main" {
+		t.Fatalf("main offer -> (%q, %q), want (4d00, main)", prefix, profile)
+	}
+
+	prefix, profile = selectH264Profile(makeOffer(
+		"102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+	))
+	if prefix != "42e0" || profile != "baseline" {
+		t.Fatalf("baseline offer -> (%q, %q), want (42e0, baseline)", prefix, profile)
+	}
+}
+
+func TestHandleVisibilityPauseAndResume(t *testing.T) {
+	canceled := false
+	s := &session{
+		ctx:           context.Background(),
+		bgWake:        make(chan struct{}, 1),
+		captureCancel: func() { canceled = true },
+	}
+	if !s.handleVisibility("visibility", []byte(`{"type":"visibility","hidden":true}`)) {
+		t.Fatal("visibility hidden=true was not handled")
+	}
+	if !s.bgPaused || !canceled {
+		t.Fatalf("expected bgPaused=true and capture canceled, got bgPaused=%v canceled=%v", s.bgPaused, canceled)
+	}
+	if !s.handleVisibility("visibility", []byte(`{"type":"visibility","hidden":false}`)) {
+		t.Fatal("visibility hidden=false was not handled")
+	}
+	if s.bgPaused {
+		t.Fatal("expected bgPaused=false after resume")
+	}
+	select {
+	case <-s.bgWake:
+	default:
+		t.Fatal("expected bgWake notification on resume")
+	}
 }

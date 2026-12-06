@@ -306,8 +306,8 @@ func (h *host) connect(w http.ResponseWriter, r *http.Request) {
 	viewerW, viewerH := parseScreenHeader(r.Header.Get("X-Linzhuo-Screen"))
 	ctx, cancel := context.WithCancel(h.ctx)
 	s := &session{host: h, id: rand.Text(), ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		connected: make(chan struct{}), control: make(chan *webrtc.DataChannel, 1), source: source, token: token,
-		preset: request.Preset, viewerW: viewerW, viewerH: viewerH}
+		connected: make(chan struct{}), control: make(chan *webrtc.DataChannel, 1), bgWake: make(chan struct{}, 1),
+		source: source, token: token, preset: request.Preset, viewerW: viewerW, viewerH: viewerH}
 	s.viewerRTTMs.Store(-1)
 	s.viewerDecMs.Store(-1)
 	h.mu.Lock()
@@ -346,7 +346,7 @@ func (h *host) connect(w http.ResponseWriter, r *http.Request) {
 	h.active = s
 	h.mu.Unlock()
 
-	answer, err := s.negotiate(r.Context(), request.Offer, config)
+	answer, err := s.negotiate(r.Context(), request.Offer, &config)
 	if err != nil {
 		h.logger.Printf("连接协商失败: %v", err)
 		s.close()

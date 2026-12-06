@@ -71,10 +71,14 @@ type session struct {
 	viewerW         int
 	viewerH         int
 	preset          string
+	h264Profile     string
 	qualityMu       sync.Mutex
 	qualityReq      string
+	bgPaused        bool
+	bgWake          chan struct{}
 	captureCancel   context.CancelFunc
 	playoutDelayExt uint8
+	rtpBuf          []byte
 }
 
 const playoutDelayURI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
@@ -91,11 +95,63 @@ type videoRTCPStats struct {
 	rrJitter atomic.Uint32
 }
 
-func h264CodecLine(config capture.Config) string {
-	return fmt.Sprintf("level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e0%02x", config.H264Level)
+func selectH264Profile(offer webrtc.SessionDescription) (prefix, ffmpegProfile string) {
+	parsed, err := offer.Unmarshal()
+	if err != nil {
+		return "42e0", "baseline"
+	}
+	for _, m := range parsed.MediaDescriptions {
+		if m.MediaName.Media != "video" {
+			continue
+		}
+		h264PTs := make(map[string]bool)
+		for _, attr := range m.Attributes {
+			if attr.Key != "rtpmap" {
+				continue
+			}
+			pt, rest, ok := strings.Cut(attr.Value, " ")
+			if ok && strings.HasPrefix(strings.ToLower(rest), "h264/") {
+				h264PTs[pt] = true
+			}
+		}
+		hasHigh, hasMain := false, false
+		for _, attr := range m.Attributes {
+			if attr.Key != "fmtp" {
+				continue
+			}
+			pt, params, ok := strings.Cut(attr.Value, " ")
+			if !ok || !h264PTs[pt] {
+				continue
+			}
+			low := strings.ToLower(params)
+			if !strings.Contains(low, "packetization-mode=1") {
+				continue
+			}
+			if strings.Contains(low, "profile-level-id=6400") {
+				hasHigh = true
+			} else if strings.Contains(low, "profile-level-id=4d00") {
+				hasMain = true
+			}
+		}
+		if hasHigh {
+			return "6400", "high"
+		}
+		if hasMain {
+			return "4d00", "main"
+		}
+		return "42e0", "baseline"
+	}
+	return "42e0", "baseline"
 }
 
-func (s *session) negotiate(parent context.Context, offer webrtc.SessionDescription, config capture.Config) (webrtc.SessionDescription, error) {
+func h264CodecLine(profilePrefix string, level int) string {
+	if profilePrefix == "" {
+		profilePrefix = "42e0"
+	}
+	return fmt.Sprintf("level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=%s%02x", profilePrefix, level)
+}
+
+func (s *session) negotiate(parent context.Context, offer webrtc.SessionDescription, config *capture.Config) (webrtc.SessionDescription, error) {
 	var empty webrtc.SessionDescription
 	pc, err := s.host.api.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
@@ -116,10 +172,19 @@ func (s *session) negotiate(parent context.Context, offer webrtc.SessionDescript
 	if err := pc.SetRemoteDescription(offer); err != nil {
 		return empty, err
 	}
+	profilePrefix, ffmpegProfile := selectH264Profile(offer)
+	s.h264Profile = ffmpegProfile
+	if config != nil {
+		config.H264Profile = ffmpegProfile
+	}
+	level := 0
+	if config != nil {
+		level = config.H264Level
+	}
 	codec := webrtc.RTPCodecCapability{
 		MimeType:    webrtc.MimeTypeH264,
 		ClockRate:   90000,
-		SDPFmtpLine: h264CodecLine(config),
+		SDPFmtpLine: h264CodecLine(profilePrefix, level),
 	}
 	s.track, err = webrtc.NewTrackLocalStaticRTP(codec, "desktop", "lanremote")
 	if err != nil {
@@ -182,7 +247,8 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 				HostLink        string `json:"hostLink"`
 				LiveQuality     bool   `json:"liveQuality"`
 				ServiceMode     bool   `json:"serviceMode,omitempty"`
-			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, micAvailable, micDevice, micProblem, string(s.host.link), true, capture.IsRunningAsSystem()}
+				BackgroundPause bool   `json:"backgroundPause,omitempty"`
+			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, micAvailable, micDevice, micProblem, string(s.host.link), true, capture.IsRunningAsSystem(), true}
 			payload, _ := json.Marshal(capabilities)
 			_ = channel.SendText(string(payload))
 			s.controlDC.Store(channel)
@@ -205,6 +271,7 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 				s.handleAudio(channel, header.Type, len(message.Data)) ||
 				s.handleMic(channel, header.Type, len(message.Data)) ||
 				s.handleQuality(header.Type, message.Data) ||
+				s.handleVisibility(header.Type, message.Data) ||
 				s.handleTelemetry(header.Type, message.Data) {
 				return
 			}
@@ -288,7 +355,7 @@ func (s *session) logNegotiatedVideo(desc webrtc.SessionDescription) {
 				}
 			}
 		}
-		s.host.logger.Printf("[video-sdp] from=%s h264=%d rtx=%d playoutDelayExt=%d fb=[%s]", s.source, len(h264), len(rtx), s.playoutDelayExt, strings.Join(fb, ","))
+		s.host.logger.Printf("[video-sdp] from=%s profile=%s h264=%d rtx=%d playoutDelayExt=%d fb=[%s]", s.source, s.h264Profile, len(h264), len(rtx), s.playoutDelayExt, strings.Join(fb, ","))
 		return
 	}
 }
@@ -405,6 +472,49 @@ func (s *session) handleQuality(msgType string, data []byte) bool {
 	s.qualityMu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	return true
+}
+
+func (s *session) handleVisibility(msgType string, data []byte) bool {
+	if msgType != "visibility" {
+		return false
+	}
+	if len(data) > 512 {
+		return true
+	}
+	var req struct {
+		Hidden bool `json:"hidden"`
+	}
+	if json.Unmarshal(data, &req) != nil {
+		return true
+	}
+	s.qualityMu.Lock()
+	if s.bgPaused == req.Hidden {
+		s.qualityMu.Unlock()
+		return true
+	}
+	s.bgPaused = req.Hidden
+	cancel := s.captureCancel
+	wake := s.bgWake
+	s.qualityMu.Unlock()
+	if req.Hidden {
+		if s.host != nil && s.host.logger != nil {
+			s.host.logger.Printf("[video] 主控端会话已切入后台，暂停画面采集以释放 GPU/CPU 与局域网带宽")
+		}
+		if cancel != nil {
+			cancel()
+		}
+	} else {
+		if s.host != nil && s.host.logger != nil {
+			s.host.logger.Printf("[video] 主控端会话已切回前台，立即恢复画面采集")
+		}
+		if wake != nil {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
 	}
 	return true
 }
@@ -597,6 +707,7 @@ func (s *session) run(config capture.Config) {
 					vddAttached = true
 					if autoMode {
 						if refreshed, pErr := s.host.profile(currentPreset); pErr == nil {
+							refreshed.H264Profile = s.h264Profile
 							config = refreshed
 						}
 					}
@@ -631,6 +742,26 @@ func (s *session) run(config capture.Config) {
 	for {
 		captureCtx, cancelCapture := context.WithCancel(s.ctx)
 		s.qualityMu.Lock()
+		if s.bgPaused {
+			s.qualityMu.Unlock()
+			cancelCapture()
+			select {
+			case <-s.ctx.Done():
+			case <-s.bgWake:
+			}
+			if s.ctx.Err() != nil {
+				break
+			}
+			lastLog = time.Now()
+			winPkts, winBytes, winFrames, winGaps = 0, 0, 0, 0
+			prevNack = s.rtcpStats.nack.Load()
+			prevPLI = s.rtcpStats.pli.Load()
+			prevFIR = s.rtcpStats.fir.Load()
+			prevRR = s.rtcpStats.rrCount.Load()
+			freezeBaseline, dropBaseline = false, false
+			controller.warmupEnd = time.Now().Add(4 * time.Second)
+			continue
+		}
 		pendingEarly := s.qualityReq
 		if pendingEarly != "" {
 			s.qualityReq = ""
@@ -641,6 +772,9 @@ func (s *session) run(config capture.Config) {
 		if pendingEarly != "" {
 			cancelCapture()
 			if nextBase, pErr := s.host.profile(pendingEarly); pErr == nil {
+				nextBase.H264Profile = s.h264Profile
+				nextBase.VirtualTarget = virtualTarget
+				nextBase.VDDAttached = vddAttached
 				currentPreset = pendingEarly
 				autoMode = isAutoPreset(currentPreset)
 				baseConfig = nextBase
@@ -753,6 +887,7 @@ func (s *session) run(config capture.Config) {
 		s.captureCancel = nil
 		pendingPreset := s.qualityReq
 		s.qualityReq = ""
+		pausedNow := s.bgPaused
 		s.qualityMu.Unlock()
 
 		if s.ctx.Err() != nil {
@@ -760,6 +895,9 @@ func (s *session) run(config capture.Config) {
 		}
 		if pendingPreset != "" {
 			if nextBase, pErr := s.host.profile(pendingPreset); pErr == nil {
+				nextBase.H264Profile = s.h264Profile
+				nextBase.VirtualTarget = virtualTarget
+				nextBase.VDDAttached = vddAttached
 				currentPreset = pendingPreset
 				autoMode = isAutoPreset(currentPreset)
 				baseConfig = nextBase
@@ -772,6 +910,9 @@ func (s *session) run(config capture.Config) {
 				s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, 0, 0, "手动切换画质")
 				continue
 			}
+		}
+		if pausedNow {
+			continue
 		}
 		if nextAdaptCfg == nil {
 			break
@@ -787,9 +928,45 @@ func (s *session) run(config capture.Config) {
 	}
 }
 
+// injectPlayoutDelayZero inserts a 3-byte RFC 5285 one-byte playout-delay=0/0
+// header extension directly into a raw RTP packet without heap allocations when
+// the input packet has no existing extension header (always true for FFmpeg RTP).
+func injectPlayoutDelayZero(dst, raw []byte, extID uint8) ([]byte, bool) {
+	if extID < 1 || extID > 14 || len(raw) < 12 || raw[0]>>6 != 2 || raw[0]&0x10 != 0 {
+		return dst, false
+	}
+	hdrLen := 12 + int(raw[0]&0x0f)*4
+	if len(raw) < hdrLen {
+		return dst, false
+	}
+	outLen := len(raw) + 8
+	if cap(dst) < outLen {
+		dst = make([]byte, outLen)
+	} else {
+		dst = dst[:outLen]
+	}
+	copy(dst[:hdrLen], raw[:hdrLen])
+	dst[0] |= 0x10
+	dst[hdrLen+0] = 0xBE
+	dst[hdrLen+1] = 0xDE
+	dst[hdrLen+2] = 0x00
+	dst[hdrLen+3] = 0x01
+	dst[hdrLen+4] = (extID << 4) | 2
+	dst[hdrLen+5] = 0x00
+	dst[hdrLen+6] = 0x00
+	dst[hdrLen+7] = 0x00
+	copy(dst[hdrLen+8:], raw[hdrLen:])
+	return dst, true
+}
+
 func (s *session) writeVideoPacket(raw []byte) error {
 	if s.playoutDelayExt == 0 {
 		_, err := s.track.Write(raw)
+		return err
+	}
+	if out, ok := injectPlayoutDelayZero(s.rtpBuf, raw, s.playoutDelayExt); ok {
+		s.rtpBuf = out
+		_, err := s.track.Write(out)
 		return err
 	}
 	var pkt rtp.Packet

@@ -31,8 +31,9 @@ type Config struct {
 	Width       int
 	Height      int
 	FPS         int
-	BitrateKbps   int
+	BitrateKbps    int
 	H264Level      int
+	H264Profile    string
 	VirtualTarget  DisplayModeSpec
 	VDDAttached    bool
 	nativeSize     bool

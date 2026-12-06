@@ -20,7 +20,7 @@ func encoderCandidates(platform string) map[string][]encoderSettings {
 	switch platform {
 	case "windows":
 		nvenc := encoderSettings{name: "h264_nvenc", options: []string{
-			"-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-delay", "0", "-rc-lookahead", "0", "-forced-idr", "1",
+			"-preset", "p2", "-tune", "ull", "-zerolatency", "1", "-delay", "0", "-rc-lookahead", "0", "-forced-idr", "1",
 		}}
 		qsv := encoderSettings{name: "h264_qsv", options: []string{
 			"-preset", "veryfast", "-async_depth", "1", "-look_ahead", "0",
@@ -112,11 +112,14 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 		args = append(args, "-f", "avfoundation", "-framerate", fps, "-capture_cursor", "1", "-pixel_format", "nv12",
 			"-i", "Capture screen "+config.Display+":none", "-map", "0:v:0", "-vf", scale)
 	}
-	profile := "baseline"
-	if encoder.name == "h264_amf" {
+	profile := config.H264Profile
+	if profile == "" {
+		profile = "baseline"
+	}
+	if encoder.name == "h264_amf" && profile == "baseline" {
 		profile = "constrained_baseline"
 	}
-	gop := strconv.Itoa(min(max(config.FPS*3, 60), 180))
+	gop := strconv.Itoa(min(max(config.FPS*6, 120), 360))
 	args = append(args,
 		"-an", "-c:v", encoder.name, "-profile:v", profile,
 		"-bf", "0", "-g", gop,
@@ -124,9 +127,9 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 	vbvBuf := strconv.Itoa(max(config.BitrateKbps/3, 1500)) + "k"
 	switch encoder.name {
 	case "h264_nvenc":
-		// Low-latency VBR+CQ: static desktops drop from 4-11 Mbps CBR flooding to
-		// ~1 Mbps while motion still ramps up to the cap.
-		args = append(args, "-rc", "vbr", "-cq", "24", "-b:v", "0", "-maxrate", bitrate, "-bufsize", vbvBuf)
+		// Low-latency VBR+CQ: static desktops drop to low bitrate while
+		// text/UI stay crisp (CQ 21) and motion ramps cleanly up to maxrate.
+		args = append(args, "-rc", "vbr", "-cq", "21", "-b:v", "0", "-maxrate", bitrate, "-bufsize", vbvBuf)
 	case "h264_amf":
 		average := strconv.Itoa(max(config.BitrateKbps*3/5, 1000)) + "k"
 		args = append(args, "-rc", "vbr_latency", "-b:v", average, "-maxrate", bitrate, "-bufsize", vbvBuf)

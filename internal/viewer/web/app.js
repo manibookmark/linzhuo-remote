@@ -572,7 +572,42 @@ function showHome(message = "") {
   if (message) {
     showError(message);
   }
+  syncSessionVisibility();
   renderSessionTabs();
+}
+
+const BG_PAUSE_DELAY_MS = 8000;
+
+function syncSessionVisibility() {
+  const pageHidden = document.visibilityState === "hidden";
+  for (const s of sessions.values()) {
+    const shouldBeHidden = s !== active || remote.hidden || pageHidden;
+    if (!shouldBeHidden) {
+      if (s.bgPauseTimer) {
+        clearTimeout(s.bgPauseTimer);
+        s.bgPauseTimer = 0;
+      }
+      if (s.bgPaused) {
+        s.bgPaused = false;
+        send(s.control, { type: "visibility", hidden: false });
+      }
+      if (s.video?.paused && s.stream) {
+        void s.video.play().catch(() => {});
+      }
+    } else if (s.backgroundPauseSupported && !s.bgPaused && !s.bgPauseTimer && s.control?.readyState === "open") {
+      s.bgPauseTimer = setTimeout(() => {
+        s.bgPauseTimer = 0;
+        if (!sessions.has(s.key)) {
+          return;
+        }
+        const stillHidden = s !== active || remote.hidden || document.visibilityState === "hidden";
+        if (stillHidden && !s.bgPaused && s.control?.readyState === "open") {
+          s.bgPaused = true;
+          send(s.control, { type: "visibility", hidden: true });
+        }
+      }, BG_PAUSE_DELAY_MS);
+    }
+  }
 }
 
 function activateSession(session) {
@@ -618,6 +653,7 @@ function activateSession(session) {
   attachAudio(session);
 
   sizePicture();
+  syncSessionVisibility();
   renderSessionTabs();
   if (canCapture() && document.hasFocus()) {
     captureInput();
@@ -690,6 +726,7 @@ function endSession(session, message = "", focus = true, notifyHost = true) {
   }
   clearTimeout(session.setupTimer);
   clearTimeout(session.recoveryTimer);
+  clearTimeout(session.bgPauseTimer);
   clearInterval(session.statsTimer);
   session.abort.abort();
   session.peer.close();
@@ -755,6 +792,9 @@ function enableInputWhenReady(session) {
 }
 
 async function updateStats(session) {
+  if (session.bgPaused) {
+    return;
+  }
   let report;
   try {
     report = await session.peer.getStats();
@@ -1043,9 +1083,11 @@ function monitorSession(session) {
           }
           session.liveQualitySupported = message.liveQuality === true;
           session.serviceMode = message.serviceMode === true;
+          session.backgroundPauseSupported = message.backgroundPause === true;
           session.positionedWheel = message.positionedWheel === true;
           session.filesSupported = message.files === true;
           session.fileReceiveSupported = message.fileReceive === true;
+          syncSessionVisibility();
           if (active === session) {
             renderQualityHud(session);
             updateFiles(session, { supported: session.filesSupported });
@@ -1152,6 +1194,9 @@ async function connect(invite, preset, meta = {}) {
     autoMode: preset === "auto" || preset === "auto-wifi",
     liveQualitySupported: false,
     serviceMode: false,
+    backgroundPauseSupported: false,
+    bgPaused: false,
+    bgPauseTimer: 0,
     bitrateLevel: 0,
     perfLevel: 0,
     rawName: deriveName(invite, meta.rawName || meta.name),
@@ -1444,6 +1489,7 @@ form.addEventListener("submit", (event) => {
 });
 
 new ResizeObserver(sizePicture).observe(screen);
+document.addEventListener("visibilitychange", syncSessionVisibility);
 stats?.addEventListener("click", () => {
   telemetryVisible = !telemetryVisible;
   syncTelemetry(active);
