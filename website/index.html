@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="邻桌 Linzhuo 是开源的 Windows 与 macOS 局域网远控软件。自动发现附近电脑，对方允许后直接连接，支持双向音视频、键鼠、全屏、剪贴板和文件传输。">
+  <meta name="description" content="邻桌 Linzhuo 是 MIT 开源的 Windows 与 macOS 纯局域网远控软件。免账号、不经云端中转，自动发现附近电脑，支持 4K60 硬件零拷贝编码、多机快切、双向语音、跨设备复制文件、无头虚拟屏与 Win/Mac 跨系统键鼠映射。">
   <meta name="theme-color" content="#f5f8ff">
   <meta property="og:title" content="邻桌 Linzhuo · 开源局域网远控">
-  <meta property="og:description" content="两台电脑打开邻桌，选中对方，同意后直接控制。">
+  <meta property="og:description" content="免账号、纯局域网直连的 Windows / macOS 开源远控。支持 4K60 零拷贝硬编、多机快切、双向语音与跨系统键鼠映射。">
   <meta property="og:image" content="https://lz.zj-ai.cn/assets/linzhuo-app-icon.png">
   <meta property="og:url" content="https://lz.zj-ai.cn/">
-  <title>邻桌 Linzhuo · 开源局域网远控</title>
+  <title>邻桌 Linzhuo · 开源局域网远控（Windows / macOS）</title>
   <link rel="canonical" href="https://lz.zj-ai.cn/">
   <link rel="icon" type="image/png" href="./assets/linzhuo-app-icon.png">
   <link rel="stylesheet" href="./styles.css">
@@ -23,6 +23,7 @@
         <span class="brand-wordmark"><span class="brand-cn">邻桌</span><span class="brand-en" lang="en">Linzhuo</span></span>
       </a>
       <nav aria-label="主导航">
+        <a href="#features">核心特性</a>
         <a href="#guide">使用方法</a>
         <a href="#faq">常见问题</a>
         <a class="nav-source" href="https://github.com/manibookmark/linzhuo-remote">GitHub</a>
@@ -33,15 +34,20 @@
   <main id="main">
     <section class="hero wrap" aria-labelledby="hero-title">
       <div class="hero-copy">
-        <p class="category">开源局域网远控</p>
+        <p class="category">MIT 开源 · 免账号 · 纯局域网直连</p>
         <h1 id="hero-title">同一个局域网，<br><span>电脑就在邻桌。</span></h1>
-        <p class="hero-description">两台电脑打开邻桌，在「附近设备」选择对方，对方同意后就能远程操作。</p>
+        <p class="hero-description">面向 Windows 与 macOS 的开源局域网远控。不经云端中转、无速率与时长限制，支持 4K60 零拷贝硬编、多机快捷键瞬切、双向语音、跨设备复制文件与 Win/Mac 键位映射。</p>
         <div class="hero-actions">
           <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.8.7-windows-x64-setup.exe">下载 Windows 版</a>
           <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.8.7-macos-universal.dmg">下载 macOS 版</a>
           <a class="button button-secondary" href="https://github.com/manibookmark/linzhuo-remote">查看源代码</a>
         </div>
-        <p class="release-meta">v0.8.7 <span aria-hidden="true">·</span> Windows x64 (.exe) <span aria-hidden="true">·</span> macOS 12+ 通用版 Apple Silicon / Intel (.dmg)</p>
+        <p class="release-meta">
+          v0.8.7 <span aria-hidden="true">·</span>
+          Windows x64 安装版（16 MB） / <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.8.7-windows-x64.exe">绿色单文件版</a> <span aria-hidden="true">·</span>
+          macOS 12+ Apple Silicon &amp; Intel 通用版（31 MB） <span aria-hidden="true">·</span>
+          <a href="https://yl.zj-ai.cn/linzhuo/downloads/SHA256SUMS.txt">SHA-256</a>
+        </p>
       </div>
 
       <figure class="product-preview">
@@ -57,47 +63,90 @@
             <div class="mock-content">
               <div class="mock-heading">
                 <strong>附近设备</strong>
-                <span class="mock-ready">准备就绪</span>
+                <span class="mock-ready">局域网直连就绪</span>
               </div>
               <div class="mock-device">
                 <span class="mock-device-icon"></span>
-                <div><strong>书房电脑</strong><small>Windows</small></div>
+                <div><strong>书房台式机</strong><small>Windows · 已接有线网</small></div>
                 <span class="mock-connect">连接</span>
               </div>
               <div class="mock-device mock-device-secondary">
                 <span class="mock-device-icon"></span>
-                <div><strong>工作 MacBook</strong><small>macOS</small></div>
+                <div><strong>工作 MacBook</strong><small>macOS · 跨系统键位映射</small></div>
                 <span class="mock-connect">连接</span>
               </div>
-              <div class="mock-quality"><span>画质</span><span>自动（推荐）</span></div>
+              <div class="mock-quality">
+                <span>画质</span>
+                <span>自动（推荐）</span>
+                <span class="mock-chip">4K60 硬件零拷贝</span>
+              </div>
             </div>
           </div>
         </div>
-        <figcaption>邻桌跨平台局域网远控示意（Windows / macOS 互通）</figcaption>
+        <figcaption>Windows / macOS 原生客户端互通示意（自动发现、免账号直连）</figcaption>
       </figure>
+    </section>
+
+    <section class="pillars" aria-label="核心优势">
+      <div class="wrap">
+        <ul class="pillar-grid">
+          <li>
+            <strong>免账号 · 纯内网直连</strong>
+            <p>UDP 广播自动发现，TLS 证书指纹校验 + WebRTC P2P 直连，画面与文件不出局域网。</p>
+          </li>
+          <li>
+            <strong>零拷贝硬件加速</strong>
+            <p>Windows 走 DXGI + NVENC / QSV / AMF，macOS 12.3+ 走 ScreenCaptureKit + VideoToolbox 直推 H.264。</p>
+          </li>
+          <li>
+            <strong>Win ↔ Mac 顺手互控</strong>
+            <p>内置跨系统键鼠映射，默认对齐 <kbd>Ctrl ↔ Cmd</kbd> 与 <kbd>Alt+Tab</kbd>，支持一键切回物理直通。</p>
+          </li>
+          <li>
+            <strong>多机桌面级协作</strong>
+            <p>快捷键瞬切多台电脑、双向语音防啸叫、剪贴板互传文件、无头虚拟屏与一键同步升级。</p>
+          </li>
+        </ul>
+      </div>
     </section>
 
     <section id="guide" class="guide" aria-labelledby="guide-title">
       <div class="wrap">
         <h2 id="guide-title">三步连上另一台电脑</h2>
         <ol class="steps">
-          <li><h3>安装邻桌</h3><p>两台 Windows 或 Mac 电脑接入同一局域网，分别安装并打开「邻桌」。</p></li>
-          <li><h3>选择设备</h3><p>在主控电脑的「附近设备」中找到另一台电脑，点「连接」。</p></li>
-          <li><h3>对方允许</h3><p>另一台电脑点「允许」后，在主控端点击远程画面即可操作。</p></li>
+          <li><h3>安装并打开邻桌</h3><p>两台 Windows 或 Mac 电脑接入同一局域网（有线与 Wi-Fi 可混用），分别安装并打开「邻桌」。</p></li>
+          <li><h3>选择附近设备</h3><p>主控电脑的「附近设备」会自动列出局域网内的在线主机，点击「连接」（跨网段也可用配对链接直连）。</p></li>
+          <li><h3>同意后即刻操作</h3><p>对方点击「允许」后立即建立直连画面；后续可同时连多台电脑，用快捷键像切标签页一样无缝切换。</p></li>
         </ol>
       </div>
     </section>
 
-    <section class="wrap features" aria-labelledby="features-title">
+    <section id="features" class="wrap features" aria-labelledby="features-title">
       <div class="features-intro">
-        <h2 id="features-title">在局域网内直接操作</h2>
-        <p>画面、键鼠和文件通过局域网传输。有线和 Wi-Fi 可混用，只要设备能互相访问。</p>
+        <h2 id="features-title">把多台电脑当成一台来用</h2>
+        <p>所有画面、声音、键鼠和文件都在局域网内直传。围绕多机日常办公、开发和无人值守主机持续打磨。</p>
       </div>
       <dl class="feature-list">
-        <div><dt>低延迟画质与多机快切</dt><dd>支持最高 4K60 硬件零拷贝编码、自定义快捷键（默认 <kbd>Ctrl+Alt+←/→</kbd>）无缝切换多台远控电脑，按 <kbd>F11</kbd> 进入极简全屏。</dd></div>
-        <div><dt>双向语音与全局剪贴板</dt><dd>被控电脑的声音从主控电脑播放，主控麦克风默认作为被控电脑的语音输入（<kbd>Ctrl+Alt+M</kbd> 开关，带啸叫保护）；支持 <kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd> 跨设备复制粘贴文本与文件，以及离线一键唤醒。</dd></div>
-        <div><dt>无显示器与无人值守支持</dt><dd>可选一键开启 Windows 系统服务与 WHQL 签名虚拟显示器，支持无头主机开机免登录、锁屏输密码、UAC 管理员弹窗及退出 RDP 后直连，并按主控端最佳分辨率自动适配虚拟屏。</dd></div>
-        <div><dt>后台托盘与同步更新</dt><dd>关闭窗口自动最小化到系统托盘待命；局域网内多台电脑支持一键同步升级与无缝自动重连。</dd></div>
+        <div>
+          <dt>低延迟画质与多机快切</dt>
+          <dd>Windows 支持 DXGI + NVENC / QSV / AMF 硬件零拷贝编码，macOS 12.3+ 原生支持 ScreenCaptureKit + VideoToolbox 直推 H.264 RTP（最高 4K60），搭配零缓冲 playout-delay、RTX 丢包重传与 2 秒短 GOP 快速恢复。五档画质支持会话中在线切换；按 <kbd>Ctrl+Alt+←/→</kbd>（可自定义）瞬切多台远控主机，切入后台的会话自动暂停采集释放算力与带宽，按 <kbd>F11</kbd> 进入不抢占 <kbd>Esc</kbd> 的原生极简全屏。</dd>
+        </div>
+        <div>
+          <dt>Win ↔ Mac 键鼠映射</dt>
+          <dd>仅在 Windows 与 macOS 互控时生效，默认启用「快捷键习惯映射」：<kbd>Ctrl ↔ Cmd ⌘</kbd>、<kbd>Win ↔ Control ⌃</kbd>、<kbd>Alt ↔ Option ⌥</kbd>，Windows 控 Mac 时 <kbd>Alt+Tab</kbd> 直接切换 Mac 应用，并特意保留 <kbd>Win+C</kbd> 发送真实 Mac <kbd>⌃C</kbd> 方便终端中断；也可在设置中一键切换「物理键位原样透传」及反转跨系统滚轮方向。</dd>
+        </div>
+        <div>
+          <dt>双向语音与全局剪贴板</dt>
+          <dd>被控电脑的声音从主控电脑播放，切换多机时智能驻留正在发声的音轨并在右上角提示一键交接；主控麦克风默认作为被控电脑语音输入（<kbd>Ctrl+Alt+M</kbd> 随时开关，带防啸叫保护，Windows 一键装 VB-Cable、macOS 一键装 BlackHole 2ch）。支持 <kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd>（Mac 为 <kbd>Cmd+C/V</kbd>）跨设备复制粘贴文本与文件（单文件上限 512 MiB）。</dd>
+        </div>
+        <div>
+          <dt>无显示器与无人值守</dt>
+          <dd>Windows 端可选一键开启系统服务（<code>LinzhuoService</code>）与微软 WHQL 签名的 Parsec 虚拟显示器：支持无显示器开机免登录、锁屏界面（可发 <kbd>Ctrl+Alt+Del</kbd>）、UAC 管理员弹窗及退出 RDP 后直连，并按主控端最佳分辨率自动拉起虚拟屏、断开后自动卸载。离线设备自动记录网卡地址，支持 Wake-on-LAN 一键远程开机。</dd>
+        </div>
+        <div>
+          <dt>安全校验与同步升级</dt>
+          <dd>关闭窗口自动最小化到系统托盘 / 菜单栏待命。所有官方更新包均经 Ed25519 签名与 SHA-256 双重校验，支持从主控端一键同步升级局域网内全部设备并自动无感重连；设置内建「全网诊断日志」聚合导出，排查网络或帧率波动一目了然。</dd>
+        </div>
       </dl>
     </section>
 
@@ -107,19 +156,23 @@
         <div class="questions">
           <details>
             <summary>找不到另一台电脑怎么办？</summary>
-            <p>确认两台电脑都打开了邻桌，并连接到能互访的同一局域网。访客 Wi-Fi 可能会隔离设备。Windows 提示防火墙访问时，允许可信的专用网络。你也可以点击底栏的「配对链接连接」直接输入对方的配对链接。</p>
+            <p>确认两台电脑都打开了邻桌，且连接到能互访的同一局域网（自动发现使用 UDP <code>48732</code>）。访客 Wi-Fi 开启 AP 隔离时会阻止设备互访；Windows 提示防火墙访问时，请允许专用网络。跨网段或未自动发现时，可点击首页底栏的「配对链接连接」，直接粘贴对方的 <code>lanremote://</code> 配对链接直连。</p>
+          </details>
+          <details>
+            <summary>为什么不走云端中转？能跨公网连吗？</summary>
+            <p>邻桌专注局域网 / 内网高画质低延迟直连，没有账号体系也不部署中转服务器，从架构上保证你的屏幕画面、剪贴板和文件不经过任何第三方服务器。如果你有跨公网需求，搭配自建组网（如 Tailscale、ZeroTier 或家庭 VPN）后，通过「配对链接连接」同样可以点对点直连。</p>
           </details>
           <details>
             <summary>第一次打开需要联网吗？</summary>
-            <p>Windows 界面需要 Microsoft Edge WebView2。如果本机没有 FFmpeg，邻桌会联网下载并校验该组件。组件就绪后，即使没有互联网也能在局域网内远控。</p>
+            <p>Windows 界面依赖系统自带的 Microsoft Edge WebView2。首次运行时，如果本机尚无 FFmpeg，邻桌会自动下载并校验轻量版视频组件（约 39 MB）；组件就绪后，即使完全断开互联网也能在纯局域网内正常远控。</p>
           </details>
           <details>
-            <summary>以前下载的旧版本如何升级？</summary>
-            <p>下载并运行新版 <code>setup.exe</code> 安装包即可直接覆盖升级。从 v0.3.0 起，应用内更新已统一采用安装包静默升级，后续有新版本时会自动下载校验，点击顶栏提示即可完成更新。</p>
+            <summary>旧版本如何升级？</summary>
+            <p>运行新版 Windows <code>setup.exe</code> 或 macOS <code>.dmg</code> 可直接覆盖升级。从 v0.3.0 起已支持应用内 Ed25519 签名验证与静默覆盖升级，发现新版本时点击顶栏提示即可更新，并可一键同步升级局域网内的其他受控电脑。</p>
           </details>
           <details>
-            <summary>Mac 版支持哪些功能？首次打开需要注意什么？</summary>
-            <p>macOS 通用安装包（支持 macOS 12.0 及以上，Apple Silicon 与 Intel 芯片通用）已与 Windows 完整互通，同时支持当<strong>主控端</strong>和<strong>被控端</strong>（含 VideoToolbox 硬件编码、ScreenCaptureKit 抓屏与系统声音共享、macOS 12.0–12.2 自动降级 AVFoundation 抓屏、一键安装 BlackHole 2ch 虚拟麦克风、跨系统剪贴板文本与文件复制粘贴、菜单栏常驻与一键同步更新）。拖入「应用程序」后，若首次打开遇到 macOS 未签名提示，请在「系统设置 / 系统偏好设置 → 隐私与安全性」点击「仍要打开」，或在终端执行一次 <code>xattr -cr /Applications/Linzhuo.app</code>。作为被控端时按设置页指引勾选「屏幕录制」与「辅助功能」即可（系统声音共享需 macOS 13.0+）。</p>
+            <summary>Mac 版支持哪些功能？首次打开与授权需要注意什么？</summary>
+            <p>macOS 通用版（支持 macOS 12.0 及以上，Apple Silicon 与 Intel 芯片通用）已与 Windows 完整互通，同时支持当<strong>主控端</strong>和<strong>被控端</strong>：macOS 12.3+ 采用原生 ScreenCaptureKit + VideoToolbox 零拷贝硬编直推（12.0–12.2 自动降级 AVFoundation），支持系统声音共享（需 macOS 13.0+）、一键安装 BlackHole 2ch 虚拟麦克风、跨系统剪贴板与键鼠映射。拖入「应用程序」后，若首次打开遇到未公证拦截提示，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行一次 <code>xattr -cr /Applications/Linzhuo.app</code>。仅作主控端无需额外权限；作为被控端时，按首页引导条依次勾选「屏幕录制」与「辅助功能」并点击「立即重启邻桌生效」即可。</p>
           </details>
         </div>
       </div>
@@ -134,6 +187,7 @@
       </a>
       <nav aria-label="项目链接">
         <a href="https://github.com/manibookmark/linzhuo-remote/releases">版本记录</a>
+        <a href="https://yl.zj-ai.cn/linzhuo/">下载镜像</a>
         <a href="https://github.com/manibookmark/linzhuo-remote/issues">问题反馈</a>
         <a href="https://github.com/manibookmark/linzhuo-remote/blob/main/LICENSE">MIT 许可证</a>
         <a href="./assets/OFL-Yongle.txt">永乐字体授权</a>
