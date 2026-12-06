@@ -20,8 +20,10 @@ type burstPacer struct {
 
 func newBurstPacer(wired bool) *burstPacer {
 	if wired {
-		// Gigabit Ethernet absorbs full keyframes without queueing; only smooth extreme bursts.
-		return &burstPacer{freeBurst: 120, chunkSize: 32, interval: 500 * time.Microsecond}
+		// Gigabit Ethernet absorbs normal P-frames without queueing, but large
+		// 1440p/4K IDR bursts (>48 packets / ~55 KB) can still overflow UDP
+		// receive buffers on older or software-decoding controllers.
+		return &burstPacer{freeBurst: 48, chunkSize: 24, interval: 500 * time.Microsecond}
 	}
 	return &burstPacer{
 		freeBurst: 16,

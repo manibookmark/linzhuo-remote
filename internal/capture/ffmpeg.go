@@ -138,7 +138,7 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 	if encoder.name == "h264_amf" && profile == "baseline" {
 		profile = "constrained_baseline"
 	}
-	gop := strconv.Itoa(min(max(config.FPS*6, 120), 360))
+	gop := strconv.Itoa(min(max(config.FPS*2, 60), 120))
 	args = append(args,
 		"-an", "-c:v", encoder.name, "-profile:v", profile,
 		"-bf", "0", "-g", gop,
@@ -146,9 +146,13 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 	vbvBuf := strconv.Itoa(max(config.BitrateKbps/3, 1500)) + "k"
 	switch encoder.name {
 	case "h264_nvenc":
-		// Low-latency VBR+CQ: static desktops drop to low bitrate while
-		// text/UI stay crisp (CQ 21) and motion ramps cleanly up to maxrate.
-		args = append(args, "-rc", "vbr", "-cq", "21", "-b:v", "0", "-maxrate", bitrate, "-bufsize", vbvBuf)
+		// Low-latency VBR with an explicit target bitrate (75% of cap) and
+		// qmin=18: static desktops drop to low bitrate with crisp text, while
+		// heavy motion respects maxrate instead of overshooting ~2x as
+		// -cq + -b:v 0 does under -tune ull.
+		target := strconv.Itoa(max(config.BitrateKbps*3/4, min(config.BitrateKbps, 1000))) + "k"
+		nvencBuf := strconv.Itoa(max(config.BitrateKbps/4, 1500)) + "k"
+		args = append(args, "-rc", "vbr", "-qmin", "18", "-b:v", target, "-maxrate", bitrate, "-bufsize", nvencBuf)
 	case "h264_amf":
 		average := strconv.Itoa(max(config.BitrateKbps*3/5, 1000)) + "k"
 		args = append(args, "-rc", "vbr_latency", "-b:v", average, "-maxrate", bitrate, "-bufsize", vbvBuf)
@@ -182,7 +186,7 @@ func ffmpegRawVideoArgs(config Config, encoder encoderSettings, width, height in
 	if profile == "" {
 		profile = "baseline"
 	}
-	gop := strconv.Itoa(min(max(config.FPS*6, 120), 360))
+	gop := strconv.Itoa(min(max(config.FPS*2, 60), 120))
 	vf := "setsar=1"
 	if encoder.name == "libx264" {
 		vf = "format=yuv420p,setsar=1"

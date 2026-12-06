@@ -9,7 +9,7 @@ func TestNativeHardwareCaptureKeepsFullDisplay(t *testing.T) {
 	config := Config{Display: "0", Width: 3840, Height: 2160, FPS: 60, BitrateKbps: 32000, H264Level: 52, H264Profile: "high", nativeSize: true}
 	nvenc := encoderSettings{name: "h264_nvenc", gpuFrames: true}
 	native := strings.Join(ffmpegArgs("windows", config, nvenc, "127.0.0.1:50000"), " ")
-	for _, option := range []string{"ddagrab=output_idx=0:framerate=60:draw_mouse=1,setsar=1", "-profile:v high", "-bf 0", "-g 360", "-rc vbr", "-cq 21", "-b:v 0", "-maxrate 32000k", "-level:v 52"} {
+	for _, option := range []string{"ddagrab=output_idx=0:framerate=60:draw_mouse=1,setsar=1", "-profile:v high", "-bf 0", "-g 120", "-rc vbr", "-qmin 18", "-b:v 24000k", "-maxrate 32000k", "-bufsize 8000k", "-level:v 52"} {
 		if !strings.Contains(native, option) {
 			t.Errorf("native 4K capture is missing %q", option)
 		}
@@ -36,6 +36,14 @@ func TestNativeHardwareCaptureKeepsFullDisplay(t *testing.T) {
 	}
 	if strings.Contains(cudaScaled, "-filter_hw_device") {
 		t.Error("CUDA scaled capture must not override ddagrab's D3D11VA filter_hw_device")
+	}
+
+	lowCfg := Config{Display: "0", Width: 1280, Height: 720, FPS: 30, BitrateKbps: 500, H264Level: 31, H264Profile: "main", nativeSize: true}
+	lowNVENC := strings.Join(ffmpegArgs("windows", lowCfg, nvenc, "127.0.0.1:50000"), " ")
+	for _, option := range []string{"-g 60", "-rc vbr", "-qmin 18", "-b:v 500k", "-maxrate 500k", "-bufsize 1500k"} {
+		if !strings.Contains(lowNVENC, option) {
+			t.Errorf("low-bitrate NVENC capture missing %q: %s", option, lowNVENC)
+		}
 	}
 }
 

@@ -124,6 +124,9 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 		return err
 	}
 	interceptorRegistry := &interceptor.Registry{}
+	// Register before NACK responder so RTX retransmissions emitted by
+	// nack.Responder pass through rtxSeqInterceptor before SRTP encryption.
+	interceptorRegistry.Add(newRTXSeqFactory())
 	if err := webrtc.ConfigureNackWithOptions(mediaEngine, interceptorRegistry, nil, nack.ResponderSize(4096)); err != nil {
 		return err
 	}
