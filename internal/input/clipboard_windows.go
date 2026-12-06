@@ -21,11 +21,15 @@ const (
 	hwndMessage       = ^uintptr(2) // HWND(-3)
 	clipboardRetry    = 15 * time.Millisecond
 	clipboardWait     = 700 * time.Millisecond
-	clipboardCopyWait = time.Second
+	clipboardCopyWait = 700 * time.Millisecond
+	clipboardSettle   = 120 * time.Millisecond
 	vkControl         = 0x11
 	vkLeftControl     = 0xa2
 	vkC               = 0x43
 	vkV               = 0x56
+	scanLeftControl   = 0x1d
+	scanC             = 0x2e
+	scanV             = 0x2f
 )
 
 type dropFilesHeader struct {
@@ -45,6 +49,7 @@ var (
 	getClipboardData         = clipboardUser32.NewProc("GetClipboardData")
 	setClipboardData         = clipboardUser32.NewProc("SetClipboardData")
 	clipboardSequence        = clipboardUser32.NewProc("GetClipboardSequenceNumber")
+	countClipboardFormats    = clipboardUser32.NewProc("CountClipboardFormats")
 	availableClipboardFormat = clipboardUser32.NewProc("IsClipboardFormatAvailable")
 	createClipboardWindow    = clipboardUser32.NewProc("CreateWindowExW")
 	destroyClipboardWindow   = clipboardUser32.NewProc("DestroyWindow")
@@ -58,7 +63,6 @@ var (
 
 	clipboardOwnerClass     = [...]uint16{'S', 'T', 'A', 'T', 'I', 'C', 0}
 	clipboardGate           = make(chan struct{}, 1)
-	errClipboardUnchanged   = errors.New("Windows did not update the clipboard after Ctrl+C")
 	errClipboardNoText      = errors.New("the Windows clipboard contains no plain text")
 	errClipboardNoFiles     = errors.New("the Windows clipboard contains no files")
 	errClipboardFoldersOnly = errors.New("暂不支持直接复制粘贴文件夹，请选择文件")
@@ -74,6 +78,32 @@ var (
 
 // ClipboardAvailable reports whether the host can request text clipboard operations.
 func (*Controller) ClipboardAvailable() bool { return true }
+
+// ClipboardSeq returns the lock-free Windows clipboard sequence number.
+// It increments whenever any process modifies the clipboard.
+func (*Controller) ClipboardSeq() uint64 {
+	return uint64(clipboardSequenceNumber())
+}
+
+// ClipboardHasFiles reports without opening the clipboard whether CF_HDROP is present.
+func (*Controller) ClipboardHasFiles() bool {
+	available, _, _ := availableClipboardFormat.Call(cfHDrop)
+	return available != 0
+}
+
+// ClipboardSendPaste sends Ctrl+V to the focused window without modifying the clipboard.
+func (c *Controller) ClipboardSendPaste(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ctrlHeld, err := c.clipboardCtrlHeld("KeyV", vkV)
+	if err != nil {
+		return err
+	}
+	return c.sendClipboardChord(vkV, ctrlHeld)
+}
 
 // ClipboardRead reads the current plain text once.
 // Returns "", nil when the clipboard is empty or holds non-text formats (such as images).
@@ -195,42 +225,95 @@ func (c *Controller) ClipboardPasteFiles(ctx context.Context, paths []string) er
 
 // ClipboardCopyAny sends Ctrl+C and returns either copied file paths (CF_HDROP) or plain text.
 func (c *Controller) ClipboardCopyAny(ctx context.Context) (string, []string, error) {
-	if err := acquireWinClipboard(ctx); err != nil {
-		return "", nil, err
-	}
-	defer releaseWinClipboard()
-	before, err := c.beginClipboardCopy(ctx)
+	before, err := c.ClipboardBeginCopy(ctx)
 	if err != nil {
 		return "", nil, err
 	}
+	return c.ClipboardWaitCopy(ctx, before)
+}
+
+// ClipboardBeginCopy captures the current Windows clipboard sequence number and sends Ctrl+C.
+// Callers may then wait for the clipboard to update asynchronously via ClipboardWaitCopy so
+// subsequent pointer/keyboard events are never blocked if Ctrl+C does not modify the clipboard.
+func (c *Controller) ClipboardBeginCopy(ctx context.Context) (uint64, error) {
+	before, err := c.beginClipboardCopy(ctx)
+	return uint64(before), err
+}
+
+// ClipboardWaitCopy waits for the Windows clipboard sequence number to advance past before
+// and then reads newly copied files or plain text.
+func (c *Controller) ClipboardWaitCopy(ctx context.Context, before uint64) (string, []string, error) {
+	wantChangedFrom := uint32(before)
 	deadline := time.NewTimer(clipboardCopyWait)
 	defer deadline.Stop()
 	poll := time.NewTicker(clipboardRetry)
 	defer poll.Stop()
+	var emptySeenAt time.Time
 	for {
-		if clipboardSequenceNumber() != before {
-			files, ferr := readWinClipboardFiles(ctx)
-			if ferr == nil && len(files) > 0 {
+		cur := clipboardSequenceNumber()
+		if cur != wantChangedFrom {
+			files, text, empty, err := readWinClipboardSnapshot(ctx)
+			if err != nil {
+				return "", nil, err
+			}
+			if len(files) > 0 {
 				return "", files, nil
 			}
-			if ferr != nil && !errors.Is(ferr, errClipboardNoFiles) {
-				return "", nil, ferr
+			if text != "" {
+				return text, nil, nil
 			}
-			text, terr := readWinClipboard(ctx)
-			if errors.Is(terr, errClipboardNoText) {
-				// Remote Ctrl+C succeeded with a non-text format (e.g. screenshot/image).
-				return "", nil, nil
+			if empty {
+				// Some apps (Chromium/Electron/Office) empty and close the clipboard before
+				// writing formats in a second OpenClipboard cycle. Give them a brief settle window.
+				if emptySeenAt.IsZero() {
+					emptySeenAt = time.Now()
+				}
+				if time.Since(emptySeenAt) < clipboardSettle {
+					wantChangedFrom = cur
+					select {
+					case <-ctx.Done():
+						return "", nil, ctx.Err()
+					case <-deadline.C:
+						return "", nil, nil
+					case <-poll.C:
+						continue
+					}
+				}
 			}
-			return text, nil, terr
+			// Remote Ctrl+C succeeded with a non-text format (e.g. screenshot/image).
+			return "", nil, nil
 		}
 		select {
 		case <-ctx.Done():
 			return "", nil, ctx.Err()
 		case <-deadline.C:
-			return "", nil, errClipboardUnchanged
+			if !emptySeenAt.IsZero() {
+				return "", nil, nil
+			}
+			return "", nil, ErrClipboardUnchanged
 		case <-poll.C:
 		}
 	}
+}
+
+func readWinClipboardSnapshot(ctx context.Context) (files []string, text string, empty bool, err error) {
+	if err := acquireWinClipboard(ctx); err != nil {
+		return nil, "", false, err
+	}
+	defer releaseWinClipboard()
+	files, ferr := readWinClipboardFiles(ctx)
+	if ferr == nil && len(files) > 0 {
+		return files, "", false, nil
+	}
+	if ferr != nil && !errors.Is(ferr, errClipboardNoFiles) {
+		return nil, "", false, ferr
+	}
+	text, terr := readWinClipboard(ctx)
+	if errors.Is(terr, errClipboardNoText) {
+		count, _, _ := countClipboardFormats.Call()
+		return nil, "", count == 0, nil
+	}
+	return nil, text, false, terr
 }
 
 func (c *Controller) beginClipboardCopy(ctx context.Context) (uint32, error) {
@@ -247,16 +330,21 @@ func (c *Controller) beginClipboardCopy(ctx context.Context) (uint32, error) {
 	return before, c.sendClipboardChord(vkC, ctrlHeld)
 }
 
-func (c *Controller) clipboardCtrlHeld(code string, vk uint16) (bool, error) {
+func (c *Controller) clipboardCtrlHeld(code string, _ uint16) (bool, error) {
+	// Rely on the controller's own synchronous key map rather than GetAsyncKeyState.
+	// The viewer releases ControlLeft immediately before sending clipboard-copy/paste;
+	// SendInput processes that keyup asynchronously in win32k, so GetAsyncKeyState can
+	// still report VK_CONTROL pressed and trick winClipboardChord into omitting LCtrl,
+	// turning Ctrl+C into a literal 'c' keystroke.
 	for _, modifier := range clipboardModifiers {
-		if c.keys[modifier.code] || winAsyncKeyPressed(modifier.vk) {
+		if c.keys[modifier.code] {
 			return false, errors.New("release Shift, Alt or the Windows key before using the remote clipboard")
 		}
 	}
-	if c.keys[code] || winAsyncKeyPressed(vk) {
+	if c.keys[code] {
 		return false, errors.New("release C or V before using the remote clipboard")
 	}
-	return c.keys["ControlLeft"] || c.keys["ControlRight"] || winAsyncKeyPressed(vkControl), nil
+	return c.keys["ControlLeft"] || c.keys["ControlRight"], nil
 }
 
 func (c *Controller) sendClipboardChord(key uint16, ctrlHeld bool) error {
@@ -270,14 +358,28 @@ func (c *Controller) sendClipboardChord(key uint16, ctrlHeld bool) error {
 	return errors.Join(err, c.native.send(packets[firstRelease:]...))
 }
 
+func winClipboardScan(vk uint16) uint16 {
+	switch vk {
+	case vkLeftControl:
+		return scanLeftControl
+	case vkC:
+		return scanC
+	case vkV:
+		return scanV
+	default:
+		return 0
+	}
+}
+
 func winClipboardChord(key uint16, ctrlHeld bool) []winInput {
-	down := winKeyboardPacket(winKeyboardInput{virtualKey: key})
-	up := winKeyboardPacket(winKeyboardInput{virtualKey: key, flags: winKeyUp})
+	keyScan := winClipboardScan(key)
+	down := winKeyboardPacket(winKeyboardInput{virtualKey: key, scan: keyScan})
+	up := winKeyboardPacket(winKeyboardInput{virtualKey: key, scan: keyScan, flags: winKeyUp})
 	if ctrlHeld {
 		return []winInput{down, up}
 	}
-	ctrlDown := winKeyboardPacket(winKeyboardInput{virtualKey: vkLeftControl})
-	ctrlUp := winKeyboardPacket(winKeyboardInput{virtualKey: vkLeftControl, flags: winKeyUp})
+	ctrlDown := winKeyboardPacket(winKeyboardInput{virtualKey: vkLeftControl, scan: scanLeftControl})
+	ctrlUp := winKeyboardPacket(winKeyboardInput{virtualKey: vkLeftControl, scan: scanLeftControl, flags: winKeyUp})
 	return []winInput{ctrlDown, down, up, ctrlUp}
 }
 

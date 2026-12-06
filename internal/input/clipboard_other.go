@@ -10,6 +10,13 @@ import (
 var errClipboardUnsupported = errors.New("text clipboard requires a Windows host")
 
 func (*Controller) ClipboardAvailable() bool                           { return false }
+func (*Controller) ClipboardSeq() uint64                               { return 0 }
+func (*Controller) ClipboardHasFiles() bool                            { return false }
+func (*Controller) ClipboardSendPaste(context.Context) error           { return errClipboardUnsupported }
+func (*Controller) ClipboardBeginCopy(context.Context) (uint64, error) { return 0, errClipboardUnsupported }
+func (*Controller) ClipboardWaitCopy(context.Context, uint64) (string, []string, error) {
+	return "", nil, errClipboardUnsupported
+}
 func (*Controller) ClipboardPaste(context.Context, string) error       { return errClipboardUnsupported }
 func (*Controller) ClipboardCopy(context.Context) (string, error)      { return "", errClipboardUnsupported }
 func (*Controller) ClipboardRead(context.Context) (string, error)      { return "", errClipboardUnsupported }

@@ -17,6 +17,13 @@ static long linzhuoPasteboardChangeCount(void) {
     }
 }
 
+static int linzhuoPasteboardHasFiles(void) {
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        return [pb availableTypeFromArray:@[NSPasteboardTypeFileURL]] != nil ? 1 : 0;
+    }
+}
+
 static char* linzhuoPasteboardReadText(int *hasText) {
     @autoreleasepool {
         *hasText = 0;
@@ -128,6 +135,10 @@ import (
 
 func macPasteboardChangeCount() int64 {
 	return int64(C.linzhuoPasteboardChangeCount())
+}
+
+func macPasteboardHasFiles() bool {
+	return C.linzhuoPasteboardHasFiles() != 0
 }
 
 func macPasteboardReadText(ctx context.Context) (string, bool, error) {

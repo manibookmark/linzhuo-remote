@@ -262,3 +262,77 @@ func TestHandleVisibilityPauseAndResume(t *testing.T) {
 		t.Fatal("expected bgWake notification on resume")
 	}
 }
+
+type fakeAnchorClipboard struct {
+	seq             uint64
+	pastedTexts     []string
+	nativePastes    int
+	copyBeforeSeq   uint64
+	copyText        string
+	copyErr         error
+}
+
+func (*fakeAnchorClipboard) ClipboardAvailable() bool                       { return true }
+func (f *fakeAnchorClipboard) ClipboardSeq() uint64                         { return f.seq }
+func (f *fakeAnchorClipboard) ClipboardRead(context.Context) (string, error) { return "", nil }
+func (f *fakeAnchorClipboard) ClipboardCopy(context.Context) (string, error) {
+	return f.copyText, f.copyErr
+}
+func (f *fakeAnchorClipboard) ClipboardPaste(_ context.Context, text string) error {
+	f.pastedTexts = append(f.pastedTexts, text)
+	f.seq++
+	return nil
+}
+func (f *fakeAnchorClipboard) ClipboardSendPaste(context.Context) error {
+	f.nativePastes++
+	return nil
+}
+
+func TestClipboardAnchorProtectsNewerRemoteCopy(t *testing.T) {
+	dev := &fakeAnchorClipboard{seq: 100}
+	s := &session{ctx: context.Background()}
+
+	// Record snapshot while remote clipboard is at seq=100.
+	s.recordClipboardSnapshot("snap-1", dev.ClipboardSeq())
+
+	// Remote clipboard unchanged -> cross-device paste overwrites remote clipboard.
+	var res1 clipboardResult
+	s.runClipboard(dev, "clipboard-paste", []byte(`{"type":"clipboard-paste","id":"p1","text":"from-controller","anchor":"snap-1"}`), &res1)
+	if res1.Error != "" || res1.UsedRemote || len(dev.pastedTexts) != 1 || dev.pastedTexts[0] != "from-controller" || dev.nativePastes != 0 {
+		t.Fatalf("unchanged anchor paste = %+v, pasted=%v native=%d", res1, dev.pastedTexts, dev.nativePastes)
+	}
+
+	// Snapshot at seq=101, then user clicks a web "Copy" button inside remote browser (seq -> 102).
+	s.recordClipboardSnapshot("snap-2", dev.ClipboardSeq())
+	dev.seq = 102
+
+	// Now a stale cross-device paste arrives with anchor="snap-2" -> must NOT overwrite remote clipboard!
+	var res2 clipboardResult
+	s.runClipboard(dev, "clipboard-paste", []byte(`{"type":"clipboard-paste","id":"p2","text":"stale-controller","anchor":"snap-2"}`), &res2)
+	if res2.Error != "" || !res2.UsedRemote || len(dev.pastedTexts) != 1 || dev.nativePastes != 1 {
+		t.Fatalf("changed anchor paste should use remote clipboard: res=%+v pasted=%v native=%d", res2, dev.pastedTexts, dev.nativePastes)
+	}
+
+	// Anchor check for files: changed -> immediately triggers native paste and reports usedRemote.
+	var res3 clipboardResult
+	s.runClipboard(dev, "clipboard-check-anchor", []byte(`{"type":"clipboard-check-anchor","id":"c1","anchor":"snap-2"}`), &res3)
+	if res3.Error != "" || !res3.UsedRemote || res3.AnchorValid || dev.nativePastes != 2 {
+		t.Fatalf("changed check-anchor = %+v native=%d", res3, dev.nativePastes)
+	}
+
+	// Fresh snapshot at seq=102 -> check-anchor reports AnchorValid without pasting yet.
+	s.recordClipboardSnapshot("snap-3", dev.ClipboardSeq())
+	var res4 clipboardResult
+	s.runClipboard(dev, "clipboard-check-anchor", []byte(`{"type":"clipboard-check-anchor","id":"c2","anchor":"snap-3"}`), &res4)
+	if res4.Error != "" || res4.UsedRemote || !res4.AnchorValid || dev.nativePastes != 2 {
+		t.Fatalf("valid check-anchor = %+v native=%d", res4, dev.nativePastes)
+	}
+
+	// Unchanged copy (e.g. terminal Ctrl+C) reports Unchanged=true with empty Error.
+	dev.copyErr = input.ErrClipboardUnchanged
+	var res5 clipboardResult
+	s.runClipboard(dev, "clipboard-copy", []byte(`{"type":"clipboard-copy","id":"cp1"}`), &res5)
+	if res5.Error != "" || !res5.Unchanged {
+		t.Fatalf("unchanged copy = %+v", res5)
+	}
+}

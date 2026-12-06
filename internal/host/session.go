@@ -52,8 +52,12 @@ type session struct {
 	pointerSeen bool
 	eventMu     sync.Mutex
 	uploadMu    sync.Mutex
-	shared      fileShare
-	clipFiles   clipboardFileStore
+	shared        fileShare
+	clipFiles     clipboardFileStore
+	clipMu        sync.Mutex
+	clipSnapshots map[string]uint64
+	clipSnapOrder []string
+	clipCopyStop  context.CancelFunc
 	lastMotion    uint64
 	lastControl   uint64
 	pendingMove   *positionedEvent
@@ -229,6 +233,7 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 	}
 	clipboard, _ := s.host.input.(clipboardDevice)
 	_, hasFileClipboard := s.host.input.(fileClipboardDevice)
+	_, hasSeqClipboard := s.host.input.(seqClipboardDevice)
 	switch channel.Label() {
 	case "control":
 		channel.OnOpen(func() {
@@ -238,6 +243,7 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 				Type            string `json:"type"`
 				Clipboard       bool   `json:"clipboard"`
 				ClipboardFiles  bool   `json:"clipboardFiles"`
+				ClipboardAnchor bool   `json:"clipboardAnchor,omitempty"`
 				PositionedWheel bool   `json:"positionedWheel"`
 				Files           bool   `json:"files"`
 				FileReceive     bool   `json:"fileReceive"`
@@ -250,7 +256,7 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 				LiveQuality     bool   `json:"liveQuality"`
 				ServiceMode     bool   `json:"serviceMode,omitempty"`
 				BackgroundPause bool   `json:"backgroundPause,omitempty"`
-			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, micAvailable, micDevice, micProblem, string(s.host.link), runtime.GOOS, true, capture.IsRunningAsSystem(), true}
+			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, clipboard != nil && clipboard.ClipboardAvailable() && hasSeqClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, micAvailable, micDevice, micProblem, string(s.host.link), runtime.GOOS, true, capture.IsRunningAsSystem(), true}
 			payload, _ := json.Marshal(capabilities)
 			_ = channel.SendText(string(payload))
 			s.controlDC.Store(channel)
@@ -1025,6 +1031,7 @@ func (s *session) sendCaptureError() {
 
 func (s *session) close() {
 	s.cancel()
+	s.cancelClipboardCopy()
 	s.stopAudio()
 	s.stopMic()
 	s.restoreAudioRouting()

@@ -15,9 +15,11 @@ const MaxClipboardBytes = 60 << 10
 const maxClipboardUnits = 2*MaxClipboardBytes + 1
 
 var (
-	errClipboardTooLarge = errors.New("clipboard text exceeds the 60 KiB limit")
-	errClipboardInvalid  = errors.New("clipboard contains invalid Unicode text")
-	clipboardNewlines    = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+	// ErrClipboardUnchanged reports that sending Ctrl+C/Cmd+C did not change the OS clipboard.
+	ErrClipboardUnchanged = errors.New("clipboard did not change after copy")
+	errClipboardTooLarge  = errors.New("clipboard text exceeds the 60 KiB limit")
+	errClipboardInvalid   = errors.New("clipboard contains invalid Unicode text")
+	clipboardNewlines     = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 )
 
 func encodeWinClipboard(text string) ([]uint16, error) {

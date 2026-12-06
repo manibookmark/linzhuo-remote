@@ -14,21 +14,41 @@ import (
 )
 
 const (
-	macClipboardRetry     = 15 * time.Millisecond
-	macClipboardCopyWait  = time.Second
-	macMaxClipboardFiles  = 20
-	macKeyC               = uint16(0x08)
-	macKeyV               = uint16(0x09)
+	macClipboardRetry    = 15 * time.Millisecond
+	macClipboardCopyWait = 700 * time.Millisecond
+	macMaxClipboardFiles = 20
+	macKeyC              = uint16(0x08)
+	macKeyV              = uint16(0x09)
 )
 
 var (
-	macClipboardGate         = make(chan struct{}, 1)
-	errMacClipboardUnchanged = errors.New("macOS 未在按下 Command+C 后更新剪贴板")
-	errMacClipboardFolders   = errors.New("暂不支持直接复制粘贴文件夹，请选择文件")
+	macClipboardGate       = make(chan struct{}, 1)
+	errMacClipboardFolders = errors.New("暂不支持直接复制粘贴文件夹，请选择文件")
 )
 
 // ClipboardAvailable reports that macOS supports text & file clipboard sync.
 func (*Controller) ClipboardAvailable() bool { return true }
+
+// ClipboardSeq returns the lock-free macOS generalPasteboard changeCount.
+func (*Controller) ClipboardSeq() uint64 {
+	return uint64(macPasteboardChangeCount())
+}
+
+// ClipboardHasFiles reports whether NSPasteboard currently advertises file URLs.
+func (*Controller) ClipboardHasFiles() bool {
+	return macPasteboardHasFiles()
+}
+
+// ClipboardSendPaste sends Command+V without modifying NSPasteboard.
+func (c *Controller) ClipboardSendPaste(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cmdHeld := c.keys["MetaLeft"] || c.keys["MetaRight"]
+	return c.native.sendCmdChord(macKeyV, cmdHeld)
+}
 
 // ClipboardRead reads the current plain text from NSPasteboard.
 // Returns "", nil when empty or non-text.
@@ -140,38 +160,50 @@ func (c *Controller) ClipboardPasteFiles(ctx context.Context, paths []string) er
 
 // ClipboardCopyAny posts Command+C and returns either copied regular file paths or plain text.
 func (c *Controller) ClipboardCopyAny(ctx context.Context) (string, []string, error) {
-	if err := acquireMacClipboard(ctx); err != nil {
+	before, err := c.ClipboardBeginCopy(ctx)
+	if err != nil {
 		return "", nil, err
 	}
-	defer releaseMacClipboard()
+	return c.ClipboardWaitCopy(ctx, before)
+}
 
+// ClipboardBeginCopy captures NSPasteboard changeCount and sends Command+C.
+func (c *Controller) ClipboardBeginCopy(ctx context.Context) (uint64, error) {
 	before := macPasteboardChangeCount()
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if err := ctx.Err(); err != nil {
-		c.mu.Unlock()
-		return "", nil, err
+		return 0, err
 	}
 	cmdHeld := c.keys["MetaLeft"] || c.keys["MetaRight"]
-	sendErr := c.native.sendCmdChord(macKeyC, cmdHeld)
-	c.mu.Unlock()
-	if sendErr != nil {
-		return "", nil, sendErr
+	if err := c.native.sendCmdChord(macKeyC, cmdHeld); err != nil {
+		return 0, err
 	}
+	return uint64(before), nil
+}
 
+// ClipboardWaitCopy waits for NSPasteboard changeCount to advance and reads files or plain text.
+func (c *Controller) ClipboardWaitCopy(ctx context.Context, before uint64) (string, []string, error) {
 	deadline := time.NewTimer(macClipboardCopyWait)
 	defer deadline.Stop()
 	poll := time.NewTicker(macClipboardRetry)
 	defer poll.Stop()
 	for {
-		if macPasteboardChangeCount() != before {
+		if uint64(macPasteboardChangeCount()) != before {
+			if err := acquireMacClipboard(ctx); err != nil {
+				return "", nil, err
+			}
 			files, ferr := filterMacClipboardFiles(macPasteboardReadFiles(ctx))
 			if ferr != nil {
+				releaseMacClipboard()
 				return "", nil, ferr
 			}
 			if len(files) > 0 {
+				releaseMacClipboard()
 				return "", files, nil
 			}
 			text, hasText, terr := macPasteboardReadText(ctx)
+			releaseMacClipboard()
 			if terr != nil {
 				return "", nil, terr
 			}
@@ -188,7 +220,7 @@ func (c *Controller) ClipboardCopyAny(ctx context.Context) (string, []string, er
 		case <-ctx.Done():
 			return "", nil, ctx.Err()
 		case <-deadline.C:
-			return "", nil, errMacClipboardUnchanged
+			return "", nil, ErrClipboardUnchanged
 		case <-poll.C:
 		}
 	}

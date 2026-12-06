@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 	"unsafe"
@@ -163,6 +164,13 @@ func bindClipboard(window webview.WebView, launchURL string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer cancel()
 		switch action {
+		case "seq":
+			return strconv.FormatUint(device.ClipboardSeq(), 10), nil
+		case "has-files":
+			if device.ClipboardHasFiles() {
+				return "1", nil
+			}
+			return "0", nil
 		case "read":
 			got, err := device.ClipboardRead(ctx)
 			if err != nil {

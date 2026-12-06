@@ -72,7 +72,8 @@ func (d *desktopEndpoints) clipboardPasteFiles(w http.ResponseWriter, r *http.Re
 	signaling.JSON(w, http.StatusOK, struct {
 		Files []string `json:"files"`
 		Count int      `json:"count"`
-	}{Files: ids, Count: len(ids)})
+		Seq   uint64   `json:"seq"`
+	}{Files: ids, Count: len(ids), Seq: device.ClipboardSeq()})
 }
 
 func uploadLocalClipboardFile(r *http.Request, client *http.Client, invite pairing.Invite, sessionID, path string) (string, error) {
@@ -129,9 +130,10 @@ func uploadLocalClipboardFile(r *http.Request, client *http.Client, invite pairi
 
 func (d *desktopEndpoints) clipboardPullFiles(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Invite  string              `json:"invite"`
-		Session string              `json:"session"`
-		Files   []clipboardFileItem `json:"files"`
+		Invite      string              `json:"invite"`
+		Session     string              `json:"session"`
+		Files       []clipboardFileItem `json:"files"`
+		ExpectedSeq uint64              `json:"expectedSeq,omitempty"`
 	}
 	if err := signaling.ReadJSON(w, r, &req); err != nil || req.Session == "" || len(req.Session) > 128 || len(req.Files) == 0 || len(req.Files) > 20 {
 		signaling.Error(w, http.StatusBadRequest, "剪贴板文件请求无效")
@@ -178,14 +180,24 @@ func (d *desktopEndpoints) clipboardPullFiles(w http.ResponseWriter, r *http.Req
 		}
 		localPaths = append(localPaths, target)
 	}
+	if req.ExpectedSeq != 0 && device.ClipboardSeq() != req.ExpectedSeq {
+		_ = os.RemoveAll(batchDir)
+		signaling.JSON(w, http.StatusOK, struct {
+			Count   int    `json:"count"`
+			Skipped bool   `json:"skipped"`
+			Seq     uint64 `json:"seq"`
+		}{Count: 0, Skipped: true, Seq: device.ClipboardSeq()})
+		return
+	}
 	if err := device.ClipboardWriteFiles(r.Context(), localPaths); err != nil {
 		_ = os.RemoveAll(batchDir)
 		signaling.Error(w, http.StatusInternalServerError, "无法将文件写入本机剪贴板")
 		return
 	}
 	signaling.JSON(w, http.StatusOK, struct {
-		Count int `json:"count"`
-	}{Count: len(localPaths)})
+		Count int    `json:"count"`
+		Seq   uint64 `json:"seq"`
+	}{Count: len(localPaths), Seq: device.ClipboardSeq()})
 }
 
 func downloadRemoteClipboardFile(r *http.Request, client *http.Client, invite pairing.Invite, sessionID, fileID, target string) error {

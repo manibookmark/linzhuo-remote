@@ -8,9 +8,14 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
+
+	"lanremote/internal/input"
 )
 
-const clipboardMessageLimit = 60 << 10
+const (
+	clipboardMessageLimit = 60 << 10
+	maxClipboardSnapshots = 16
+)
 
 type clipboardDevice interface {
 	ClipboardAvailable() bool
@@ -25,24 +30,103 @@ type fileClipboardDevice interface {
 	ClipboardReadFiles(ctx context.Context) ([]string, error)
 }
 
+type seqClipboardDevice interface {
+	ClipboardSeq() uint64
+	ClipboardSendPaste(ctx context.Context) error
+}
+
+type asyncCopyDevice interface {
+	ClipboardBeginCopy(ctx context.Context) (uint64, error)
+	ClipboardWaitCopy(ctx context.Context, before uint64) (string, []string, error)
+}
+
 type clipboardResult struct {
-	Type  string              `json:"type"`
-	ID    string              `json:"id"`
-	Text  *string             `json:"text,omitempty"`
-	Files []clipboardFileMeta `json:"files,omitempty"`
-	Error string              `json:"error,omitempty"`
+	Type        string              `json:"type"`
+	ID          string              `json:"id"`
+	Text        *string             `json:"text,omitempty"`
+	Files       []clipboardFileMeta `json:"files,omitempty"`
+	Error       string              `json:"error,omitempty"`
+	UsedRemote  bool                `json:"usedRemote,omitempty"`
+	AnchorValid bool                `json:"anchorValid,omitempty"`
+	Unchanged   bool                `json:"unchanged,omitempty"`
+}
+
+func (s *session) recordClipboardSnapshot(id string, seq uint64) {
+	s.clipMu.Lock()
+	defer s.clipMu.Unlock()
+	if s.clipSnapshots == nil {
+		s.clipSnapshots = make(map[string]uint64, maxClipboardSnapshots)
+	}
+	if _, exists := s.clipSnapshots[id]; !exists {
+		s.clipSnapOrder = append(s.clipSnapOrder, id)
+		for len(s.clipSnapOrder) > maxClipboardSnapshots {
+			oldest := s.clipSnapOrder[0]
+			s.clipSnapOrder = s.clipSnapOrder[1:]
+			delete(s.clipSnapshots, oldest)
+		}
+	}
+	s.clipSnapshots[id] = seq
+}
+
+func (s *session) clipboardChangedSince(id string, current uint64) bool {
+	if id == "" {
+		return false
+	}
+	s.clipMu.Lock()
+	snapSeq, ok := s.clipSnapshots[id]
+	s.clipMu.Unlock()
+	return ok && current != snapSeq
+}
+
+func (s *session) cancelClipboardCopy() {
+	s.clipMu.Lock()
+	stop := s.clipCopyStop
+	s.clipCopyStop = nil
+	s.clipMu.Unlock()
+	if stop != nil {
+		stop()
+	}
+}
+
+func (s *session) sendClipboardResult(channel *webrtc.DataChannel, result clipboardResult) {
+	if s.ctx.Err() != nil {
+		return
+	}
+	payload := encodeClipboardResult(result)
+	if len(payload) > clipboardMessageLimit {
+		result.Text, result.Error = nil, "文本过长，剪贴板消息最多支持 60 KiB。"
+		payload = encodeClipboardResult(result)
+	}
+	_ = channel.SendText(payload)
 }
 
 // Pion runs the reliable control channel's callbacks in message order. Keep
-// clipboard operations synchronous so subsequent clicks and typing cannot pass them.
+// clipboard paste and copy-trigger operations synchronous so subsequent clicks
+// and typing cannot pass them, while polling for copy completion asynchronously
+// so non-clipboard Ctrl+C (e.g. terminal SIGINT) never stalls remote input.
 func (s *session) handleClipboard(channel *webrtc.DataChannel, device clipboardDevice, header controlMessage, raw []byte) bool {
 	switch header.Type {
-	case "clipboard-paste", "clipboard-paste-files", "clipboard-copy", "clipboard-read":
+	case "clipboard-snapshot":
+		if validClipboardID(header.ID) && s.ctx.Err() == nil && device != nil && device.ClipboardAvailable() {
+			if seqDev, ok := device.(seqClipboardDevice); ok {
+				s.recordClipboardSnapshot(header.ID, seqDev.ClipboardSeq())
+			}
+		}
+		return true
+	case "clipboard-paste", "clipboard-paste-files", "clipboard-check-anchor", "clipboard-copy", "clipboard-read":
 	default:
 		return false
 	}
 	if !validClipboardID(header.ID) || s.ctx.Err() != nil {
 		return true
+	}
+	if header.Type == "clipboard-copy" && len(raw) <= clipboardMessageLimit && device != nil && device.ClipboardAvailable() {
+		if asyncDev, ok := device.(asyncCopyDevice); ok {
+			_, hasFiles := device.(fileClipboardDevice)
+			allowFiles := hasFiles && s.host != nil && s.host.options.approvals
+			s.startAsyncClipboardCopy(channel, asyncDev, allowFiles, header.ID)
+			return true
+		}
 	}
 	result := clipboardResult{Type: "clipboard-result", ID: header.ID}
 	if len(raw) > clipboardMessageLimit {
@@ -52,15 +136,81 @@ func (s *session) handleClipboard(channel *webrtc.DataChannel, device clipboardD
 	} else {
 		s.runClipboard(device, header.Type, raw, &result)
 	}
-	if s.ctx.Err() == nil {
-		payload := encodeClipboardResult(result)
-		if len(payload) > clipboardMessageLimit {
-			result.Text, result.Error = nil, "文本过长，剪贴板消息最多支持 60 KiB。"
-			payload = encodeClipboardResult(result)
-		}
-		_ = channel.SendText(payload)
-	}
+	s.sendClipboardResult(channel, result)
 	return true
+}
+
+func (s *session) startAsyncClipboardCopy(channel *webrtc.DataChannel, device asyncCopyDevice, allowFiles bool, id string) {
+	s.eventMu.Lock()
+	if s.ctx.Err() != nil {
+		s.eventMu.Unlock()
+		return
+	}
+	s.cancelClipboardCopy()
+	beginCtx, beginCancel := context.WithTimeout(s.ctx, 1500*time.Millisecond)
+	before, err := device.ClipboardBeginCopy(beginCtx)
+	beginCancel()
+	if err != nil {
+		s.eventMu.Unlock()
+		if s.host != nil && s.host.logger != nil {
+			s.host.logger.Printf("[clipboard] 远端 clipboard-copy 失败: %v", err)
+		}
+		result := clipboardResult{Type: "clipboard-result", ID: id}
+		if errors.Is(err, context.DeadlineExceeded) {
+			result.Error = "等待剪贴板操作超时，请重试。"
+		} else if errors.Is(err, context.Canceled) {
+			result.Error = "剪贴板操作已取消。"
+		} else {
+			result.Error = err.Error()
+		}
+		s.sendClipboardResult(channel, result)
+		return
+	}
+	waitCtx, waitCancel := context.WithTimeout(s.ctx, 1500*time.Millisecond)
+	s.clipMu.Lock()
+	s.clipCopyStop = waitCancel
+	s.clipMu.Unlock()
+	s.eventMu.Unlock()
+
+	go func() {
+		defer waitCancel()
+		text, files, waitErr := device.ClipboardWaitCopy(waitCtx, before)
+		if !allowFiles {
+			files = nil
+		}
+		if s.ctx.Err() != nil {
+			return
+		}
+		result := clipboardResult{Type: "clipboard-result", ID: id}
+		if waitErr != nil {
+			if errors.Is(waitErr, context.Canceled) {
+				return
+			}
+			if errors.Is(waitErr, input.ErrClipboardUnchanged) || errors.Is(waitErr, context.DeadlineExceeded) {
+				result.Unchanged = true
+				s.sendClipboardResult(channel, result)
+				return
+			}
+			if s.host != nil && s.host.logger != nil {
+				s.host.logger.Printf("[clipboard] 远端 clipboard-copy 等待结果失败: %v", waitErr)
+			}
+			result.Error = waitErr.Error()
+			s.sendClipboardResult(channel, result)
+			return
+		}
+		if len(files) > 0 {
+			metas, regErr := s.clipFiles.registerCopied(files)
+			if regErr != nil {
+				result.Error = regErr.Error()
+			} else {
+				result.Files = metas
+			}
+			s.sendClipboardResult(channel, result)
+			return
+		}
+		result.Text = &text
+		s.sendClipboardResult(channel, result)
+	}()
 }
 
 func encodeClipboardResult(result clipboardResult) string {
@@ -83,29 +233,62 @@ func (s *session) runClipboard(device clipboardDevice, action string, raw []byte
 	var text string
 	var files []string
 	fileDev, hasFiles := device.(fileClipboardDevice)
+	seqDev, hasSeq := device.(seqClipboardDevice)
 	allowFiles := hasFiles && s.host != nil && s.host.options.approvals
 
 	switch action {
-	case "clipboard-paste":
+	case "clipboard-check-anchor":
+		s.cancelClipboardCopy()
 		var request struct {
-			Text *string `json:"text"`
+			Anchor string `json:"anchor"`
+		}
+		_ = json.Unmarshal(raw, &request)
+		if hasSeq && request.Anchor != "" && s.clipboardChangedSince(request.Anchor, seqDev.ClipboardSeq()) {
+			err = seqDev.ClipboardSendPaste(ctx)
+			if err == nil {
+				result.UsedRemote = true
+			}
+		} else {
+			result.AnchorValid = true
+		}
+	case "clipboard-paste":
+		s.cancelClipboardCopy()
+		var request struct {
+			Text   *string `json:"text"`
+			Anchor string  `json:"anchor"`
 		}
 		if json.Unmarshal(raw, &request) != nil || request.Text == nil {
 			result.Error = "请选择要粘贴的文本。"
 			return
 		}
+		if hasSeq && request.Anchor != "" && s.clipboardChangedSince(request.Anchor, seqDev.ClipboardSeq()) {
+			err = seqDev.ClipboardSendPaste(ctx)
+			if err == nil {
+				result.UsedRemote = true
+			}
+			break
+		}
 		err = device.ClipboardPaste(ctx, *request.Text)
 	case "clipboard-paste-files":
+		s.cancelClipboardCopy()
 		if !allowFiles {
 			result.Error = "被控设备不支持剪贴板粘贴文件。"
 			return
 		}
 		var request struct {
-			Files []string `json:"files"`
+			Files  []string `json:"files"`
+			Anchor string   `json:"anchor"`
 		}
 		if json.Unmarshal(raw, &request) != nil || len(request.Files) == 0 {
 			result.Error = "没有可粘贴的文件。"
 			return
+		}
+		if hasSeq && request.Anchor != "" && s.clipboardChangedSince(request.Anchor, seqDev.ClipboardSeq()) {
+			err = seqDev.ClipboardSendPaste(ctx)
+			if err == nil {
+				result.UsedRemote = true
+			}
+			break
 		}
 		paths, resolveErr := s.clipFiles.resolvePasted(request.Files)
 		if resolveErr != nil {
@@ -114,6 +297,7 @@ func (s *session) runClipboard(device clipboardDevice, action string, raw []byte
 		}
 		err = fileDev.ClipboardPasteFiles(ctx, paths)
 	case "clipboard-copy":
+		s.cancelClipboardCopy()
 		if allowFiles {
 			text, files, err = fileDev.ClipboardCopyAny(ctx)
 		} else {
@@ -130,6 +314,10 @@ func (s *session) runClipboard(device clipboardDevice, action string, raw []byte
 		}
 	}
 	if err != nil {
+		if errors.Is(err, input.ErrClipboardUnchanged) {
+			result.Unchanged = true
+			return
+		}
 		if s.host != nil && s.host.logger != nil {
 			s.host.logger.Printf("[clipboard] 远端 %s 失败: %v", action, err)
 		}
@@ -151,7 +339,7 @@ func (s *session) runClipboard(device clipboardDevice, action string, raw []byte
 		result.Files = metas
 		return
 	}
-	if action != "clipboard-paste" && action != "clipboard-paste-files" {
+	if action != "clipboard-paste" && action != "clipboard-paste-files" && action != "clipboard-check-anchor" {
 		result.Text = &text
 	}
 }

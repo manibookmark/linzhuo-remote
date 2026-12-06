@@ -15,6 +15,10 @@ func macPasteboardChangeCount() int64 {
 	return macNoCgoPasteboardSeq.Add(1)
 }
 
+func macPasteboardHasFiles() bool {
+	return false
+}
+
 func macPasteboardReadText(ctx context.Context) (string, bool, error) {
 	out, err := exec.CommandContext(ctx, "/usr/bin/pbpaste").Output()
 	if err != nil {

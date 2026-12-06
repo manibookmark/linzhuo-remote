@@ -9,7 +9,7 @@ import (
 func TestWindowsClipboardSymbols(t *testing.T) {
 	for _, procedure := range []*syscall.LazyProc{
 		openClipboard, closeClipboard, emptyClipboard, getClipboardData, setClipboardData, clipboardSequence,
-		availableClipboardFormat, createClipboardWindow, destroyClipboardWindow, getAsyncKeyState,
+		countClipboardFormats, availableClipboardFormat, createClipboardWindow, destroyClipboardWindow, getAsyncKeyState,
 		globalAlloc, globalFree, globalSize, globalLock, globalUnlock, moveMemory,
 	} {
 		if err := procedure.Find(); err != nil {
@@ -22,18 +22,41 @@ func TestClipboardChordKeepsHeldControl(t *testing.T) {
 	for _, ctrlHeld := range []bool{true, false} {
 		packets := winClipboardChord(vkC, ctrlHeld)
 		wantKeys := []uint16{vkLeftControl, vkC, vkC, vkLeftControl}
+		wantScans := []uint16{scanLeftControl, scanC, scanC, scanLeftControl}
 		if ctrlHeld {
 			wantKeys = []uint16{vkC, vkC}
+			wantScans = []uint16{scanC, scanC}
 		}
 		if len(packets) != len(wantKeys) {
 			t.Fatalf("held Ctrl=%v: got %d packets, want %d", ctrlHeld, len(packets), len(wantKeys))
 		}
 		for i, packet := range packets {
 			key := *(*winKeyboardInput)(unsafe.Pointer(&packet.data))
-			if packet.kind != winKeyboard || key.virtualKey != wantKeys[i] || (key.flags&winKeyUp != 0) != (i >= len(packets)/2) {
+			if packet.kind != winKeyboard || key.virtualKey != wantKeys[i] || key.scan != wantScans[i] || (key.flags&winKeyUp != 0) != (i >= len(packets)/2) {
 				t.Fatalf("held Ctrl=%v: unexpected packet %d: %+v", ctrlHeld, i, key)
 			}
 		}
+	}
+}
+
+func TestClipboardCtrlHeldTracksControllerMapOnly(t *testing.T) {
+	c := &Controller{keys: map[string]bool{}}
+	if held, err := c.clipboardCtrlHeld("KeyC", vkC); err != nil || held {
+		t.Fatalf("empty map: got held=%v err=%v, want false nil", held, err)
+	}
+	c.keys["ControlLeft"] = true
+	if held, err := c.clipboardCtrlHeld("KeyC", vkC); err != nil || !held {
+		t.Fatalf("ControlLeft held: got held=%v err=%v, want true nil", held, err)
+	}
+	delete(c.keys, "ControlLeft")
+	c.keys["ShiftLeft"] = true
+	if _, err := c.clipboardCtrlHeld("KeyC", vkC); err == nil {
+		t.Fatal("ShiftLeft held: expected error")
+	}
+	delete(c.keys, "ShiftLeft")
+	c.keys["KeyC"] = true
+	if _, err := c.clipboardCtrlHeld("KeyC", vkC); err == nil {
+		t.Fatal("KeyC held: expected error")
 	}
 }
 

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"lanremote/internal/capture"
+	"lanremote/internal/diag"
 	"lanremote/internal/signaling"
 	"lanremote/internal/transfer"
 )
@@ -109,20 +111,31 @@ func (s *clipboardFileStore) getCopied(id string) (copiedClipboardFile, bool) {
 	return entry, ok
 }
 
-func clipboardPasteDir() (string, error) {
+func clipboardPasteDir() (string, os.FileMode, error) {
+	if capture.IsRunningAsSystem() {
+		if svcDir := diag.ServiceDataDir(); svcDir != "" {
+			dir := filepath.Join(svcDir, "ClipboardPaste", rand.Text())
+			if err := os.MkdirAll(dir, 0o755); err == nil {
+				return dir, 0o644, nil
+			}
+		}
+	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	dir := filepath.Join(cache, "Linzhuo", "ClipboardPaste", rand.Text())
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return dir, nil
+	return dir, 0o600, nil
 }
 
 // CleanupClipboardCache removes old temporary clipboard paste/pull files on startup.
 func CleanupClipboardCache() {
+	if svcDir := diag.ServiceDataDir(); svcDir != "" && capture.IsRunningAsSystem() {
+		_ = os.RemoveAll(filepath.Join(svcDir, "ClipboardPaste"))
+	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return
@@ -172,13 +185,13 @@ func (h *host) clipboardUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer interruptFileIO(s.ctx, controller.SetReadDeadline)()
 
-	dir, err := clipboardPasteDir()
+	dir, fileMode, err := clipboardPasteDir()
 	if err != nil {
 		signaling.Error(w, http.StatusInternalServerError, "无法创建剪贴板文件暂存目录")
 		return
 	}
 	target := filepath.Join(dir, name)
-	file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)
 	if err != nil {
 		signaling.Error(w, http.StatusInternalServerError, "无法保存剪贴板文件")
 		return

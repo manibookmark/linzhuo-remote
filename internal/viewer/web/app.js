@@ -2,8 +2,9 @@ import { displayDeviceName, onAliasesChange } from "./aliases.js";
 import { connectDiscoveredDevice, initializeDesktop, setViewerActive } from "./host.js";
 import { logClient } from "./logs.js";
 import {
-  attachClipboard, clipboardMessage, clipboardReading, clipboardShortcut,
-  detachClipboard, performClipboard, readyClipboard,
+  attachClipboard, clipboardFocusGained, clipboardFocusLost, clipboardMessage,
+  clipboardReading, clipboardShortcut, detachClipboard, noteRemoteClipboardWrite,
+  performClipboard, readyClipboard,
 } from "./clipboard.js";
 import { attachFiles, updateFiles } from "./files.js";
 import { attachInbox, updateInbox } from "./file-inbox.js";
@@ -339,8 +340,12 @@ function syncTelemetry(session) {
 
 function captureInput() {
   if (canCapture()) {
+    const wasCaptured = captured;
     screen.focus({ preventScroll: true });
     captured = true;
+    if (!wasCaptured) {
+      clipboardFocusGained();
+    }
     setNativeKeyboardHook(true);
     retryActiveAudio();
     updateInputHint();
@@ -1354,6 +1359,7 @@ function releaseInput() {
     send(active?.control, { type: "release" });
   }
   captured = false;
+  clipboardFocusLost();
   setNativeKeyboardHook(false);
   pressedKeys.clear();
   pressedButtons.clear();
@@ -1798,6 +1804,12 @@ window.addEventListener("keydown", (event) => {
       void performClipboard(shortcut, sendRemotePasteChord);
     }
     return;
+  }
+  if (!event.repeat && !event.altKey && (
+      (code === "KeyX" && !event.shiftKey && ((event.ctrlKey && !event.metaKey) || (event.metaKey && !event.ctrlKey))) ||
+      (code === "KeyC" && event.shiftKey && event.ctrlKey && !event.metaKey)
+  )) {
+    noteRemoteClipboardWrite();
   }
   if (clipboardReading()) {
     return;

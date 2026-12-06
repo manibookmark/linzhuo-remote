@@ -9,6 +9,11 @@ const isMacClient = () => window.__linzhuoPlatform === "darwin" || /Mac/i.test(n
 const contexts = new WeakMap();
 let clipboard = null;
 let messageTimer = 0;
+let snapshotCounter = 0;
+
+function hasNativeBridge() {
+  return Boolean(desktopKey && typeof window.lanremoteClipboard === "function");
+}
 
 function showMessage(text = "", failed = false, keep = false) {
   clearTimeout(messageTimer);
@@ -20,68 +25,94 @@ function showMessage(text = "", failed = false, keep = false) {
   }
 }
 
-function currentJob(context, job) {
-  return context.job === job;
-}
-
-function finish(context, job, message, failed = false) {
-  if (currentJob(context, job)) {
-    clearTimeout(job.timer);
-    context.job = null;
-    if (clipboard === context) {
-      showMessage(message, failed);
-    }
-  }
-}
-
-function receiveResult(context, message) {
-  const job = context.job;
-  if (!job || !job.posted || job.id !== message.id) {
-    return;
-  }
-  job.posted = false;
-  if (typeof message.error === "string" && message.error) {
-    finish(context, job, message.error, true);
-  } else if (job.kind === "paste" || job.kind === "paste-files") {
-    finish(context, job, job.fileCount ? `已粘贴 ${job.fileCount} 个文件到对方电脑` : "已粘贴到对方电脑");
-  } else if (Array.isArray(message.files) && message.files.length > 0 && desktopKey && context.session?.id) {
-    void pullRemoteFiles(context, job, message.files);
-  } else if (typeof message.text === "string" && message.text) {
-    void writeLocal(context, job, message.text);
-  } else if (job.kind === "copy" && typeof message.text === "string") {
-    finish(context, job, "已在对方电脑复制（非文本/文件保留在对方剪贴板）");
-  } else {
-    finish(context, job, "对方剪贴板没有可复制的文本或文件", true);
-  }
-}
-
-async function pullRemoteFiles(context, job, files) {
-  clearTimeout(job.timer);
-  job.timer = setTimeout(() => finish(context, job, "拉取远端文件超时，请重试", true), 300_000);
-  if (clipboard === context) {
-    showMessage(`正在将 ${files.length} 个文件复制到本机剪贴板…`, false, true);
+async function readLocalSeq() {
+  if (!hasNativeBridge()) {
+    return null;
   }
   try {
-    const response = await fetch("/api/host/clipboard/pull-files", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-LanRemote-Desktop": desktopKey,
-      },
-      body: JSON.stringify({
-        invite: context.session.invite,
-        session: context.session.id,
-        files,
-      }),
-    });
-    const result = await response.json();
-    if (!response.ok) {
-      throw new Error(result?.error || "拉取远端剪贴板文件失败");
-    }
-    finish(context, job, `已复制 ${result.count || files.length} 个文件到本机剪贴板，按 ${isMacClient() ? "Cmd+V" : "Ctrl+V"} 即可粘贴`);
-  } catch (error) {
-    finish(context, job, error instanceof Error && error.message ? error.message : "拉取远端剪贴板文件失败", true);
+    const raw = await window.lanremoteClipboard("seq", "", desktopKey);
+    const seq = typeof raw === "string" || typeof raw === "number" ? String(raw).trim() : "";
+    return seq || null;
+  } catch {
+    return null;
   }
+}
+
+async function localHasFiles() {
+  if (!hasNativeBridge()) {
+    return false;
+  }
+  try {
+    const raw = await window.lanremoteClipboard("has-files", "", desktopKey);
+    return raw === "1" || raw === true;
+  } catch {
+    // Older desktop shells without "has-files" fall back to the HTTP probe.
+    return true;
+  }
+}
+
+async function readLocal() {
+  if (hasNativeBridge()) {
+    return window.lanremoteClipboard("read", "", desktopKey);
+  }
+  return navigator.clipboard.readText();
+}
+
+function currentPasteJob(context, job) {
+  return context.pasteJob === job;
+}
+
+function currentCopyJob(context, job) {
+  return context.copyJob === job;
+}
+
+function finishPaste(context, job, message = "", failed = false) {
+  if (!currentPasteJob(context, job)) {
+    return;
+  }
+  clearTimeout(job.timer);
+  if (job.anchorResolve) {
+    const resolve = job.anchorResolve;
+    job.anchorResolve = null;
+    resolve(null);
+  }
+  context.pasteJob = null;
+  if (clipboard === context) {
+    showMessage(message, failed);
+  }
+}
+
+function finishCopy(context, job, message = "", failed = false) {
+  if (!currentCopyJob(context, job)) {
+    return;
+  }
+  clearTimeout(job.timer);
+  context.copyJob = null;
+  if (clipboard === context && (message || failed)) {
+    showMessage(message, failed);
+  }
+}
+
+function cancelCopyJob(context) {
+  if (!context?.copyJob) {
+    return;
+  }
+  clearTimeout(context.copyJob.timer);
+  context.copyJob = null;
+}
+
+function consumeLocalPaste(context, seq = null, text = null) {
+  if (seq !== null && seq !== undefined) {
+    const s = String(seq);
+    context.consumedLocalSeq = s;
+    context.anchoredLocalSeq = s;
+  }
+  if (typeof text === "string") {
+    context.consumedLocalText = text;
+  }
+  context.hasPendingLocalPaste = false;
+  context.needsLocalCheck = false;
+  context.anchorId = "";
 }
 
 function describeLocalClipboardError(error, op) {
@@ -89,6 +120,9 @@ function describeLocalClipboardError(error, op) {
   const low = detail.toLowerCase();
   if (low.includes("busy") || detail.includes("占用")) {
     return "本机剪贴板正被其他程序占用，请稍后重试";
+  }
+  if (low.includes("60 kib") || low.includes("exceeds")) {
+    return "文本太长，单次剪贴板传输上限为 60 KiB";
   }
   if (low.includes("no plain text")) {
     return "";
@@ -102,38 +136,183 @@ function describeLocalClipboardError(error, op) {
   return op === "write" ? "无法写入本机剪贴板，请重试" : "无法读取本机剪贴板，请重试";
 }
 
-async function writeLocal(context, job, text) {
-  try {
-    if (desktopKey && typeof window.lanremoteClipboard === "function") {
-      await window.lanremoteClipboard("write", text, desktopKey);
-    } else {
-      await navigator.clipboard.writeText(text);
+function receiveResult(context, message) {
+  const pasteJob = context.pasteJob;
+  if (pasteJob && pasteJob.posted && pasteJob.id === message.id) {
+    pasteJob.posted = false;
+    if (pasteJob.anchorResolve) {
+      const resolve = pasteJob.anchorResolve;
+      pasteJob.anchorResolve = null;
+      resolve(message);
+      return;
     }
-    finish(context, job, "已复制到本机");
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error || "unknown");
-    logClient("clipboard", `writeLocal failed: ${detail}`, context.session?.name || "", "warn");
-    finish(context, job, describeLocalClipboardError(error, "write"), true);
+    if (typeof message.error === "string" && message.error) {
+      finishPaste(context, pasteJob, message.error, true);
+      return;
+    }
+    consumeLocalPaste(context, pasteJob.localSeq, pasteJob.localText);
+    if (message.usedRemote === true) {
+      finishPaste(context, pasteJob, "");
+    } else {
+      finishPaste(context, pasteJob, pasteJob.fileCount ? `已粘贴 ${pasteJob.fileCount} 个文件到对方电脑` : "已粘贴到对方电脑");
+    }
+    return;
+  }
+
+  const copyJob = context.copyJob;
+  if (copyJob && copyJob.posted && copyJob.id === message.id) {
+    copyJob.posted = false;
+    if (message.unchanged === true) {
+      finishCopy(context, copyJob, "");
+    } else if (typeof message.error === "string" && message.error) {
+      finishCopy(context, copyJob, message.error, true);
+    } else if (Array.isArray(message.files) && message.files.length > 0 && desktopKey && context.session?.id) {
+      void pullRemoteFiles(context, copyJob, message.files);
+    } else if (typeof message.text === "string" && message.text) {
+      void writeLocal(context, copyJob, message.text);
+    } else if (typeof message.text === "string") {
+      finishCopy(context, copyJob, "已在对方电脑复制（图片等非文本保留在对方剪贴板）");
+    } else {
+      finishCopy(context, copyJob, "");
+    }
   }
 }
 
-async function readLocal() {
-  if (desktopKey && typeof window.lanremoteClipboard === "function") {
-    return window.lanremoteClipboard("read", "", desktopKey);
+async function pullRemoteFiles(context, job, files) {
+  clearTimeout(job.timer);
+  job.timer = setTimeout(() => finishCopy(context, job, "拉取远端文件超时，请重试", true), 300_000);
+  if (clipboard === context) {
+    showMessage(`正在将 ${files.length} 个文件复制到本机剪贴板…`, false, true);
   }
-  return navigator.clipboard.readText();
+  try {
+    const expectedSeqStr = await job.localSeqAtStartPromise;
+    const expectedSeq = expectedSeqStr ? Number(expectedSeqStr) : 0;
+    const response = await fetch("/api/host/clipboard/pull-files", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-LanRemote-Desktop": desktopKey,
+      },
+      body: JSON.stringify({
+        invite: context.session.invite,
+        session: context.session.id,
+        files,
+        expectedSeq: Number.isFinite(expectedSeq) && expectedSeq > 0 ? expectedSeq : 0,
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      throw new Error(result?.error || "拉取远端剪贴板文件失败");
+    }
+    if (result?.skipped) {
+      finishCopy(context, job, "");
+      return;
+    }
+    const afterSeq = result?.seq ? String(result.seq) : await readLocalSeq();
+    if (afterSeq !== null) {
+      // Mark this session as having synced the newly written local clipboard,
+      // while other sessions keep their older consumedLocalSeq so PC1 -> PC2 copy works.
+      context.consumedLocalSeq = afterSeq;
+      context.anchoredLocalSeq = afterSeq;
+      context.hasPendingLocalPaste = false;
+      context.anchorId = "";
+    }
+    finishCopy(context, job, `已复制 ${result.count || files.length} 个文件到本机剪贴板，按 ${isMacClient() ? "Cmd+V" : "Ctrl+V"} 即可粘贴`);
+  } catch (error) {
+    finishCopy(context, job, error instanceof Error && error.message ? error.message : "拉取远端剪贴板文件失败", true);
+  }
+}
+
+async function writeLocal(context, job, text) {
+  try {
+    const expectedSeq = await job.localSeqAtStartPromise;
+    if (expectedSeq !== null) {
+      const currentSeq = await readLocalSeq();
+      if (currentSeq !== null && currentSeq !== expectedSeq) {
+        // The user already copied something newer on the local machine; do not overwrite it.
+        finishCopy(context, job, "");
+        return;
+      }
+    }
+    if (hasNativeBridge()) {
+      await window.lanremoteClipboard("write", text, desktopKey);
+      const afterSeq = await readLocalSeq();
+      if (afterSeq !== null) {
+        context.consumedLocalSeq = afterSeq;
+        context.anchoredLocalSeq = afterSeq;
+        context.hasPendingLocalPaste = false;
+        context.anchorId = "";
+      }
+    } else {
+      await navigator.clipboard.writeText(text);
+      context.consumedLocalText = text;
+      context.hasPendingLocalPaste = false;
+      context.anchorId = "";
+    }
+    finishCopy(context, job, "已复制到本机");
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error || "unknown");
+    logClient("clipboard", `writeLocal failed: ${detail}`, context.session?.name || "", "warn");
+    finishCopy(context, job, describeLocalClipboardError(error, "write"), true);
+  }
+}
+
+function checkRemoteAnchor(context, job, anchor) {
+  return new Promise((resolve) => {
+    const id = crypto.randomUUID();
+    job.id = id;
+    job.posted = true;
+    job.anchorResolve = resolve;
+    try {
+      context.channel.send(JSON.stringify({
+        type: "clipboard-check-anchor",
+        id,
+        anchor,
+      }));
+    } catch {
+      job.posted = false;
+      job.anchorResolve = null;
+      resolve({ error: "无法发送剪贴板请求，请重新连接" });
+    }
+  });
 }
 
 export function attachClipboard(channel, session = null) {
   if (!channel) {
+    if (clipboard) {
+      clipboard.captured = false;
+      clipboard.needsLocalCheck = true;
+    }
     clipboard = null;
     showMessage();
     return;
   }
   let ctx = contexts.get(channel);
   if (!ctx) {
-    ctx = { channel, session, supported: false, filesSupported: false, hostOS: "", ready: false, job: null };
+    ctx = {
+      channel,
+      session,
+      supported: false,
+      filesSupported: false,
+      anchorSupported: false,
+      hostOS: "",
+      ready: false,
+      captured: false,
+      pasteJob: null,
+      copyJob: null,
+      consumedLocalSeq: null,
+      anchoredLocalSeq: null,
+      anchorId: "",
+      consumedLocalText: null,
+      needsLocalCheck: true,
+      hasPendingLocalPaste: false,
+      localCheckPromise: null,
+      localCheckToken: 0,
+    };
     contexts.set(channel, ctx);
+  } else {
+    ctx.session = session || ctx.session;
+    ctx.needsLocalCheck = true;
   }
   clipboard = ctx;
   showMessage();
@@ -145,8 +324,13 @@ export function detachClipboard(channel) {
   }
   const ctx = contexts.get(channel);
   if (ctx) {
-    clearTimeout(ctx.job?.timer);
-    ctx.job = null;
+    clearTimeout(ctx.pasteJob?.timer);
+    if (ctx.pasteJob?.anchorResolve) {
+      ctx.pasteJob.anchorResolve(null);
+      ctx.pasteJob.anchorResolve = null;
+    }
+    ctx.pasteJob = null;
+    cancelCopyJob(ctx);
     contexts.delete(channel);
     if (clipboard === ctx) {
       clipboard = null;
@@ -157,11 +341,104 @@ export function detachClipboard(channel) {
 
 export function readyClipboard(channel, ready = true) {
   const ctx = contexts.get(channel);
-  if (ctx) {
-    ctx.ready = ready;
-    if (!ready && ctx.job) {
-      finish(ctx, ctx.job, "连接中断，剪贴板操作已取消", true);
+  if (!ctx) {
+    return;
+  }
+  ctx.ready = ready;
+  if (!ready) {
+    if (ctx.pasteJob) {
+      finishPaste(ctx, ctx.pasteJob, "连接中断，剪贴板操作已取消", true);
     }
+    cancelCopyJob(ctx);
+  } else if (ctx === clipboard && ctx.captured && ctx.supported && ctx.needsLocalCheck) {
+    clipboardFocusGained();
+  }
+}
+
+export function clipboardFocusGained() {
+  const ctx = clipboard;
+  if (!ctx) {
+    return;
+  }
+  ctx.captured = true;
+  if (!ctx.supported || !ctx.ready || !ctx.needsLocalCheck) {
+    return;
+  }
+  // Synchronously snapshot the remote clipboard BEFORE any click or keypress
+  // in this capture cycle can reach the remote host. If the user later copies
+  // inside the remote machine (right-click, web "Copy" button, Ctrl+X, etc.),
+  // the remote clipboard sequence number will differ from this snapshot and
+  // prevent stale local clipboard contents from overwriting it.
+  let snapId = "";
+  if (ctx.anchorSupported && ctx.channel.readyState === "open") {
+    snapId = `snap-${++snapshotCounter}`;
+    try {
+      ctx.channel.send(JSON.stringify({ type: "clipboard-snapshot", id: snapId }));
+    } catch {
+      snapId = "";
+    }
+  }
+  if (!hasNativeBridge()) {
+    if (snapId && !ctx.anchorId) {
+      ctx.anchorId = snapId;
+    }
+    return;
+  }
+  const token = ++ctx.localCheckToken;
+  const promise = readLocalSeq().then((seq) => {
+    if (token !== ctx.localCheckToken) {
+      return;
+    }
+    if (seq === null) {
+      if (snapId && !ctx.anchorId) {
+        ctx.anchorId = snapId;
+      }
+      return;
+    }
+    ctx.needsLocalCheck = false;
+    if (ctx.consumedLocalSeq !== null && seq === ctx.consumedLocalSeq) {
+      ctx.hasPendingLocalPaste = false;
+      ctx.anchorId = "";
+    } else {
+      ctx.hasPendingLocalPaste = true;
+      if (seq !== ctx.anchoredLocalSeq) {
+        ctx.anchoredLocalSeq = seq;
+        ctx.anchorId = snapId;
+      }
+    }
+  }).finally(() => {
+    if (ctx.localCheckPromise === promise) {
+      ctx.localCheckPromise = null;
+    }
+  });
+  ctx.localCheckPromise = promise;
+}
+
+export function clipboardFocusLost() {
+  const ctx = clipboard;
+  if (!ctx) {
+    return;
+  }
+  ctx.captured = false;
+  ctx.needsLocalCheck = true;
+}
+
+export function noteRemoteClipboardWrite() {
+  const ctx = clipboard;
+  if (!ctx || !ctx.supported) {
+    return;
+  }
+  ctx.hasPendingLocalPaste = false;
+  ctx.needsLocalCheck = false;
+  ctx.anchorId = "";
+  ctx.localCheckToken++;
+  if (hasNativeBridge()) {
+    void readLocalSeq().then((seq) => {
+      if (seq !== null && !ctx.needsLocalCheck && !ctx.hasPendingLocalPaste) {
+        ctx.consumedLocalSeq = seq;
+        ctx.anchoredLocalSeq = seq;
+      }
+    });
   }
 }
 
@@ -173,14 +450,18 @@ export function clipboardMessage(channel, message, encoded) {
   if (message.type === "capabilities") {
     ctx.supported = message.clipboard === true;
     ctx.filesSupported = message.clipboardFiles === true;
+    ctx.anchorSupported = message.clipboardAnchor === true;
     ctx.hostOS = typeof message.hostOS === "string" ? message.hostOS : "";
+    if (ctx === clipboard && ctx.captured && ctx.supported && ctx.ready && ctx.needsLocalCheck) {
+      clipboardFocusGained();
+    }
   } else if (message.type === "clipboard-result" && encoder.encode(encoded).byteLength <= sizeLimit) {
     receiveResult(ctx, message);
   }
 }
 
 export function clipboardReading() {
-  return Boolean(clipboard?.job?.reading);
+  return Boolean(clipboard?.pasteJob?.reading);
 }
 
 export function clipboardShortcut(event) {
@@ -206,91 +487,273 @@ export function clipboardShortcut(event) {
   if (event.code === "KeyC") {
     return "copy";
   }
-  return event.code === "KeyV" ? "paste" : "";
+  if (event.code === "KeyV") {
+    // Only intercept Ctrl+V / Cmd+V for cross-device sync when there is a pending
+    // (or unchecked) local copy. Once consumed, pass native host paste directly through;
+    // for cross-OS translated modifier (e.g. Cmd+V on Mac -> Windows), emit remote paste chord.
+    if (!clipboard.needsLocalCheck && !clipboard.hasPendingLocalPaste && !clipboard.pasteJob) {
+      const nativeHostMod = macHost ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey);
+      return nativeHostMod ? "" : "paste-remote";
+    }
+    return "paste";
+  }
+  return "";
 }
 
 export async function performClipboard(kind, onRemotePasteFallback = null) {
   const context = clipboard;
-  if (!context?.supported || !context.ready || context.job || context.channel.readyState !== "open") {
+  if (!context?.supported || !context.ready || context.channel.readyState !== "open") {
     return;
   }
-  const job = { id: crypto.randomUUID(), kind, reading: kind === "paste", posted: false };
-  context.job = job;
-  job.timer = setTimeout(() => finish(context, job, "剪贴板操作超时，请重试", true), 6000);
-  showMessage(kind === "paste" ? "正在读取本机剪贴板…" : "正在复制到本机…", false, true);
-
-  const request = { type: "clipboard-" + kind, id: job.id };
-  if (job.reading) {
-    if (desktopKey && context.filesSupported && context.session?.id) {
-      clearTimeout(job.timer);
-      job.timer = setTimeout(() => finish(context, job, "跨设备传输文件超时，请重试", true), 300_000);
-      try {
-        const fileRes = await fetch("/api/host/clipboard/paste-files", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-LanRemote-Desktop": desktopKey,
-          },
-          body: JSON.stringify({
-            invite: context.session.invite,
-            session: context.session.id,
-          }),
-        });
-        const filePayload = await fileRes.json();
-        if (!fileRes.ok) {
-          logClient("clipboard", `paste-files failed status=${fileRes.status} err=${filePayload?.error || ""}`, context.session?.name || "", "warn");
-          finish(context, job, filePayload?.error || "跨设备粘贴文件失败", true);
-          return;
-        }
-        if (!filePayload?.empty && Array.isArray(filePayload?.files) && filePayload.files.length > 0) {
-          if (!currentJob(context, job)) {
-            return;
-          }
-          job.kind = "paste-files";
-          job.fileCount = filePayload.count || filePayload.files.length;
-          request.type = "clipboard-paste-files";
-          request.files = filePayload.files;
-          clearTimeout(job.timer);
-          job.timer = setTimeout(() => finish(context, job, "等待对方粘贴文件超时，请重试", true), 6000);
-        }
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error || "unknown");
-        logClient("clipboard", `paste-files exception: ${detail}`, context.session?.name || "", "warn");
-        finish(context, job, "跨设备粘贴文件失败，请重试", true);
-        return;
-      }
+  if (kind === "copy") {
+    performCopy(context);
+    return;
+  }
+  if (kind === "paste-remote") {
+    if (typeof onRemotePasteFallback === "function") {
+      onRemotePasteFallback(context.channel);
     }
-    if (!request.files) {
-      clearTimeout(job.timer);
-      job.timer = setTimeout(() => finish(context, job, "剪贴板操作超时，请重试", true), 6000);
-      try {
-        request.text = await readLocal();
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error || "unknown");
-        const friendly = describeLocalClipboardError(error, "read");
-        if (friendly) {
-          logClient("clipboard", `readLocal failed: ${detail}`, context.session?.name || "", "warn");
-          finish(context, job, friendly, true);
-          return;
-        }
-        request.text = "";
-      }
-      if (typeof request.text !== "string" || !request.text) {
-        if (typeof onRemotePasteFallback === "function" && onRemotePasteFallback(context.channel)) {
-          finish(context, job, "已在对方电脑粘贴（跨设备仅同步文本与文件）");
-          return;
-        }
-        finish(context, job, "本机剪贴板没有可粘贴的文本或文件", true);
-        return;
-      }
+    return;
+  }
+  if (kind === "paste") {
+    await performPaste(context, onRemotePasteFallback);
+  }
+}
+
+function performCopy(context) {
+  // Any Ctrl+C inside the remote PC supersedes an unconsumed local copy from the controller.
+  context.hasPendingLocalPaste = false;
+  context.needsLocalCheck = false;
+  context.anchorId = "";
+  context.localCheckToken++;
+
+  cancelCopyJob(context);
+  const job = {
+    id: crypto.randomUUID(),
+    kind: "copy",
+    posted: false,
+    localSeqAtStartPromise: null,
+    timer: 0,
+  };
+  job.localSeqAtStartPromise = readLocalSeq().then((seq) => {
+    if (seq !== null && !context.needsLocalCheck && !context.hasPendingLocalPaste && context.copyJob === job) {
+      context.consumedLocalSeq = seq;
+      context.anchoredLocalSeq = seq;
+    }
+    return seq;
+  });
+  context.copyJob = job;
+  job.timer = setTimeout(() => finishCopy(context, job, ""), 6000);
+
+  try {
+    context.channel.send(JSON.stringify({ type: "clipboard-copy", id: job.id }));
+    job.posted = true;
+  } catch {
+    finishCopy(context, job, "无法发送剪贴板请求，请重新连接", true);
+  }
+}
+
+async function performPaste(context, onRemotePasteFallback) {
+  if (context.pasteJob) {
+    return;
+  }
+  const job = {
+    id: crypto.randomUUID(),
+    kind: "paste",
+    reading: true,
+    posted: false,
+    localSeq: null,
+    localText: null,
+    anchorResolve: null,
+    timer: 0,
+  };
+  context.pasteJob = job;
+  job.timer = setTimeout(() => finishPaste(context, job, "剪贴板操作超时，请重试", true), 6000);
+
+  if (context.localCheckPromise) {
+    await context.localCheckPromise;
+    if (!currentPasteJob(context, job)) {
+      return;
     }
   }
-  if (!currentJob(context, job)) {
+
+  const localSeq = await readLocalSeq();
+  if (!currentPasteJob(context, job)) {
+    return;
+  }
+  job.localSeq = localSeq;
+
+  if (localSeq !== null && context.consumedLocalSeq !== null && localSeq === context.consumedLocalSeq) {
+    // Nothing new was copied on the controller PC: perform native remote Ctrl+V directly.
+    consumeLocalPaste(context, localSeq);
+    job.reading = false;
+    if (typeof onRemotePasteFallback === "function") {
+      onRemotePasteFallback(context.channel);
+    }
+    finishPaste(context, job, "");
+    return;
+  }
+
+  const anchor = context.anchorSupported && (localSeq === null || localSeq === context.anchoredLocalSeq)
+    ? context.anchorId
+    : "";
+
+  const request = { type: "clipboard-paste", id: job.id };
+  if (anchor) {
+    request.anchor = anchor;
+  }
+
+  if (desktopKey && context.filesSupported && context.session?.id && await localHasFiles()) {
+    if (!currentPasteJob(context, job)) {
+      return;
+    }
+    if (anchor) {
+      const checkResult = await checkRemoteAnchor(context, job, anchor);
+      if (!currentPasteJob(context, job)) {
+        return;
+      }
+      if (!checkResult || checkResult.error) {
+        finishPaste(context, job, checkResult?.error || "跨设备粘贴文件失败，请重试", true);
+        return;
+      }
+      if (checkResult.usedRemote === true) {
+        consumeLocalPaste(context, localSeq);
+        finishPaste(context, job, "");
+        return;
+      }
+      job.id = crypto.randomUUID();
+      request.id = job.id;
+    }
+    clearTimeout(job.timer);
+    job.timer = setTimeout(() => finishPaste(context, job, "跨设备传输文件超时，请重试", true), 300_000);
+    showMessage("正在传输文件到对方电脑…", false, true);
+    try {
+      const fileRes = await fetch("/api/host/clipboard/paste-files", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-LanRemote-Desktop": desktopKey,
+        },
+        body: JSON.stringify({
+          invite: context.session.invite,
+          session: context.session.id,
+        }),
+      });
+      const filePayload = await fileRes.json();
+      if (!currentPasteJob(context, job)) {
+        return;
+      }
+      if (!fileRes.ok) {
+        logClient("clipboard", `paste-files failed status=${fileRes.status} err=${filePayload?.error || ""}`, context.session?.name || "", "warn");
+        // Consume this local clipboard state (e.g. copied folder or oversized file)
+        // so subsequent remote-internal Ctrl+V presses are not blocked repeatedly.
+        consumeLocalPaste(context, localSeq);
+        finishPaste(context, job, filePayload?.error || "跨设备粘贴文件失败", true);
+        return;
+      }
+      if (!filePayload?.empty && Array.isArray(filePayload?.files) && filePayload.files.length > 0) {
+        job.kind = "paste-files";
+        job.fileCount = filePayload.count || filePayload.files.length;
+        request.type = "clipboard-paste-files";
+        request.files = filePayload.files;
+        clearTimeout(job.timer);
+        job.timer = setTimeout(() => finishPaste(context, job, "等待对方粘贴文件超时，请重试", true), 6000);
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error || "unknown");
+      logClient("clipboard", `paste-files exception: ${detail}`, context.session?.name || "", "warn");
+      finishPaste(context, job, "跨设备粘贴文件失败，请重试", true);
+      return;
+    }
+  }
+
+  if (!request.files) {
+    clearTimeout(job.timer);
+    job.timer = setTimeout(() => finishPaste(context, job, "剪贴板操作超时，请重试", true), 6000);
+    try {
+      request.text = await readLocal();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error || "unknown");
+      const low = detail.toLowerCase();
+      const permanentLocalErr = low.includes("60 kib") || low.includes("exceeds") || low.includes("invalid unicode");
+      if (permanentLocalErr && anchor) {
+        const checkResult = await checkRemoteAnchor(context, job, anchor);
+        if (!currentPasteJob(context, job)) {
+          return;
+        }
+        if (checkResult?.usedRemote === true) {
+          consumeLocalPaste(context, localSeq);
+          finishPaste(context, job, "");
+          return;
+        }
+      }
+      const friendly = describeLocalClipboardError(error, "read");
+      if (friendly) {
+        if (permanentLocalErr) {
+          consumeLocalPaste(context, localSeq);
+        }
+        logClient("clipboard", `readLocal failed: ${detail}`, context.session?.name || "", "warn");
+        finishPaste(context, job, friendly, true);
+        return;
+      }
+      request.text = "";
+    }
+    if (!currentPasteJob(context, job)) {
+      return;
+    }
+    if (localSeq === null && typeof request.text === "string" && request.text
+        && context.consumedLocalText !== null && request.text === context.consumedLocalText) {
+      // Browser-only fallback: text was already pasted/synced once; pass Ctrl+V natively.
+      consumeLocalPaste(context, null, request.text);
+      job.reading = false;
+      if (typeof onRemotePasteFallback === "function") {
+        onRemotePasteFallback(context.channel);
+      }
+      finishPaste(context, job, "");
+      return;
+    }
+    if (typeof request.text !== "string" || !request.text) {
+      if (anchor) {
+        const checkResult = await checkRemoteAnchor(context, job, anchor);
+        if (!currentPasteJob(context, job)) {
+          return;
+        }
+        if (checkResult?.usedRemote === true) {
+          consumeLocalPaste(context, localSeq);
+          finishPaste(context, job, "");
+          return;
+        }
+      }
+      consumeLocalPaste(context, localSeq);
+      job.reading = false;
+      if (typeof onRemotePasteFallback === "function" && onRemotePasteFallback(context.channel)) {
+        finishPaste(context, job, "已在对方电脑粘贴（跨设备仅同步文本与文件）");
+        return;
+      }
+      finishPaste(context, job, "本机剪贴板没有可粘贴的文本或文件", true);
+      return;
+    }
+    job.localText = request.text;
+  }
+
+  if (!currentPasteJob(context, job)) {
     return;
   }
   const encoded = JSON.stringify(request);
   if (encoder.encode(encoded).byteLength > sizeLimit) {
-    finish(context, job, "文本太长，单次剪贴板传输上限为 60 KiB", true);
+    if (anchor) {
+      const checkResult = await checkRemoteAnchor(context, job, anchor);
+      if (!currentPasteJob(context, job)) {
+        return;
+      }
+      if (checkResult?.usedRemote === true) {
+        consumeLocalPaste(context, localSeq, job.localText);
+        finishPaste(context, job, "");
+        return;
+      }
+    }
+    consumeLocalPaste(context, localSeq, job.localText);
+    finishPaste(context, job, "文本太长，单次剪贴板传输上限为 60 KiB", true);
     return;
   }
   try {
@@ -299,10 +762,8 @@ export async function performClipboard(kind, onRemotePasteFallback = null) {
     job.posted = true;
     if (job.kind === "paste-files") {
       showMessage(`正在粘贴 ${job.fileCount} 个文件到对方电脑…`, false, true);
-    } else if (kind === "paste") {
-      showMessage("正在粘贴到对方电脑…", false, true);
     }
   } catch {
-    finish(context, job, "无法发送剪贴板请求，请重新连接", true);
+    finishPaste(context, job, "无法发送剪贴板请求，请重新连接", true);
   }
 }

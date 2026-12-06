@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -337,6 +338,14 @@ func handleBridgeMessage(raw string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer cancel()
 		switch action {
+		case "seq":
+			replyBridge(req.ID, strconv.FormatUint(st.clipDevice.ClipboardSeq(), 10), nil)
+		case "has-files":
+			if st.clipDevice.ClipboardHasFiles() {
+				replyBridge(req.ID, "1", nil)
+			} else {
+				replyBridge(req.ID, "0", nil)
+			}
 		case "read":
 			got, err := st.clipDevice.ClipboardRead(ctx)
 			replyBridge(req.ID, got, err)
