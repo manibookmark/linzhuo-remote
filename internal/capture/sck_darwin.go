@@ -15,7 +15,6 @@ package capture
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -35,6 +34,7 @@ static int sckWriteAll(int fd, const uint8_t *buf, size_t len) {
         if (n < 0 && errno == EINTR) {
             continue;
         }
+        // EPIPE is expected when Go closes the reader during teardown.
         return -1;
     }
     return 0;
@@ -104,6 +104,20 @@ static int linzhuoSCKAudioSupported(void) {
     return 0;
 }
 
+static const int sckMinimumBitrateKbps = 500;
+
+static OSStatus linzhuoVTSetAverageBitrate(VTCompressionSessionRef session, int kbps) {
+    int64_t bitsPerSecond = (int64_t)kbps * 1000LL;
+    return VTSessionSetProperty(session, kVTCompressionPropertyKey_AverageBitRate,
+                                (__bridge CFNumberRef)@(bitsPerSecond));
+}
+
+static OSStatus linzhuoVTSetDataRateLimit(VTCompressionSessionRef session, int kbps) {
+    int64_t bytesPerSecond = (int64_t)kbps * 1000LL / 8LL * 5LL / 4LL;
+    return VTSessionSetProperty(session, kVTCompressionPropertyKey_DataRateLimits,
+                                (__bridge CFArrayRef)@[ @(bytesPerSecond), @(1.0) ]);
+}
+
 API_AVAILABLE(macos(12.3))
 @interface LinzhuoSCKSession : NSObject <SCStreamOutput, SCStreamDelegate> {
 @public
@@ -116,6 +130,7 @@ API_AVAILABLE(macos(12.3))
     uint64_t _lastFrameMs;
     int64_t _lastPTS90k;
     int _targetFPS;
+    int _bitrateKbps;
     uint8_t *_copyBuf;
     size_t _copyCap;
 }
@@ -286,9 +301,9 @@ API_AVAILABLE(macos(12.3))
 }
 
 - (void)stopAndClose {
-    if (atomic_exchange(&_stopped, 1)) {
-        return;
-    }
+    // The Go owner releases the native handle exactly once. A stream or pipe
+    // error can already have stopped frame delivery before this cleanup runs.
+    atomic_store(&_stopped, 1);
     if (_heartbeat) {
         dispatch_source_cancel(_heartbeat);
         _heartbeat = nil;
@@ -328,10 +343,6 @@ API_AVAILABLE(macos(12.3))
     (void)stream;
     (void)error;
     if (!atomic_exchange(&_stopped, 1)) {
-        if (_heartbeat) {
-            dispatch_source_cancel(_heartbeat);
-            _heartbeat = nil;
-        }
         pthread_mutex_lock(&_writeLock);
         if (_pipeFD >= 0) {
             close(_pipeFD);
@@ -511,16 +522,16 @@ static char* copyNSErrorMessage(NSError *err, const char *fallback) {
 
 static uintptr_t linzhuoSCKStartVideo(
     int displayIdx, int maxW, int maxH, int fps, int bitrateKbps, int profileCode,
-    int pipeFD, int *actualW, int *actualH, char **errOut
+    int pipeFD, int *actualW, int *actualH, uintptr_t *failedHandle, char **errOut
 ) {
     *errOut = NULL;
+    *failedHandle = 0;
     if (@available(macOS 12.3, *)) {
         if (!ensureSCKLoaded()) {
             *errOut = strdup("ScreenCaptureKit 不可用");
             return 0;
         }
         @autoreleasepool {
-            fcntl(pipeFD, F_SETNOSIGPIPE, 1);
             __block SCShareableContent *content = nil;
             __block NSError *contentErr = nil;
             dispatch_semaphore_t sem = dispatch_semaphore_create(0);
@@ -588,10 +599,9 @@ static uintptr_t linzhuoSCKStartVideo(
             if (outW < 16) outW = 16;
             if (outH < 16) outH = 16;
             if (fps <= 0) fps = 30;
-            if (bitrateKbps < 500) bitrateKbps = 2000;
+            if (bitrateKbps < sckMinimumBitrateKbps) bitrateKbps = 2000;
 
             LinzhuoSCKSession *sess = [[LinzhuoSCKSession alloc] init];
-            sess->_pipeFD = pipeFD;
             sess->_targetFPS = fps;
             sess.audioOnly = 0;
 
@@ -655,15 +665,10 @@ static uintptr_t linzhuoSCKStartVideo(
                 VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_ExpectedFrameRate, fpsNum);
                 CFRelease(fpsNum);
             }
-            int64_t avgBitrate = (int64_t)bitrateKbps * 1000LL;
-            CFNumberRef brNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &avgBitrate);
-            if (brNum) {
-                VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_AverageBitRate, brNum);
-                CFRelease(brNum);
+            if (linzhuoVTSetAverageBitrate(vtSession, bitrateKbps) == noErr) {
+                sess->_bitrateKbps = bitrateKbps;
             }
-            int64_t limitBytesPerSec = (avgBitrate / 8LL) * 5LL / 4LL;
-            NSArray *limits = @[ @(limitBytesPerSec), @(1.0) ];
-            VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFArrayRef)limits);
+            linzhuoVTSetDataRateLimit(vtSession, bitrateKbps);
 
             vtSt = VTCompressionSessionPrepareToEncodeFrames(vtSession);
             if (vtSt != noErr) {
@@ -701,6 +706,7 @@ static uintptr_t linzhuoSCKStartVideo(
                 return 0;
             }
             sess.stream = stream;
+            sess->_pipeFD = pipeFD;
 
             __block NSError *startErr = nil;
             dispatch_semaphore_t startSem = dispatch_semaphore_create(0);
@@ -709,17 +715,15 @@ static uintptr_t linzhuoSCKStartVideo(
                 dispatch_semaphore_signal(startSem);
             }];
             if (dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC))) != 0) {
-                VTCompressionSessionInvalidate(vtSession);
-                CFRelease(vtSession);
-                sess->_vtSession = NULL;
                 *errOut = strdup("ScreenCaptureKit 启动超时");
+                // Capture callbacks may already be running. Hand the session
+                // to Go so it can close the reader before stopping callbacks.
+                *failedHandle = (uintptr_t)CFBridgingRetain(sess);
                 return 0;
             }
             if (startErr) {
-                VTCompressionSessionInvalidate(vtSession);
-                CFRelease(vtSession);
-                sess->_vtSession = NULL;
                 *errOut = copyNSErrorMessage(startErr, "ScreenCaptureKit 启动失败（请确认已允许屏幕录制权限）");
+                *failedHandle = (uintptr_t)CFBridgingRetain(sess);
                 return 0;
             }
 
@@ -753,15 +757,15 @@ static uintptr_t linzhuoSCKStartVideo(
     return 0;
 }
 
-static uintptr_t linzhuoSCKStartAudio(int pipeFD, char **errOut) {
+static uintptr_t linzhuoSCKStartAudio(int pipeFD, uintptr_t *failedHandle, char **errOut) {
     *errOut = NULL;
+    *failedHandle = 0;
     if (@available(macOS 13.0, *)) {
         if (!ensureSCKLoaded()) {
             *errOut = strdup("ScreenCaptureKit 不可用");
             return 0;
         }
         @autoreleasepool {
-            fcntl(pipeFD, F_SETNOSIGPIPE, 1);
             __block SCShareableContent *content = nil;
             __block NSError *contentErr = nil;
             dispatch_semaphore_t sem = dispatch_semaphore_create(0);
@@ -803,7 +807,6 @@ static uintptr_t linzhuoSCKStartAudio(int pipeFD, char **errOut) {
             cfg.channelCount = 2;
 
             LinzhuoSCKSession *sess = [[LinzhuoSCKSession alloc] init];
-            sess->_pipeFD = pipeFD;
             sess.audioOnly = 1;
             sess.sampleQueue = dispatch_queue_create("cn.zj-ai.linzhuo.sck.audio", DISPATCH_QUEUE_SERIAL);
 
@@ -815,6 +818,7 @@ static uintptr_t linzhuoSCKStartAudio(int pipeFD, char **errOut) {
                 return 0;
             }
             sess.stream = stream;
+            sess->_pipeFD = pipeFD;
 
             __block NSError *startErr = nil;
             dispatch_semaphore_t startSem = dispatch_semaphore_create(0);
@@ -824,10 +828,12 @@ static uintptr_t linzhuoSCKStartAudio(int pipeFD, char **errOut) {
             }];
             if (dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC))) != 0) {
                 *errOut = strdup("ScreenCaptureKit 音频启动超时");
+                *failedHandle = (uintptr_t)CFBridgingRetain(sess);
                 return 0;
             }
             if (startErr) {
                 *errOut = copyNSErrorMessage(startErr, "ScreenCaptureKit 音频启动失败（请确认已允许屏幕录制权限）");
+                *failedHandle = (uintptr_t)CFBridgingRetain(sess);
                 return 0;
             }
             return (uintptr_t)CFBridgingRetain(sess);
@@ -835,6 +841,44 @@ static uintptr_t linzhuoSCKStartAudio(int pipeFD, char **errOut) {
     }
     *errOut = strdup("macOS 系统声音采集需要 macOS 13.0 或更高版本");
     return 0;
+}
+
+typedef struct {
+    int active;
+    OSStatus average;
+    OSStatus limit;
+    OSStatus rollback;
+} LinzhuoSCKBitrateResult;
+
+static LinzhuoSCKBitrateResult linzhuoSCKSetVideoBitrate(uintptr_t handle, int kbps) {
+    __block LinzhuoSCKBitrateResult result = {0};
+    if (kbps < sckMinimumBitrateKbps) {
+        return result;
+    }
+    if (@available(macOS 12.3, *)) {
+        LinzhuoSCKSession *sess = (__bridge LinzhuoSCKSession *)(void *)handle;
+        dispatch_sync(sess.sampleQueue, ^{
+            @autoreleasepool {
+                if (atomic_load(&sess->_stopped) || !sess->_vtSession) {
+                    return;
+                }
+                result.active = 1;
+                result.average = linzhuoVTSetAverageBitrate(sess->_vtSession, kbps);
+                if (result.average != noErr) {
+                    return;
+                }
+                result.limit = linzhuoVTSetDataRateLimit(sess->_vtSession, kbps);
+                if (result.limit != noErr) {
+                    result.rollback = sess->_bitrateKbps > 0
+                        ? linzhuoVTSetAverageBitrate(sess->_vtSession, sess->_bitrateKbps)
+                        : kVTPropertyNotSupportedErr;
+                    return;
+                }
+                sess->_bitrateKbps = kbps;
+            }
+        });
+    }
+    return result;
 }
 
 static void linzhuoSCKStop(uintptr_t handle) {
@@ -863,9 +907,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 func sckVideoSupported() bool {
@@ -877,45 +922,67 @@ func sckAudioSupported() bool {
 }
 
 type sckAudioStream struct {
-	handle uintptr
-	reader *os.File
+	handle    uintptr
+	reader    *os.File
+	closeOnce sync.Once
 }
 
-func openSCKAudio() (*sckAudioStream, error) {
+func openSCKPipe() (*os.File, int, error) {
 	r, w, err := os.Pipe()
 	if err != nil {
-		return nil, err
+		return nil, -1, err
 	}
-	dupFD, err := syscall.Dup(int(w.Fd()))
+	fd, err := unix.FcntlInt(w.Fd(), unix.F_DUPFD_CLOEXEC, 0)
 	_ = w.Close()
 	if err != nil {
 		_ = r.Close()
+		return nil, -1, err
+	}
+	// C callbacks use write(2) directly. Closing the Go reader must only
+	// return EPIPE, even if a native callback is writing at the same time.
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETNOSIGPIPE, 1); err != nil {
+		_ = unix.Close(fd)
+		_ = r.Close()
+		return nil, -1, fmt.Errorf("disable SIGPIPE on ScreenCaptureKit pipe: %w", err)
+	}
+	return r, fd, nil
+}
+
+func sckStartError(reader *os.File, fd int, handle uintptr, detail *C.char, fallback string) error {
+	_ = reader.Close()
+	if handle != 0 {
+		C.linzhuoSCKStop(C.uintptr_t(handle))
+	} else {
+		_ = unix.Close(fd)
+	}
+	if detail != nil {
+		defer C.free(unsafe.Pointer(detail))
+		return errors.New(C.GoString(detail))
+	}
+	return errors.New(fallback)
+}
+
+func openSCKAudio() (*sckAudioStream, error) {
+	r, fd, err := openSCKPipe()
+	if err != nil {
 		return nil, err
 	}
 	var cErr *C.char
-	h := uintptr(C.linzhuoSCKStartAudio(C.int(dupFD), &cErr))
+	var failedHandle C.uintptr_t
+	h := uintptr(C.linzhuoSCKStartAudio(C.int(fd), &failedHandle, &cErr))
 	if h == 0 {
-		_ = syscall.Close(dupFD)
-		_ = r.Close()
-		msg := "ScreenCaptureKit 音频启动失败"
-		if cErr != nil {
-			msg = C.GoString(cErr)
-			C.free(unsafe.Pointer(cErr))
-		}
-		return nil, errors.New(msg)
+		return nil, sckStartError(r, fd, uintptr(failedHandle), cErr, "ScreenCaptureKit 音频启动失败")
 	}
 	return &sckAudioStream{handle: h, reader: r}, nil
 }
 
 func (s *sckAudioStream) Close() {
-	if s.handle != 0 {
-		C.linzhuoSCKStop(C.uintptr_t(s.handle))
-		s.handle = 0
-	}
-	if s.reader != nil {
+	// The cancellation callback and the caller's deferred cleanup can race.
+	// The reader stays valid for an in-flight Read until Close wakes it up.
+	s.closeOnce.Do(func() {
 		_ = s.reader.Close()
-		s.reader = nil
-	}
+		C.linzhuoSCKStop(C.uintptr_t(s.handle))
+	})
 }
 
 // streamSCKVideo captures GPU-scaled frames via macOS ScreenCaptureKit and encodes
@@ -925,14 +992,8 @@ func streamSCKVideo(ctx context.Context, config Config, encoder encoderSettings,
 	if !sckVideoSupported() {
 		return false, errors.New("ScreenCaptureKit unavailable")
 	}
-	r, w, err := os.Pipe()
+	r, fd, err := openSCKPipe()
 	if err != nil {
-		return false, err
-	}
-	dupFD, err := syscall.Dup(int(w.Fd()))
-	_ = w.Close()
-	if err != nil {
-		_ = r.Close()
 		return false, err
 	}
 
@@ -948,27 +1009,37 @@ func streamSCKVideo(ctx context.Context, config Config, encoder encoderSettings,
 	startAt := time.Now()
 	var actualW, actualH C.int
 	var cErr *C.char
+	var failedHandle C.uintptr_t
 	handle := uintptr(C.linzhuoSCKStartVideo(
 		C.int(displayIdx), C.int(config.Width), C.int(config.Height), C.int(config.FPS),
 		C.int(config.BitrateKbps), C.int(profileCode),
-		C.int(dupFD), &actualW, &actualH, &cErr,
+		C.int(fd), &actualW, &actualH, &failedHandle, &cErr,
 	))
 	if handle == 0 {
-		_ = syscall.Close(dupFD)
-		_ = r.Close()
-		msg := "ScreenCaptureKit+VideoToolbox 视频启动失败"
-		if cErr != nil {
-			msg = C.GoString(cErr)
-			C.free(unsafe.Pointer(cErr))
-		}
-		return false, errors.New(msg)
+		return false, sckStartError(r, fd, uintptr(failedHandle), cErr, "ScreenCaptureKit+VideoToolbox 视频启动失败")
 	}
 
+	stopUpdates := config.BitrateUpdates.bind(ctx, func(kbps int) error {
+		result := C.linzhuoSCKSetVideoBitrate(C.uintptr_t(handle), C.int(kbps))
+		if result.active == 0 {
+			return ErrLiveBitrateUnsupported
+		}
+		if result.average != 0 {
+			return fmt.Errorf("VideoToolbox bitrate update rejected: AverageBitRate OSStatus=%d", result.average)
+		}
+		if result.limit != 0 {
+			return fmt.Errorf("VideoToolbox bitrate update rejected: DataRateLimits OSStatus=%d, AverageBitRate rollback OSStatus=%d", result.limit, result.rollback)
+		}
+		return nil
+	})
 	var stopOnce sync.Once
 	stopNative := func() {
 		stopOnce.Do(func() {
-			C.linzhuoSCKStop(C.uintptr_t(handle))
+			// Release any pending native pipe write before joining the update
+			// worker or stopping the sample queue it uses.
 			_ = r.Close()
+			stopUpdates()
+			C.linzhuoSCKStop(C.uintptr_t(handle))
 		})
 	}
 	defer stopNative()

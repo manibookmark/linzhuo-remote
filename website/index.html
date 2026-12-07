@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="下载邻桌 Linzhuo v0.9.1，在 Windows、macOS 和 Linux 之间远控。查看 Ubuntu、银河麒麟桌面 V10 和统信 UOS V20 的实测版本与下载方式。">
+  <meta name="description" content="下载邻桌 Linzhuo v0.9.2，在 Windows、macOS 和 Linux 之间远控。查看 Ubuntu、银河麒麟桌面 V10 和统信 UOS V20 的实测版本与下载方式。">
   <meta name="theme-color" content="#f5f8ff">
   <meta property="og:title" content="邻桌 Linzhuo · 开源局域网远控">
   <meta property="og:description" content="在 Windows、macOS 和 Linux 之间通过局域网传输画面和键鼠。已实测 Ubuntu 的 Wayland 桌面，以及 Windows 主控连接银河麒麟和统信 UOS 的 X11 桌面。">
@@ -12,7 +12,7 @@
   <title>邻桌 Linzhuo · 开源局域网远控（Windows / macOS / Linux）</title>
   <link rel="canonical" href="https://lz.zj-ai.cn/">
   <link rel="icon" type="image/png" href="./assets/linzhuo-app-icon.png">
-  <link rel="stylesheet" href="./styles.css?v=0.9.1">
+  <link rel="stylesheet" href="./styles.css?v=0.9.2">
 </head>
 <body>
   <a class="skip-link" href="#main">跳到正文</a>
@@ -38,13 +38,13 @@
         <h1 id="hero-title">同一个局域网，<br><span>电脑就在邻桌。</span></h1>
         <p class="hero-description">用 Windows、Mac 或 Linux 电脑查看和操作另一台桌面，画面与键鼠在局域网内直传。Windows 与 macOS 还支持 4K60 硬件编码、多机切换、双向语音和跨设备复制文件。</p>
         <div class="hero-actions">
-          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-windows-x64-setup.exe">下载 Windows 版</a>
-          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-macos-universal.dmg">下载 macOS 版</a>
+          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-windows-x64-setup.exe">下载 Windows 版</a>
+          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-macos-universal.dmg">下载 macOS 版</a>
           <a class="button button-secondary" href="#linux">下载 Linux 版</a>
         </div>
         <p class="release-meta">
-          v0.9.1 <span aria-hidden="true">·</span>
-          Windows 10 / 11 x64（<a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-windows-x64.exe">绿色单文件版</a>）<span aria-hidden="true">·</span>
+          v0.9.2 <span aria-hidden="true">·</span>
+          Windows 10 / 11 x64（<a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-windows-x64.exe">绿色单文件版</a>）<span aria-hidden="true">·</span>
           macOS 12+（Apple Silicon 和 Intel）<br>
           <a href="https://yl.zj-ai.cn/linzhuo/downloads/SHA256SUMS.txt">SHA-256 校验清单</a>
           <span aria-hidden="true">·</span> <a href="https://github.com/manibookmark/linzhuo-remote">查看源代码</a>
@@ -116,9 +116,9 @@
         <h2 id="linux-title">下载 Linux 版</h2>
         <p>在使用 APT 的系统中，运行 <code>dpkg --print-architecture</code> 可查看架构。Ubuntu 和银河麒麟桌面 V10 SP1 2503 可选对应架构的 DEB。统信 UOS V20 专业版 1070 的 amd64 桌面推荐使用便携包。</p>
         <div class="hero-actions">
-          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-linux-amd64.deb">Linux amd64 · DEB</a>
-          <a class="button button-secondary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-linux-arm64.deb">Linux arm64 · DEB</a>
-          <a class="button button-secondary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-linux-amd64.tar.gz">Linux amd64 · 便携包</a>
+          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-amd64.deb">Linux amd64 · DEB</a>
+          <a class="button button-secondary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-arm64.deb">Linux arm64 · DEB</a>
+          <a class="button button-secondary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-amd64.tar.gz">Linux amd64 · 便携包</a>
         </div>
         <p class="release-meta"><a href="https://yl.zj-ai.cn/linzhuo/#linux">更多架构、RPM 与 tar.gz 便携包</a></p>
         <p>amd64 对应 x86-64，arm64 对应 AArch64。另有 loong64、mips64le 和 riscv64 包。其他系统版本和 CPU 架构请按发行版、架构及 ABI 匹配后试装。</p>
@@ -186,7 +186,7 @@
           </details>
           <details>
             <summary>Linux 怎么安装，信创电脑如何选包？</summary>
-            <p>银河麒麟桌面 V10 SP1 2503 或 Ubuntu 的 amd64 电脑，在下载目录执行 <code>sudo apt install ./Linzhuo-0.9.1-linux-amd64.deb</code>。麒麟的公共网络防火墙可能拦截入站连接。请从本次配对链接的 <code>IP:端口</code> 读取实际端口，在被控机上仅允许可信主控 IP 访问该端口的 TCP 和 UDP。Linux 桌面 v0.9.1 默认使用 <code>48731</code>，可在开启被控前更改。</p>
+            <p>银河麒麟桌面 V10 SP1 2503 或 Ubuntu 的 amd64 电脑，在下载目录执行 <code>sudo apt install ./Linzhuo-0.9.2-linux-amd64.deb</code>。麒麟的公共网络防火墙可能拦截入站连接。请从本次配对链接的 <code>IP:端口</code> 读取实际端口，在被控机上仅允许可信主控 IP 访问该端口的 TCP 和 UDP。Linux 桌面 v0.9.1 默认使用 <code>48731</code>，可在开启被控前更改。</p>
             <p>统信 UOS V20 专业版 1070 的 amd64 电脑可选 tar.gz，解压后进入文件夹运行 <code>./linzhuo</code>，在页面中点击「开启被控」。飞腾、鲲鹏常用 arm64，新旧龙芯的指令集和 ABI 各异。<a href="https://yl.zj-ai.cn/linzhuo/#linux">查看 Linux 包型与架构</a>。</p>
             <p>v0.9.0 在麒麟和统信的首轮测试各出现过一次按键重复，后续复测均为单次输入，原因尚未确认。</p>
           </details>

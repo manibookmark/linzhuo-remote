@@ -766,9 +766,8 @@ func (s *session) run(config capture.Config) {
 	baseConfig := config
 	baseConfig.VirtualTarget = virtualTarget
 	baseConfig.VDDAttached = vddAttached
-	// Always start at the full preset: a later step up restarts the encoder,
-	// which is a visible hiccup. The controller only steps down on real loss
-	// or sustained host/viewer encode-decode overload.
+	// Start at the full preset. The controller steps down on network loss or
+	// sustained host/viewer overload. Some changes require a capture restart.
 	controller := newBitrateController(0, time.Now())
 	config = applyAdaptiveConfig(baseConfig, controller.level, controller.perfLevel)
 	s.host.logger.Printf("远控已连接，来源 %s，本机网络 %s，画质档位 %s（%d×%d %d fps），码率 %d/%d kbps",
@@ -783,6 +782,7 @@ func (s *session) run(config capture.Config) {
 	var freezeBaseline, dropBaseline, announced bool
 	var haveSeq bool
 	var lastSeq uint16
+	var restartAdaptReason string
 	var err error
 	for {
 		captureCtx, cancelCapture := context.WithCancel(s.ctx)
@@ -825,16 +825,66 @@ func (s *session) run(config capture.Config) {
 				baseConfig = nextBase
 				controller = newBitrateController(0, time.Now())
 				config = applyAdaptiveConfig(baseConfig, 0, 0)
+				restartAdaptReason = ""
 				s.host.logger.Printf("[quality] 实时切换画质 preset=%s -> %d×%d@%dfps %dkbps",
 					currentPreset, config.Width, config.Height, config.FPS, config.BitrateKbps)
 				s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, 0, 0, "手动切换画质")
 			}
 			continue
 		}
+		if restartAdaptReason != "" {
+			s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, controller.level, controller.perfLevel, restartAdaptReason)
+			restartAdaptReason = ""
+		}
 
 		var nextAdaptCfg *capture.Config
 		var adaptReason string
-		err = s.host.capture(captureCtx, config, func(packet []byte) error {
+		var bitrateApplied <-chan struct{}
+		attemptConfig := config
+		if runtime.GOOS == "darwin" {
+			attemptConfig.BitrateUpdates = capture.NewBitrateUpdates()
+		}
+		adapt := func(sample adaptSample) {
+			if nextAdaptCfg != nil {
+				return
+			}
+			level, perf, reason, changed := controller.observeSample(sample)
+			if !changed {
+				return
+			}
+			candidate := applyAdaptiveConfig(baseConfig, level, perf)
+			if candidate == config {
+				return
+			}
+			nextAdaptCfg = &candidate
+			adaptReason = reason
+			s.host.logger.Printf("[adapt] 画质调整 %d×%d@%dfps %dkbps → %d×%d@%dfps %dkbps（%s）",
+				config.Width, config.Height, config.FPS, config.BitrateKbps,
+				candidate.Width, candidate.Height, candidate.FPS, candidate.BitrateKbps, reason)
+			updates := attemptConfig.BitrateUpdates
+			if updates.Available() && isBitrateOnlyChange(config, candidate) {
+				bitrateApplied = updateCaptureBitrate(captureCtx, updates.Set, candidate.BitrateKbps, func(err error) {
+					s.host.logger.Printf("[adapt] 在线码率调整失败，重启画面采集: %v", err)
+					cancelCapture()
+				})
+				return
+			}
+			cancelCapture()
+		}
+		err = s.host.capture(captureCtx, attemptConfig, func(packet []byte) error {
+			if bitrateApplied != nil {
+				select {
+				case <-bitrateApplied:
+					if err := captureCtx.Err(); err != nil {
+						return err
+					}
+					config = *nextAdaptCfg
+					nextAdaptCfg, bitrateApplied = nil, nil
+					s.host.logger.Printf("[adapt] 已在线调整码率至 %d kbps", config.BitrateKbps)
+					s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, controller.level, controller.perfLevel, adaptReason)
+				default:
+				}
+			}
 			now := time.Now()
 			rewriter.rewrite(packet, now)
 			winPkts++
@@ -892,7 +942,7 @@ func (s *session) run(config capture.Config) {
 					curNack-prevNack, curPLI-prevPLI, curFIR-prevFIR, s.rtcpStats.rrLost.Load(), rrFrac*100,
 					s.rtcpStats.rrJitter.Load(), rttMs, decMs, controller.perfLevel, s.viewerLinkName(),
 				)
-				if level, perf, reason, changed := controller.observeSample(adaptSample{
+				adapt(adaptSample{
 					now:           now,
 					loss:          loss,
 					winPkts:       winPkts,
@@ -906,24 +956,13 @@ func (s *session) run(config capture.Config) {
 					stalled:       stalled,
 					allowPerf:     autoMode,
 					maxPerf:       maxPerfLevel(baseConfig),
-				}); changed {
-					candidate := applyAdaptiveConfig(baseConfig, level, perf)
-					if candidate.Width != config.Width || candidate.Height != config.Height ||
-						candidate.FPS != config.FPS || candidate.BitrateKbps != config.BitrateKbps {
-						nextAdaptCfg = &candidate
-						adaptReason = reason
-						s.host.logger.Printf("[adapt] 画质调整 %d×%d@%dfps %dkbps → %d×%d@%dfps %dkbps（%s）",
-							config.Width, config.Height, config.FPS, config.BitrateKbps,
-							candidate.Width, candidate.Height, candidate.FPS, candidate.BitrateKbps, reason)
-						cancelCapture()
-					}
-				}
+				})
 				lastLog = now
 				winPkts, winBytes, winFrames, winGaps = 0, 0, 0, 0
 				prevNack, prevPLI, prevFIR, prevRR = curNack, curPLI, curFIR, curRR
-				if nextAdaptCfg != nil {
-					return captureCtx.Err()
-				}
+			}
+			if err := captureCtx.Err(); err != nil {
+				return err
 			}
 			return s.writeVideoPacket(packet)
 		})
@@ -956,14 +995,16 @@ func (s *session) run(config capture.Config) {
 				continue
 			}
 		}
-		if pausedNow {
+		if nextAdaptCfg != nil {
+			// Keep the new configuration if visibility paused the capture while the
+			// update was still pending. Advertise it when capture can resume.
+			config = *nextAdaptCfg
+			restartAdaptReason = adaptReason
 			continue
 		}
-		if nextAdaptCfg == nil {
+		if !pausedNow {
 			break
 		}
-		config = *nextAdaptCfg
-		s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, controller.level, controller.perfLevel, adaptReason)
 	}
 	if err != nil && s.ctx.Err() == nil {
 		diagSummary := capture.DesktopDiagnostics().Format()

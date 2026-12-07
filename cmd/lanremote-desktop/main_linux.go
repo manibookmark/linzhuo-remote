@@ -5,23 +5,40 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
 	"github.com/godbus/dbus/v5"
 
+	"lanremote/internal/diag"
+	"lanremote/internal/linuxdesktop"
+	"lanremote/internal/update"
 	"lanremote/internal/viewer"
 )
 
 func main() {
+	closeLog := initLinuxDesktopLog()
+	defer closeLog()
+	sessionType := "unknown"
+	if linuxdesktop.IsWayland() {
+		sessionType = "wayland"
+	} else if os.Getenv("DISPLAY") != "" {
+		sessionType = "x11"
+	}
+	slog.Info("Linzhuo Linux 启动", "version", update.BuildVersion, "pid", os.Getpid(), "arch", runtime.GOARCH, "session", sessionType)
+
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
 	launchURL, _, stop, err := viewer.StartDesktop(ctx)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		slog.Error("无法启动本机页面", "error", err)
 		os.Exit(1)
 	}
 	defer stop()
@@ -31,10 +48,58 @@ func main() {
 		if err == nil {
 			defer os.Remove(page)
 		} else {
-			fmt.Fprintln(os.Stderr, "无法自动打开浏览器，请手动打开上面的本机地址。")
+			slog.Warn("无法自动打开浏览器，请手动打开上面的本机地址。", "error", err)
 		}
 	}
 	<-ctx.Done()
+}
+
+func initLinuxDesktopLog() func() {
+	path := diag.DefaultLogFile()
+	file, err := openLinuxDesktopLog(path)
+	output := &linuxDesktopLog{file: file, fallback: io.MultiWriter(diag.CaptureWriter(nil), os.Stderr)}
+	if err == nil {
+		diag.SetLogFile(path)
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(output, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	if err != nil {
+		slog.Warn("无法写入本机日志文件，本次日志可从内存导出", "error", err)
+		return func() {}
+	}
+	return func() { _ = file.Close() }
+}
+
+type linuxDesktopLog struct {
+	file     *os.File
+	fallback io.Writer
+}
+
+// Write is called serially by the slog text handler.
+func (l *linuxDesktopLog) Write(p []byte) (int, error) {
+	if l.file != nil {
+		if _, err := l.file.Write(p); err != nil {
+			diag.SetLogFile("")
+			_ = l.file.Close()
+			l.file = nil
+			_, _ = fmt.Fprintf(l.fallback, "无法继续写入本机日志文件，后续日志从内存导出：%v\n", err)
+		}
+	}
+	return l.fallback.Write(p)
+}
+
+func openLinuxDesktopLog(path string) (*os.File, error) {
+	if path == "" {
+		return nil, errors.New("无法确定用户缓存目录")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	if info, err := os.Stat(path); err == nil && info.Size() > 2<<20 {
+		if err := os.Rename(path, path+".old"); err != nil {
+			return nil, err
+		}
+	}
+	return os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 }
 
 func openBrowser(ctx context.Context, launchURL string) (string, error) {
@@ -61,7 +126,7 @@ func openBrowser(ctx context.Context, launchURL string) (string, error) {
 		cmd := exec.Command("xdg-open", name)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		if err := cmd.Run(); err != nil && ctx.Err() == nil {
-			fmt.Fprintln(os.Stderr, "无法自动打开浏览器，请手动打开终端显示的本机地址。")
+			slog.Warn("无法自动打开浏览器，请手动打开终端显示的本机地址。", "error", err)
 		}
 	}()
 	return name, nil

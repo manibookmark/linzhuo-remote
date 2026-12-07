@@ -30,6 +30,7 @@
         <button id="target-file-send" class="btn-ghost btn-sm" type="button">发送文件给主控</button>
         <input id="target-file-input" type="file" aria-label="选择发送给主控的文件" hidden>
       </div>
+      <button id="open-local-logs" class="btn-ghost btn-sm" type="button" hidden>本机日志</button>
       <button id="open-settings" class="icon-btn" type="button" title="设置与更新" aria-label="设置与更新" hidden>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="3"></circle>
@@ -551,7 +552,7 @@
     </section>
   </div>
 
-  <!-- 全网局域网诊断日志弹窗 -->
+  <!-- 诊断日志弹窗 -->
   <div id="logs-backdrop" class="modal-backdrop" hidden>
     <section id="logs-modal" class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="logs-title">
       <div class="modal-header">

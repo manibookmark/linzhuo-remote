@@ -34,18 +34,21 @@ import (
 // This exercises the encrypted offer, fixed UDP listener, media, control and
 // release lifecycle without requiring a display or sending system input.
 func TestLoopbackSession(t *testing.T) {
-	t.Run("manual", func(t *testing.T) { testLoopbackSession(t, Options{restrictedHost: true}) })
-	t.Run("approved", func(t *testing.T) { testLoopbackSession(t, Options{approvals: true}) })
-	t.Run("owner-only service", func(t *testing.T) { testLoopbackSession(t, Options{approvals: true, requireInvite: true}) })
+	t.Run("manual", func(t *testing.T) { testLoopbackSession(t, Options{restrictedHost: true}, false) })
+	t.Run("approved", func(t *testing.T) { testLoopbackSession(t, Options{approvals: true}, false) })
+	t.Run("owner-only service", func(t *testing.T) { testLoopbackSession(t, Options{approvals: true, requireInvite: true}, false) })
 	t.Run("Linux desktop consent", func(t *testing.T) {
-		testLoopbackSession(t, Options{restrictedHost: true, confirmRequests: true})
+		testLoopbackSession(t, Options{restrictedHost: true, confirmRequests: true}, false)
 	})
 	t.Run("elevated Linux desktop", func(t *testing.T) {
-		testLoopbackSession(t, Options{restrictedHost: true, confirmRequests: true, requireInvite: true})
+		testLoopbackSession(t, Options{restrictedHost: true, confirmRequests: true, requireInvite: true}, false)
+	})
+	t.Run("viewer closes without disconnect request", func(t *testing.T) {
+		testLoopbackSession(t, Options{restrictedHost: true}, true)
 	})
 }
 
-func testLoopbackSession(t *testing.T, options Options) {
+func testLoopbackSession(t *testing.T, options Options, closeViewer bool) {
 	approvals, requireInvite := options.approvals, options.requireInvite
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -289,6 +292,40 @@ func testLoopbackSession(t *testing.T, options Options) {
 		}
 	case <-ctx.Done():
 		t.Fatal("RTP did not reach viewer")
+	}
+	if closeViewer {
+		if err := peer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case active := <-connected:
+			if active {
+				t.Fatal("host did not return to waiting after the peer closed")
+			}
+		case <-ctx.Done():
+			t.Fatal("host did not finish the session after the peer closed")
+		}
+		select {
+		case <-device.released:
+		default:
+			t.Fatal("peer closure did not release input")
+		}
+		response, err := post(ctx, invite, "/connect", request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("host stopped accepting offers after the peer closed: %s", response.Status)
+		}
+		var next signaling.Answer
+		if err := json.NewDecoder(response.Body).Decode(&next); err != nil {
+			t.Fatal(err)
+		}
+		if next.Session == "" || next.Session == answer.Session {
+			t.Fatalf("new offer did not receive a distinct session: %q", next.Session)
+		}
+		return
 	}
 	var unfinished <-chan error
 	var uploadWriter *io.PipeWriter

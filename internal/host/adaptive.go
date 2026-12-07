@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"time"
@@ -276,4 +277,30 @@ func applyAdaptiveConfig(base capture.Config, bitrateLevel, perfLevel int) captu
 
 func isAutoPreset(preset string) bool {
 	return preset == "auto" || preset == "auto-wifi"
+}
+
+func isBitrateOnlyChange(current, next capture.Config) bool {
+	if current.BitrateKbps == next.BitrateKbps {
+		return false
+	}
+	current.BitrateKbps = next.BitrateKbps
+	return current == next
+}
+
+// Keep draining RTP while the encoder acknowledges the bitrate change. Its
+// native queue may itself be waiting for the capture reader to drain a frame.
+func updateCaptureBitrate(ctx context.Context, set func(context.Context, int) error, kbps int, onFailure func(error)) <-chan struct{} {
+	applied := make(chan struct{})
+	go func() {
+		updateCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if err := set(updateCtx, kbps); err != nil {
+			if ctx.Err() == nil {
+				onFailure(err)
+			}
+			return
+		}
+		close(applied)
+	}()
+	return applied
 }

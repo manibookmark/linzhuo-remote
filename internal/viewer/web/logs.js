@@ -22,8 +22,8 @@ export function logClient(tag, message, session = "", level = "info") {
   }
 }
 
-export function initializeLanLogs(desktopKey) {
-  const openBtn = document?.querySelector?.("#open-lan-logs");
+export function initializeLanLogs(desktopKey, { localOnly = false } = {}) {
+  const openBtn = document?.querySelector?.(localOnly ? "#open-local-logs" : "#open-lan-logs");
   const backdrop = document?.querySelector?.("#logs-backdrop");
   const closeBtn = document?.querySelector?.("#close-logs");
   const refreshBtn = document?.querySelector?.("#logs-refresh");
@@ -36,6 +36,16 @@ export function initializeLanLogs(desktopKey) {
   const feedbackEl = document?.querySelector?.("#logs-feedback");
   if (!openBtn || !backdrop || !desktopKey) {
     return;
+  }
+
+  const fetchingText = localOnly ? "正在读取本机诊断日志…" : "正在向已配对设备拉取诊断日志…";
+  const refreshText = localOnly ? "刷新" : "刷新全部";
+  if (localOnly) {
+    openBtn.hidden = false;
+    backdrop.querySelector("#logs-title").textContent = "本机诊断日志";
+    tabsEl.hidden = true;
+    refreshBtn.textContent = refreshText;
+    copyBtn.textContent = "复制日志";
   }
 
   let reports = [];
@@ -61,31 +71,33 @@ export function initializeLanLogs(desktopKey) {
     if (!tabsEl || !metaEl || !contentEl) {
       return;
     }
-    const frag = new DocumentFragment();
-    reports.forEach((rep, idx) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "logs-tab";
-      btn.setAttribute("aria-selected", String(idx === selectedIdx));
-      const dot = document.createElement("span");
-      dot.className = "logs-tab-dot";
-      dot.dataset.state = rep.error ? "error" : "ok";
-      const title = document.createElement("span");
-      const prefix = rep.local ? "本机 · " : "";
-      const ver = rep.version ? ` v${rep.version}` : "";
-      title.textContent = `${prefix}${rep.device || rep.address || "设备"}${ver}`;
-      btn.append(dot, title);
-      btn.addEventListener("click", () => {
-        selectedIdx = idx;
-        renderSelected();
+    if (!localOnly) {
+      const frag = new DocumentFragment();
+      reports.forEach((rep, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "logs-tab";
+        btn.setAttribute("aria-selected", String(idx === selectedIdx));
+        const dot = document.createElement("span");
+        dot.className = "logs-tab-dot";
+        dot.dataset.state = rep.error ? "error" : "ok";
+        const title = document.createElement("span");
+        const prefix = rep.local ? "本机 · " : "";
+        const ver = rep.version ? ` v${rep.version}` : "";
+        title.textContent = `${prefix}${rep.device || rep.address || "设备"}${ver}`;
+        btn.append(dot, title);
+        btn.addEventListener("click", () => {
+          selectedIdx = idx;
+          renderSelected();
+        });
+        frag.append(btn);
       });
-      frag.append(btn);
-    });
-    tabsEl.replaceChildren(frag);
+      tabsEl.replaceChildren(frag);
+    }
 
     const cur = reports[selectedIdx];
     if (!cur) {
-      metaEl.textContent = loading ? "正在向局域网内所有设备拉取日志…" : "暂无可显示的设备日志。";
+      metaEl.textContent = loading ? fetchingText : "暂无可显示的设备日志。";
       contentEl.textContent = "";
       return;
     }
@@ -115,26 +127,32 @@ export function initializeLanLogs(desktopKey) {
     contentEl.scrollTop = contentEl.scrollHeight;
   }
 
-  async function fetchAll() {
+  async function fetchLogs() {
     if (loading) {
       return;
     }
     loading = true;
     if (refreshBtn) {
       refreshBtn.disabled = true;
-      refreshBtn.textContent = "拉取中…";
+      refreshBtn.textContent = "读取中…";
     }
-    showFeedback("正在并发拉取局域网内所有设备的日志…");
+    if (modeSelect) modeSelect.disabled = true;
+    if (copyBtn) copyBtn.disabled = true;
+    if (downloadBtn) downloadBtn.disabled = true;
+    formatted = "";
+    showFeedback(fetchingText);
     renderSelected();
     try {
       const mode = modeSelect?.value === "raw" ? "raw" : "summary";
-      const response = await fetch(`/api/host/logs?target=all&mode=${encodeURIComponent(mode)}&lines=400`, {
+      const target = localOnly ? "local" : "all";
+      const lines = localOnly ? 2000 : 400;
+      const response = await fetch(`/api/host/logs?target=${target}&mode=${mode}&lines=${lines}`, {
         headers: { "X-LanRemote-Desktop": desktopKey },
         signal: timeoutSignal(10000),
       });
       const result = await response.json();
       if (!response.ok) {
-        throw new Error(result?.error || "拉取局域网日志失败");
+        throw new Error(result?.error || "读取诊断日志失败");
       }
       const prevAddr = reports[selectedIdx]?.address;
       reports = Array.isArray(result.reports) ? result.reports : [];
@@ -142,15 +160,18 @@ export function initializeLanLogs(desktopKey) {
       const keptIdx = prevAddr ? reports.findIndex((r) => r.address === prevAddr) : -1;
       selectedIdx = keptIdx >= 0 ? keptIdx : 0;
       const okCount = reports.filter((r) => !r.error).length;
-      showFeedback(`已拉取 ${okCount}/${reports.length} 台设备日志`);
+      showFeedback(localOnly ? "已读取本机诊断日志" : `已拉取 ${okCount}/${reports.length} 台设备日志`);
     } catch (error) {
-      showFeedback(error instanceof Error && error.message ? error.message : "拉取日志失败", true);
+      showFeedback(error instanceof Error && error.message ? error.message : "读取诊断日志失败", true);
     } finally {
       loading = false;
       if (refreshBtn) {
         refreshBtn.disabled = false;
-        refreshBtn.textContent = "刷新全部";
+        refreshBtn.textContent = refreshText;
       }
+      if (modeSelect) modeSelect.disabled = false;
+      if (copyBtn) copyBtn.disabled = !formatted;
+      if (downloadBtn) downloadBtn.disabled = !formatted;
       renderSelected();
     }
   }
@@ -158,7 +179,7 @@ export function initializeLanLogs(desktopKey) {
   function setOpen(open) {
     backdrop.hidden = !open;
     if (open) {
-      void fetchAll();
+      void fetchLogs();
     }
   }
 
@@ -174,8 +195,8 @@ export function initializeLanLogs(desktopKey) {
       setOpen(false);
     }
   }, true);
-  refreshBtn?.addEventListener("click", () => void fetchAll());
-  modeSelect?.addEventListener("change", () => void fetchAll());
+  refreshBtn?.addEventListener("click", () => void fetchLogs());
+  modeSelect?.addEventListener("change", () => void fetchLogs());
   copyBtn?.addEventListener("click", async () => {
     if (!formatted) {
       showFeedback("暂无可复制的日志", true);
@@ -187,7 +208,7 @@ export function initializeLanLogs(desktopKey) {
       } else {
         await navigator.clipboard.writeText(formatted);
       }
-      showFeedback("已复制全部设备诊断日志到剪贴板");
+      showFeedback(localOnly ? "已复制本机诊断日志到剪贴板" : "已复制全部设备诊断日志到剪贴板");
     } catch {
       showFeedback("复制失败，请点击导出报告", true);
     }
@@ -202,11 +223,11 @@ export function initializeLanLogs(desktopKey) {
     const a = document.createElement("a");
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     a.href = url;
-    a.download = `linzhuo-lan-logs-${stamp}.txt`;
+    a.download = `linzhuo-${localOnly ? "local" : "lan"}-logs-${stamp}.txt`;
     document.body.append(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showFeedback("已导出全网诊断日志报告");
+    showFeedback(localOnly ? "已导出本机诊断日志报告" : "已导出全网诊断日志报告");
   });
 }

@@ -61,7 +61,7 @@ Ubuntu 主控可以在首页右上角「键鼠设置」切换映射。默认情�
 
 **选择安装包**
 
-Ubuntu 用户可以直接下载 [x86-64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-linux-amd64.deb) 或 [ARM64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-linux-arm64.deb)。也可在[完整下载列表](https://yl.zj-ai.cn/linzhuo/)中选择对应架构和格式。
+Ubuntu 用户可以直接下载 [x86-64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-amd64.deb) 或 [ARM64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-arm64.deb)。也可在[完整下载列表](https://yl.zj-ai.cn/linzhuo/)中选择对应架构和格式。
 
 **Ubuntu 26.04 LTS 桌面版**默认使用 GNOME 50 与 Wayland。在下载目录运行下面的命令即可安装邻桌。APT 默认会一并安装屏幕共享所需的 GStreamer、PipeWire 插件和 H.264 编码器。部分组件来自 Ubuntu 的 `universe` 软件源。只用主控功能时，可在安装命令中加入 `--no-install-recommends`。[Ubuntu 26.04 LTS 发行说明](https://documentation.ubuntu.com/release-notes/26.04/summary-for-lts-users/)
 
@@ -78,7 +78,7 @@ GNOME 高分屏可保留原有缩放。邻桌通过系统桌面门户将键鼠�
 | 系统或硬件 | 选包与安装方式 |
 | --- | --- |
 | Ubuntu、Debian、Linux Mint、deepin、使用 APT 的银河麒麟版本、openKylin | 使用与系统架构一致的 `.deb`。例如在下载目录运行 `sudo apt install ./Linzhuo-*-linux-amd64.deb`。 |
-| 统信 UOS V20 专业版 1070（x86-64） | 推荐下载 [amd64 便携包](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-linux-amd64.tar.gz)，解压后进入目录，以普通用户运行 `./linzhuo`。该系统的默认签名验证会拒绝安装邻桌 0.9.0 的 DEB。 |
+| 统信 UOS V20 专业版 1070（x86-64） | 推荐下载 [amd64 便携包](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-amd64.tar.gz)，解压后进入目录，以普通用户运行 `./linzhuo`。该系统的默认签名验证会拒绝安装邻桌 0.9.0 的 DEB。 |
 | Fedora、RHEL、Rocky Linux、AlmaLinux、openEuler、使用 RPM 的麒麟版本 | 使用对应架构的 `.rpm`。例如 `sudo dnf install ./Linzhuo-*-linux-amd64.rpm`；openSUSE 可用 `zypper install`。 |
 | Arch、Manjaro、Alpine 及其他发行版；希望免安装的用户 | 解压对应架构的 `.tar.gz`，在解压目录运行 `./linzhuo`。 |
 
@@ -96,6 +96,8 @@ sudo apt install gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-b
 1. 从应用菜单启动「邻桌」，或在终端运行 `linzhuo`。启动器打开本机浏览器；也可以复制终端显示的完整本机地址。
 2. 自 v0.9.1 起，Linux 桌面支持在「附近设备」里选择已开启被控的电脑。要让 Mac 找到 Linux，请在 Linux 上用普通桌面用户打开邻桌，点击「开启被控」并保留页面。Mac 点选设备后，在 Linux 页面点「允许」。Linux 要查找 Mac 时，只需在 Mac 上开启被控，然后在 Linux 页面选择该 Mac。
 3. Linux v0.9.0、命令行被控端或无法接收局域网广播时，可继续使用配对链接。在被控机复制 `lanremote://` 链接，在主控机粘贴即可连接。Linux 上点击「暂停被控」或在启动终端按 `Ctrl+C` 即可停止共享并使链接失效。关闭浏览器标签页后，终端中的程序会继续运行。Linux 被控端暂未集成跨机剪贴板、文件传输、远程麦克风或在线升级。
+
+Linux v0.9.2 可在页面顶部打开「本机日志」，查看摘要或原始日志，并导出为文本文件。
 
 银河麒麟的公共网络防火墙可能拦截入站连接。开启被控后，从本次配对链接的 `IP:端口` 读取实际端口，请管理员仅允许可信主控 IP 访问被控机该端口的 TCP 和 UDP。Linux 图形界面 0.9.0 可能在重新开启被控后分配新端口，此时需核对防火墙规则并使用新配对链接。v0.9.1 可在开启被控前设定端口，默认使用 `48731`。如果链接可用但列表为空，请检查两台电脑是否在同一广播网段，以及接收设备是否允许可信局域网的 UDP `48732` 广播。
 
