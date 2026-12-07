@@ -77,7 +77,8 @@ GNOME 高分屏可保留原有缩放。邻桌通过系统桌面门户将键鼠�
 
 | 系统或硬件 | 选包与安装方式 |
 | --- | --- |
-| Ubuntu、Debian、Linux Mint、deepin、统信 UOS、银河麒麟、openKylin | 使用与系统架构一致的 `.deb`（适用于使用 APT 的版本）。例如在下载目录运行 `sudo apt install ./Linzhuo-*-linux-amd64.deb`。 |
+| Ubuntu、Debian、Linux Mint、deepin、使用 APT 的银河麒麟版本、openKylin | 使用与系统架构一致的 `.deb`。例如在下载目录运行 `sudo apt install ./Linzhuo-*-linux-amd64.deb`。 |
+| 统信 UOS V20 专业版 1070（x86-64） | 下载 [amd64 便携包](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-linux-amd64.tar.gz)，解压后以普通用户运行 `./linzhuo`。测试环境的默认应用安全验证会拒绝第三方 DEB。 |
 | Fedora、RHEL、Rocky Linux、AlmaLinux、openEuler、使用 RPM 的麒麟版本 | 使用对应架构的 `.rpm`。例如 `sudo dnf install ./Linzhuo-*-linux-amd64.rpm`；openSUSE 可用 `zypper install`。 |
 | Arch、Manjaro、Alpine 及其他发行版；希望免安装的用户 | 解压对应架构的 `.tar.gz`，在解压目录运行 `./linzhuo`。 |
 
@@ -101,6 +102,17 @@ sudo apt install gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-b
 Ubuntu 26.04.1 LTS x86-64 虚拟机已验证 DEB 安装和双向使用。作为主控端，Firefox 161.0.1（Ubuntu 默认的 Snap 渠道）和 Firefox 160（Mozilla DEB）均在启用 OpenH264 后通过 WebRTC 解码了 H.264 画面，远端窗口收到鼠标点击和按键后，变化的画面传回浏览器。作为被控端，GNOME 50 在本机弹窗授权后共享了真实 Wayland 桌面。1920×1080 显示器设为 200% 缩放时，接收端正确解码 1280×720 画面，鼠标在屏幕不同位置命中目标。
 
 其他环境中，x86-64 版已在 Ubuntu 24.04.5 用户空间验证 DEB 安装及启动，在 Alpine 3.22 虚拟桌面验证 X11 键鼠、WebRTC 画面传输和系统音频回传。KDE Plasma 6.3 已验证系统授权框，完整画面传输仍待验证。其他四种 CPU 架构已完成交叉编译与包内容校验。
+
+### 信创桌面兼容性
+
+两个环境均使用正式版 v0.9.0，在官方 amd64 Live 镜像的 X11 会话中开启被控。Windows 11 通过 Edge 打开邻桌主控页，验证了 H.264 画面、点击、拖动、滚轮、按键和断线后重连。
+
+| 测试系统 | 安装方式 |
+| --- | --- |
+| 银河麒麟桌面 V10 SP1 2503 | 用 APT 安装 [amd64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-linux-amd64.deb)。防火墙拦截时，按本机策略放行主控到邻桌监听端口的 TCP 和 UDP。 |
+| 统信 UOS V20 专业版 1070 | 解压 [amd64 便携包](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-linux-amd64.tar.gz)，以普通用户运行 `./linzhuo`。 |
+
+两套环境首次发送按键时均出现过重复输入，后续复测未再出现。物理机局域网直连及其他 CPU 架构仍待实机验证。
 
 ### 鸿蒙兼容性
 

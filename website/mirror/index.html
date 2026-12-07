@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <meta name="description" content="邻桌 Linzhuo v0.9.0 官方下载镜像，提供 Windows、macOS、Linux 安装包、便携包与 SHA-256 校验清单。">
+  <meta name="description" content="邻桌 Linzhuo v0.9.0 官方下载镜像。获取 Windows、macOS 和 Linux 安装包，查看银河麒麟桌面 V10、统信 UOS V20 与 Ubuntu 的实测选包说明和 SHA-256 校验清单。">
   <link rel="canonical" href="https://yl.zj-ai.cn/linzhuo/">
   <title>邻桌 Linzhuo v0.9.0 · 下载镜像</title>
   <style>
@@ -41,7 +41,11 @@
     </section>
     <section aria-labelledby="linux">
       <h2 id="linux">Linux</h2>
-      <p>Ubuntu 和 Debian 体系可用 <code>dpkg --print-architecture</code> 核对架构并选择 DEB。RPM 体系选择对应的 RPM，手动安装可选择 tar.gz。</p>
+      <p>在 Ubuntu、银河麒麟或统信 UOS 中，运行 <code>dpkg --print-architecture</code> 可查看本机架构。</p>
+      <p><b>银河麒麟桌面 V10 SP1 2503</b> 的 amd64 X11 桌面已实测通过 APT 安装。<a href="downloads/Linzhuo-0.9.0-linux-amd64.deb">下载银河麒麟测试所用的 amd64 DEB</a>。</p>
+      <p><b>统信 UOS V20 专业版 1070</b> 的默认应用安全验证会拦截邻桌 DEB。其 amd64 X11 桌面已实测可用便携版，普通用户解压后进入文件夹运行 <code>./linzhuo</code>，即可保留原安全设置。<a href="downloads/Linzhuo-0.9.0-linux-amd64.tar.gz">下载统信测试所用的 amd64 便携包（tar.gz）</a>。</p>
+      <p>上述两套桌面均在虚拟机中开启被控，由 Windows 11 的 <code>lanremote view</code> 配合独立 Edge 浏览器验证 H.264 画面、键鼠操作和重连。WebView2 桌面端、局域网实机直连和自动发现仍待实测。</p>
+      <p><b>Ubuntu 26.04.1 LTS</b> 的 amd64 虚拟机已实测 GNOME Wayland 画面共享、键鼠和浏览器主控。</p>
       <ul>
         <li><div><strong>amd64</strong><small>x86-64 · Intel、AMD、海光、兆芯</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.0-linux-amd64.deb" aria-label="下载 Linux amd64 DEB">DEB</a><a href="downloads/Linzhuo-0.9.0-linux-amd64.rpm" aria-label="下载 Linux amd64 RPM">RPM</a><a href="downloads/Linzhuo-0.9.0-linux-amd64.tar.gz" aria-label="下载 Linux amd64 tar.gz">tar.gz</a></div></li>
         <li><div><strong>arm64</strong><small>AArch64 · 飞腾、鲲鹏</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.0-linux-arm64.deb" aria-label="下载 Linux arm64 DEB">DEB</a><a href="downloads/Linzhuo-0.9.0-linux-arm64.rpm" aria-label="下载 Linux arm64 RPM">RPM</a><a href="downloads/Linzhuo-0.9.0-linux-arm64.tar.gz" aria-label="下载 Linux arm64 tar.gz">tar.gz</a></div></li>
@@ -49,7 +53,7 @@
         <li><div><strong>mips64le</strong><small>小端 MIPS64 · Debian 架构名 mips64el</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.0-linux-mips64le.deb" aria-label="下载 Linux mips64le DEB">DEB</a><a href="downloads/Linzhuo-0.9.0-linux-mips64le.rpm" aria-label="下载 Linux mips64le RPM">RPM</a><a href="downloads/Linzhuo-0.9.0-linux-mips64le.tar.gz" aria-label="下载 Linux mips64le tar.gz">tar.gz</a></div></li>
         <li><div><strong>riscv64</strong><small>64 位 RISC-V</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.0-linux-riscv64.deb" aria-label="下载 Linux riscv64 DEB">DEB</a><a href="downloads/Linzhuo-0.9.0-linux-riscv64.rpm" aria-label="下载 Linux riscv64 RPM">RPM</a><a href="downloads/Linzhuo-0.9.0-linux-riscv64.tar.gz" aria-label="下载 Linux riscv64 tar.gz">tar.gz</a></div></li>
       </ul>
-      <p>Ubuntu 26.04.1 LTS 的 amd64 虚拟机已实测 GNOME Wayland 画面共享、键鼠和浏览器主控。其余四种架构已构建安装包，仍待真机验证。统信、麒麟等请按具体发行版与 ABI 选包。</p>
+      <p>其他系统版本和 CPU 架构请按发行版的软件包格式及 ABI 匹配后试装。arm64、loong64、mips64le 和 riscv64 均已构建 DEB、RPM 和 tar.gz，仍待真机验证。</p>
     </section>
   </main>
 </body>

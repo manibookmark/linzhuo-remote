@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="邻桌 Linzhuo 是 MIT 开源的局域网远控软件，支持 Windows、macOS 和 Linux。下载 v0.9.0，了解 Ubuntu 桌面安装、Wayland 授权和跨平台连接。">
+  <meta name="description" content="下载邻桌 Linzhuo v0.9.0，在 Windows、macOS 和 Linux 之间远控。查看 Ubuntu、银河麒麟桌面 V10 和统信 UOS V20 的实测版本与下载方式。">
   <meta name="theme-color" content="#f5f8ff">
   <meta property="og:title" content="邻桌 Linzhuo · 开源局域网远控">
-  <meta property="og:description" content="在 Windows、macOS 和 Linux 之间通过局域网传输画面和键鼠。Ubuntu 26.04.1 LTS 已验证 GNOME Wayland 桌面共享与浏览器主控。">
+  <meta property="og:description" content="在 Windows、macOS 和 Linux 之间通过局域网传输画面和键鼠。已实测 Ubuntu 的 Wayland 桌面，以及 Windows 主控连接银河麒麟和统信 UOS 的 X11 桌面。">
   <meta property="og:image" content="https://lz.zj-ai.cn/assets/linzhuo-app-icon.png">
   <meta property="og:url" content="https://lz.zj-ai.cn/">
   <title>邻桌 Linzhuo · 开源局域网远控（Windows / macOS / Linux）</title>
@@ -114,17 +114,21 @@
     <section id="linux" class="wrap linux-download" aria-labelledby="linux-title">
       <div>
         <h2 id="linux-title">下载 Linux 版</h2>
-        <p>Ubuntu 或 Debian 系统用 <code>dpkg --print-architecture</code> 查看架构，选择对应的 DEB 安装包。</p>
+        <p>Ubuntu、银河麒麟和统信 UOS 可用 <code>dpkg --print-architecture</code> 查看架构。Ubuntu 和银河麒麟可选对应的 DEB，统信 UOS 专业版 1070 的 amd64 桌面可直接使用便携包。</p>
         <div class="hero-actions">
           <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-linux-amd64.deb">Linux amd64 · DEB</a>
           <a class="button button-secondary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-linux-arm64.deb">Linux arm64 · DEB</a>
+          <a class="button button-secondary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-linux-amd64.tar.gz">Linux amd64 · 便携包</a>
         </div>
         <p class="release-meta"><a href="https://yl.zj-ai.cn/linzhuo/#linux">更多架构、RPM 与 tar.gz 便携包</a></p>
+        <p>amd64 对应 x86-64，arm64 对应 AArch64。另有 loong64、mips64le 和 riscv64 包。其他系统版本和 CPU 架构请按发行版、架构及 ABI 匹配后试装。</p>
       </div>
       <div>
-        <h3>Ubuntu 26.04.1 LTS 已实测</h3>
-        <p>在 x86-64 虚拟机的 GNOME 50 Wayland 桌面上，已验证系统授权、画面传输和键鼠控制，支持 100%、150% 和 200% 显示缩放。Firefox Snap 启用 OpenH264 后可作为主控端。</p>
-        <p>amd64 适用于 x86-64，arm64 适用于 AArch64。另有 loong64、mips64le 和 riscv64 安装包。除 amd64 外，其他架构均已构建，真机兼容性待实测。</p>
+        <h3>已实测的 Linux 桌面</h3>
+        <p><strong>银河麒麟桌面 V10 SP1 2503 · X11</strong><br>在 amd64 虚拟机上通过 APT 安装 DEB。Windows 主控收到 1152×720 的 H.264 画面。</p>
+        <p><strong>统信 UOS V20 专业版 1070 · X11</strong><br>默认应用安全验证会拦截邻桌 DEB。普通用户解压 amd64 便携包，进入解压目录运行 <code>./linzhuo</code> 即可保留原安全设置。Windows 主控收到 960×720 的 H.264 画面。</p>
+        <p>两套信创桌面均由 Windows 11 上的 <code>lanremote view</code> 配合独立 Edge 浏览器主控，实测点击、拖动、滚动、按键和断开重连。测试经虚拟机端口转发，WebView2 桌面端、局域网实机直连和自动发现仍待实测。</p>
+        <p><strong>Ubuntu 26.04.1 LTS · GNOME 50 Wayland</strong><br>在 amd64 虚拟机上验证了系统授权、画面共享、键鼠控制，以及 100%、150% 和 200% 显示缩放。Firefox Snap 启用 OpenH264 后可作为主控端。</p>
       </div>
     </section>
 
@@ -182,7 +186,9 @@
           </details>
           <details>
             <summary>Linux 怎么安装，信创电脑如何选包？</summary>
-            <p>在 Ubuntu 下载目录执行 <code>sudo apt install ./Linzhuo-0.9.0-linux-$(dpkg --print-architecture).deb</code>。统信、麒麟等系统请先核对本机的软件包格式、处理器架构和桌面会话。飞腾、鲲鹏常用 arm64；新旧龙芯使用不同指令集和 ABI，请按发行版匹配。<a href="https://yl.zj-ai.cn/linzhuo/#linux">查看 Linux 包型与架构</a>。</p>
+            <p>银河麒麟桌面 V10 SP1 2503 或 Ubuntu 的 amd64 电脑，在下载目录执行 <code>sudo apt install ./Linzhuo-0.9.0-linux-amd64.deb</code>。麒麟的公共网络配置可能阻止入站连接，连接前请确认系统防火墙允许可信主控访问邻桌端口。</p>
+            <p>统信 UOS V20 专业版 1070 的 amd64 电脑可选 tar.gz，解压后进入文件夹运行 <code>./linzhuo</code>，在页面中点击「开启被控」。飞腾、鲲鹏常用 arm64，新旧龙芯的指令集和 ABI 各异。<a href="https://yl.zj-ai.cn/linzhuo/#linux">查看 Linux 包型与架构</a>。</p>
+            <p>麒麟和统信的首轮测试各出现过一次按键重复，后续复测均为单次输入，原因尚未确认。</p>
           </details>
           <details>
             <summary>Linux 的 Firefox 提示缺少 H.264 怎么办？</summary>
