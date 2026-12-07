@@ -115,8 +115,7 @@ func TestDirectedBroadcast(t *testing.T) {
 	if len(networks) == 0 {
 		t.Skip("no private IPv4 broadcast interfaces")
 	}
-	local := Device{Name: "test listener", Address: "127.0.0.1:48731", Fingerprint: strings.Repeat("0", 64)}
-	service, err := start(t.Context(), local, 0)
+	service, err := listen(t.Context(), 0, netip.Addr{}, announcement{})
 	if err != nil {
 		t.Fatal(err)
 	}

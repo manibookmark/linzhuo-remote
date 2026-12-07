@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"log"
 	"net/http"
+	"runtime"
 	"strconv"
 	"time"
 
@@ -16,8 +17,7 @@ import (
 
 // DesktopOptions configures optional platform integrations for StartDesktopWithOptions.
 type DesktopOptions struct {
-	ServiceBridge     host.ServiceBridge
-	SkipAutoStartHost bool
+	ServiceBridge host.ServiceBridge
 }
 
 // StartDesktop starts the loopback server for the desktop shell and its host controls.
@@ -34,7 +34,7 @@ func StartDesktopWithOptions(ctx context.Context, opts DesktopOptions) (launchUR
 	if opts.ServiceBridge != nil {
 		dHost.SetServiceBridge(opts.ServiceBridge)
 	}
-	desktop := &desktopEndpoints{key: rand.Text(), host: dHost}
+	desktop := &desktopEndpoints{key: rand.Text(), host: dHost, manualOnly: runtime.GOOS == "linux"}
 	const preferredDesktopPort = 48733
 	server, listener, origin, err := localServer(preferredDesktopPort, desktop)
 	if err != nil {
@@ -46,9 +46,6 @@ func StartDesktopWithOptions(ctx context.Context, opts DesktopOptions) (launchUR
 		return "", nil, nil, err
 	}
 	server.WriteTimeout = 30 * time.Second
-	if !opts.SkipAutoStartHost {
-		desktop.host.Start()
-	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -58,15 +55,20 @@ func StartDesktopWithOptions(ctx context.Context, opts DesktopOptions) (launchUR
 			log.Printf("本机界面服务退出: %v", err)
 		}
 	}()
-	return origin + "/#desktop=" + desktop.key, desktop.host, func() {
+	fragment := "#desktop="
+	if desktop.manualOnly {
+		fragment = "#share="
+	}
+	return origin + "/" + fragment + desktop.key, desktop.host, func() {
 		cancel()
 		<-done
 	}, nil
 }
 
 type desktopEndpoints struct {
-	key  string
-	host *host.Desktop
+	key        string
+	host       *host.Desktop
+	manualOnly bool
 }
 
 func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
@@ -75,8 +77,13 @@ func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
 	}))
 	routes.HandleFunc("POST /api/host/start", d.authorized(origin, desktopAction(d.host.Start)))
 	routes.HandleFunc("POST /api/host/stop", d.authorized(origin, desktopAction(d.host.Stop)))
+	if d.manualOnly {
+		routes.Handle("POST /api/host/", http.NotFoundHandler())
+		return
+	}
 	routes.HandleFunc("POST /api/host/name", d.authorized(origin, d.rename))
 	routes.HandleFunc("POST /api/host/request", d.authorized(origin, d.request))
+	routes.HandleFunc("POST /api/host/owner-link", d.authorized(origin, d.rememberOwnerLink))
 	routes.HandleFunc("POST /api/host/approve", d.authorized(origin, d.approve))
 	routes.HandleFunc("POST /api/host/wake", d.authorized(origin, d.wake))
 	routes.HandleFunc("POST /api/host/files/share", d.authorized(origin, d.host.ShareFile))
@@ -89,6 +96,24 @@ func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
 	routes.HandleFunc("POST /api/host/vdd/install", d.authorized(origin, d.installVirtualDisplay))
 	routes.HandleFunc("POST /api/host/headless/setup", d.authorized(origin, d.setupHeadless))
 	routes.HandleFunc("POST /api/host/headless/uninstall", d.authorized(origin, d.uninstallService))
+}
+
+func (d *desktopEndpoints) rememberOwnerLink(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Invite string `json:"invite"`
+	}
+	if err := signaling.ReadJSON(w, r, &req); err != nil {
+		signaling.Error(w, http.StatusBadRequest, "配对链接格式无效")
+		return
+	}
+	count, err := d.host.RememberOwnerInvite(req.Invite)
+	if err != nil {
+		signaling.Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	signaling.JSON(w, http.StatusOK, struct {
+		Count int `json:"count"`
+	}{count})
 }
 
 func (d *desktopEndpoints) rename(w http.ResponseWriter, r *http.Request) {

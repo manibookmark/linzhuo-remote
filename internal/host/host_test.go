@@ -33,11 +33,12 @@ import (
 // This exercises the encrypted offer, fixed UDP listener, media, control and
 // release lifecycle without requiring a display or sending system input.
 func TestLoopbackSession(t *testing.T) {
-	t.Run("manual", func(t *testing.T) { testLoopbackSession(t, false) })
-	t.Run("approved", func(t *testing.T) { testLoopbackSession(t, true) })
+	t.Run("manual", func(t *testing.T) { testLoopbackSession(t, false, false) })
+	t.Run("approved", func(t *testing.T) { testLoopbackSession(t, true, false) })
+	t.Run("owner-only service", func(t *testing.T) { testLoopbackSession(t, true, true) })
 }
 
-func testLoopbackSession(t *testing.T, approvals bool) {
+func testLoopbackSession(t *testing.T, approvals, requireInvite bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	ready := make(chan pairing.Invite, 1)
@@ -53,10 +54,12 @@ func testLoopbackSession(t *testing.T, approvals bool) {
 		hostDevice = clipboard
 	}
 	options := Options{
-		Listen:    netip.MustParseAddrPort("127.0.0.1:0"),
-		approvals: approvals,
-		routing:   func() func() { return func() {} },
-		onSession: func(active bool, _ string) { connected <- active },
+		Listen:        netip.MustParseAddrPort("127.0.0.1:0"),
+		approvals:     approvals,
+		requireInvite: requireInvite,
+		manualOnly:    !approvals,
+		routing:       func() func() { return func() {} },
+		onSession:     func(active bool, _ string) { connected <- active },
 	}
 	if approvals {
 		options.downloads = t.TempDir()
@@ -102,16 +105,33 @@ func testLoopbackSession(t *testing.T, approvals bool) {
 	if rejected.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("wrong token returned %s", rejected.Status)
 	}
-	if approvals {
+	if requireInvite {
+		discovered := invite
+		discovered.Token = ""
+		if _, err := requestConnection(ctx, discovered, "Test Viewer"); err == nil {
+			t.Fatal("privileged host issued a discovery grant")
+		}
+	} else if approvals {
 		invite = approvedInvite(t, ctx, <-hostReady, invite)
 	} else {
-		response, err := post(ctx, invite, "/request", map[string]string{"name": "Test Mac"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = response.Body.Close()
-		if response.StatusCode != http.StatusNotFound {
-			t.Fatalf("manual host /request returned %s", response.Status)
+		client := &http.Client{Transport: &http.Transport{TLSClientConfig: invite.TLSConfig()}}
+		defer client.CloseIdleConnections()
+		for _, endpoint := range []struct{ method, path string }{
+			{"POST", "/request"}, {"GET", "/logs"}, {"GET", "/update"}, {"POST", "/update"},
+			{"POST", "/rename"}, {"POST", transfer.UploadPath},
+		} {
+			req, err := http.NewRequestWithContext(ctx, endpoint.method, "https://"+invite.Address.String()+endpoint.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = response.Body.Close()
+			if response.StatusCode != http.StatusNotFound {
+				t.Fatalf("manual host %s %s returned %s", endpoint.method, endpoint.path, response.Status)
+			}
 		}
 	}
 
@@ -184,7 +204,7 @@ func testLoopbackSession(t *testing.T, approvals bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if approvals {
+	if approvals && !requireInvite {
 		// A replay must be rejected before parsing the offer. Keep the request
 		// short so the early rejection does not race with a large TLS write.
 		replay, err := post(ctx, invite, "/connect", signaling.Offer{})
@@ -1406,9 +1426,7 @@ func TestAudioAndMicAutoRecovery(t *testing.T) {
 	<-sendDone
 }
 
-// TestRemoteDiagnosticLogsEndpoint verifies that any LAN peer can fetch
-// sanitized diagnostic logs over fingerprint-pinned TLS 1.3 via GET /logs,
-// while mismatched TLS fingerprints are rejected.
+// The owner's link authorizes sanitized logs over fingerprint-pinned TLS.
 func TestRemoteDiagnosticLogsEndpoint(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -1464,13 +1482,26 @@ func TestRemoteDiagnosticLogsEndpoint(t *testing.T) {
 		t.Fatal("FetchPeerLogs accepted a mismatched TLS certificate fingerprint")
 	}
 
-	// Valid pinned fingerprint must return sanitized node report with peers.
+	discovered := invite
+	discovered.Token = ""
+	if _, err := diag.FetchPeerLogs(ctx, discovered, "summary", 50); err == nil {
+		t.Fatal("a discovery fingerprint alone must not authorize diagnostic logs")
+	}
+	// The owner's invitation returns a sanitized node report with peers.
 	report, err := diag.FetchPeerLogs(ctx, invite, "summary", 50)
 	if err != nil {
 		t.Fatalf("FetchPeerLogs failed: %v", err)
 	}
 	if report.Device != "TestNode-B" || report.State != "waiting" || len(report.Peers) != 1 {
 		t.Fatalf("unexpected node report metadata: %+v", report)
+	}
+	desktop := &Desktop{}
+	if _, err := desktop.RememberOwnerInvite(invite.String()); err != nil {
+		t.Fatal(err)
+	}
+	reports := desktop.CollectLogs(ctx, invite.Address.String(), "summary", 50)
+	if len(reports) != 1 || reports[0].Device != report.Device || reports[0].Error != "" {
+		t.Fatalf("desktop could not collect the paired host's report: %+v", reports)
 	}
 	joined := strings.Join(report.Lines, "\n")
 	if strings.Contains(joined, "SECRET_TOKEN") {
@@ -1553,6 +1584,13 @@ func TestRemoteUpdateEndpoint(t *testing.T) {
 		t.Fatal("FetchPeerUpdate accepted a mismatched TLS certificate fingerprint")
 	}
 
+	discovered := invite
+	discovered.Token = ""
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		if _, err := FetchPeerUpdate(ctx, discovered, method, true); err == nil || ctrl.install {
+			t.Fatal("a discovery fingerprint alone must not authorize update management")
+		}
+	}
 	got, err := FetchPeerUpdate(ctx, invite, http.MethodGet, false)
 	if err != nil {
 		t.Fatalf("GET /update failed: %v", err)
@@ -1567,6 +1605,21 @@ func TestRemoteUpdateEndpoint(t *testing.T) {
 	}
 	if triggered.State != "installing" || !triggered.AutoInstall || !ctrl.install {
 		t.Fatalf("POST /update did not trigger install: %+v", triggered)
+	}
+	desktop := &Desktop{}
+	if peers := desktop.TriggerPeerUpdates(ctx, nil, true); len(peers) != 0 {
+		t.Fatal("bulk update should only target manually paired devices")
+	}
+	if _, err := desktop.RememberOwnerInvite(invite.String()); err != nil {
+		t.Fatal(err)
+	}
+	peers := desktop.TriggerPeerUpdates(ctx, nil, true)
+	if len(peers) != 1 || peers[0].Status == nil || peers[0].Status.State != "installing" {
+		t.Fatalf("desktop could not update its paired host: %+v", peers)
+	}
+	peers = desktop.QueryPeerUpdates(ctx)
+	if len(peers) != 1 || peers[0].Status == nil || peers[0].Error != "" {
+		t.Fatalf("desktop could not query its paired host: %+v", peers)
 	}
 }
 

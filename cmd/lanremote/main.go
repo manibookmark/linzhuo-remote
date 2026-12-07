@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"lanremote/internal/diag"
@@ -28,7 +29,7 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, err)
@@ -164,7 +165,13 @@ func runLogs(ctx context.Context, args []string) error {
 			return fmt.Errorf("--peer 配对链接无效：%w", err)
 		}
 		key := inv.Address.String()
-		if !seen[key] {
+		if seen[key] {
+			for i := range targets {
+				if targets[i].invite.Address == inv.Address {
+					targets[i].invite = inv
+				}
+			}
+		} else {
 			seen[key] = true
 			targets = append(targets, fetchTarget{name: inv.Address.Addr().String(), invite: inv})
 		}
@@ -357,7 +364,7 @@ func hostAddress(listen string) (netip.AddrPort, error) {
 	choice, ok := netinfo.Preferred(context.Background())
 	if ok {
 		fmt.Fprintf(os.Stderr, "使用局域网地址 %s（%s，%s）\n", choice.Addr, choice.Name, choice.Link)
-		return netip.AddrPortFrom(choice.Addr, 48731), nil
+		return netip.AddrPortFrom(choice.Addr, host.DefaultPort), nil
 	}
 	var addresses []string
 	for _, c := range netinfo.Ranked(candidates) {

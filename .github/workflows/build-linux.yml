@@ -1,0 +1,90 @@
+name: Test and build Linux
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Package version
+        default: 0.0.0-dev
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install desktop test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus-daemon xvfb xauth ffmpeg pulseaudio pulseaudio-utils \
+            gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly
+      - name: Exercise virtual X11, audio, portal protocol and media encoders
+        env:
+          XDG_SESSION_TYPE: x11
+          LINZHUO_X11_TEST: "1"
+          LINZHUO_PULSE_TEST: "1"
+          LINZHUO_GST_TEST: "1"
+        run: |
+          go vet ./...
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=linzhuo_test
+          pactl set-default-sink linzhuo_test
+          xvfb-run -a go test -count=1 ./...
+
+  package:
+    needs: test
+    runs-on: ubuntu-26.04
+    strategy:
+      matrix:
+        arch: [amd64, arm64, loong64, mips64le, riscv64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Prepare nFPM
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/nfpm.tgz" https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Linux_x86_64.tar.gz
+          echo "2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7  $RUNNER_TEMP/nfpm.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/nfpm.tgz" -C "$RUNNER_TEMP" nfpm
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Build Linux packages
+        env:
+          GOARCH: ${{ matrix.arch }}
+          VERSION: ${{ inputs.version || '0.0.0-dev' }}
+        run: bash scripts/build-linux.sh --native
+      - name: Check extracted executables and package metadata
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          temp="$(mktemp -d)"
+          tar -xzf dist/*.tar.gz -C "$temp"
+          test -x "$temp"/Linzhuo-*/linzhuo
+          test -x "$temp"/Linzhuo-*/lanremote
+          dpkg-deb --info dist/*.deb
+          if [ "$ARCH" = amd64 ]; then "$temp"/Linzhuo-*/lanremote --help; fi
+      - name: Install DEB and verify Wayland media dependencies on Ubuntu 26.04
+        if: matrix.arch == 'amd64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --install-recommends ./dist/*.deb
+          lanremote --help
+          python3 -I -c "import ctypes; ctypes.CDLL('libei.so.1')"
+          for element in pipewiresrc videoconvert videoscale videorate x264enc rtph264pay udpsink; do
+            gst-inspect-1.0 "$element" > /dev/null
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linzhuo-linux-${{ matrix.arch }}
+          path: dist/Linzhuo-*-linux-${{ matrix.arch }}.*

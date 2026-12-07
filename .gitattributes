@@ -1,0 +1,2 @@
+scripts/build-linux.sh text eol=lf
+scripts/linux/*.desktop text eol=lf

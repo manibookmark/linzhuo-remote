@@ -1,11 +1,14 @@
 package input
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"runtime"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows/registry"
 )
 
 const (
@@ -169,11 +172,38 @@ func (n *nativeInput) reset() {
 }
 
 func (n *nativeInput) sas() error {
+	if err := checkServiceSASPolicy(readSoftwareSASGeneration()); err != nil {
+		return err
+	}
 	if n.sendSAS == nil || n.sendSAS.Find() != nil {
-		return fmt.Errorf("系统不支持发送 Ctrl+Alt+Del（需开启无人值守系统服务）")
+		return errors.New("这台 Windows 无法调用发送 Ctrl+Alt+Del 的系统接口")
 	}
 	_, _, _ = n.sendSAS.Call(0) // FALSE = called from LocalSystem service
 	return nil
+}
+
+func readSoftwareSASGeneration() (uint64, uint32, error) {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, registry.QUERY_VALUE|registry.WOW64_64KEY)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer key.Close()
+	return key.GetIntegerValue("SoftwareSASGeneration")
+}
+
+func checkServiceSASPolicy(value uint64, valueType uint32, err error) error {
+	const hint = "普通锁屏可单击远程画面显示登录界面。如果 Windows 要求 Ctrl+Alt+Del，请联系管理员确认登录策略"
+	switch {
+	case errors.Is(err, registry.ErrNotExist), errors.Is(err, syscall.ERROR_PATH_NOT_FOUND):
+		return errors.New("Windows 未配置允许服务发送 Ctrl+Alt+Del 的策略。" + hint)
+	case err != nil:
+		return fmt.Errorf("无法读取 Windows 的 Ctrl+Alt+Del 策略（%v）。%s", err, hint)
+	case valueType != registry.DWORD || value > 3:
+		return errors.New("Windows 的 Ctrl+Alt+Del 策略值无效。" + hint)
+	case value == 0 || value == 2: // None, or Ease of Access applications only.
+		return errors.New("Windows 登录策略未允许服务发送 Ctrl+Alt+Del。" + hint)
+	}
+	return nil // Services (1), or services and Ease of Access applications (3).
 }
 
 func (n *nativeInput) send(packets ...winInput) error {

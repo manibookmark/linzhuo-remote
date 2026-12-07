@@ -114,7 +114,7 @@ func requestConnection(ctx context.Context, peer pairing.Invite, name string) (s
 			return invite.String(), nil
 		}
 	case http.StatusForbidden:
-		return "", errors.New("对方拒绝了连接请求")
+		return "", errors.New("对方未授权此请求，请使用机主提供的配对链接")
 	case http.StatusConflict:
 		return "", errors.New("对方设备正在处理另一项连接，请稍后重试")
 	case http.StatusRequestTimeout:

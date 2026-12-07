@@ -9,8 +9,8 @@ import (
 
 func TestSanitizeRedactsSecrets(t *testing.T) {
 	raw := `connect lanremote://192.168.10.39:51234/#t=secret123&f=abcd Authorization: Bearer topSecretToken http://127.0.0.1:48733/#desktop=abcDEF123`
-	got := Sanitize(raw)
-	for _, secret := range []string{"secret123", "topSecretToken", "abcDEF123"} {
+	got := Sanitize(raw + " http://localhost/#share=localShareSecret")
+	for _, secret := range []string{"secret123", "topSecretToken", "abcDEF123", "localShareSecret"} {
 		if strings.Contains(got, secret) {
 			t.Fatalf("Sanitize leaked %q in %q", secret, got)
 		}

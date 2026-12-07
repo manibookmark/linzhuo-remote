@@ -28,7 +28,7 @@ const formatMB = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 1, maxi
 let state;
 let pendingAction = "";
 let actionError = "";
-let nearbyPeerCount = 0;
+let pairedPeerCount = 0;
 let syncInProgress = false;
 let syncSummary = "";
 let syncPeers = []; // [{ id, name, address, stateText, tone }]
@@ -193,12 +193,12 @@ function render() {
   actionButton.disabled = Boolean(pendingAction) || busyStates.has(phase) || syncInProgress;
 
   if (syncAllButton) {
-    const showSync = nearbyPeerCount > 0 || syncInProgress || syncPeers.length > 0;
+    const showSync = pairedPeerCount > 0 || syncInProgress || syncPeers.length > 0;
     syncAllButton.hidden = !showSync;
     syncAllButton.disabled = syncInProgress || phase === "installing";
     syncAllButton.textContent = syncInProgress
       ? "正在同步更新…"
-      : (nearbyPeerCount > 0 ? `同步更新全部设备（含 ${nearbyPeerCount} 台附近设备）` : "同步更新全部设备");
+      : `同步更新本机与已配对设备（${pairedPeerCount} 台远端）`;
   }
   renderPeers();
 
@@ -243,10 +243,10 @@ export function setUpdateBusy() {
   // cleanly pause during restart and auto-reconnect afterwards.
 }
 
-export function setNearbyPeerCount(count) {
+export function setPairedPeerCount(count) {
   const next = Number(count) || 0;
-  if (nearbyPeerCount !== next) {
-    nearbyPeerCount = next;
+  if (pairedPeerCount !== next) {
+    pairedPeerCount = next;
     render();
   }
 }
@@ -306,10 +306,10 @@ export function initializeUpdates(desktopKey, onOpenSettings, onBeforeLocalResta
     }
     syncInProgress = true;
     actionError = "";
-    syncSummary = "正在通知局域网内所有被控/附近设备同步下载并安装更新…";
+    syncSummary = "正在通知已使用机主链接配对的设备同步下载并安装更新…";
     syncPeers = [];
     render();
-    logClient("update", `start syncAllDevices nearby=${nearbyPeerCount}`);
+    logClient("update", `start syncAllDevices paired=${pairedPeerCount}`);
 
     // Save active remote sessions before either remote hosts or this controller restarts.
     onBeforeLocalRestart?.();

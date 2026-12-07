@@ -82,8 +82,7 @@ func run() error {
 	go host.CleanupClipboardCache()
 	_, serviceRunning := queryLinzhuoServiceStatus()
 	launchURL, desktopHost, stop, err := viewer.StartDesktopWithOptions(ctx, viewer.DesktopOptions{
-		ServiceBridge:     &winServiceBridge{},
-		SkipAutoStartHost: serviceRunning,
+		ServiceBridge: &winServiceBridge{},
 	})
 	if err != nil {
 		return fmt.Errorf("无法启动本机界面：%w", err)

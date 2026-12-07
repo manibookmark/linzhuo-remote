@@ -123,7 +123,7 @@ func describeCaptureFailure(diag DesktopDiag, err error) string {
 		if strings.EqualFold(diag.DesktopName, "Screen-saver") {
 			return "无法采集画面：被控电脑当前处于屏保状态。请在被控电脑移动鼠标或解锁后重试。"
 		}
-		return "无法采集画面：被控电脑当前处于锁屏或系统权限弹窗（UAC）界面，Windows 安全机制禁止程序采集该画面。请先在被控电脑解锁屏幕或关闭 UAC 弹窗后再连接。"
+		return "无法采集当前画面：Windows 可能已锁屏或正在显示系统权限弹窗（UAC）。请在被控电脑的邻桌设置「Windows 锁屏与无人值守」中开启服务；若服务已开启，请检查被控服务是否就绪后重新连接。"
 	}
 	if diag.RemoteSession || strings.HasPrefix(strings.ToUpper(diag.WinStation), "RDP-") {
 		return "无法采集画面：被控电脑当前运行在 Windows 远程桌面（RDP）会话中（RDP 虚拟显卡不支持硬编抓屏，且窗口最小化或关闭后会暂停画面输出）。请在被控电脑本机桌面解锁运行邻桌，或在 RDP 中以管理员运行 tscon 命令切回本机控制台。"
@@ -132,7 +132,7 @@ func describeCaptureFailure(diag DesktopDiag, err error) string {
 		return "无法采集画面：被控电脑未检测到可用的显卡显示输出（可能未接显示器、已合盖/熄屏，或刚关闭远程桌面后尚未在本机解锁）。请连接并点亮显示器（无显示器主机需插 HDMI/DP 显卡欺骗器或安装虚拟显示器驱动），并确认本机已解锁。"
 	}
 	if accessDenied {
-		return "无法采集画面：Windows 拒绝了屏幕采集访问（DXGI Access Denied / Error 5）。常见原因：被控电脑处于锁屏或 UAC 弹窗、显示器已熄屏/防窥黑屏、或刚断开 RDP 会话尚未在本机解锁。请先在被控电脑解锁亮屏后重试。"
+		return "无法采集画面：Windows 拒绝了屏幕采集访问（DXGI Access Denied / Error 5）。如果被控电脑已锁屏，请检查邻桌设置「Windows 锁屏与无人值守」里的服务状态。桌面已解锁时，请检查显示器输出，并确认 Windows 远程桌面（RDP）会话是否仍在使用。"
 	}
 	return "无法采集画面：请确认被控电脑已解锁并保持亮屏，可在设置「全网诊断日志」查看详细采集报错。"
 }

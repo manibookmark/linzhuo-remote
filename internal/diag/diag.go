@@ -26,11 +26,11 @@ import (
 )
 
 const (
-	DefaultLines = 300
-	MaxLines     = 2000
-	maxReadBytes = 1 << 20 // 1 MiB tail window per device
-	maxRespBytes = 2 << 20 // 2 MiB HTTP response limit
-	ringCapacity = 2500
+	DefaultLines  = 300
+	MaxLines      = 2000
+	maxReadBytes  = 1 << 20 // 1 MiB tail window per device
+	maxRespBytes  = 2 << 20 // 2 MiB HTTP response limit
+	ringCapacity  = 2500
 	tailTelemetry = 12
 )
 
@@ -39,7 +39,7 @@ var (
 
 	reInvite  = regexp.MustCompile(`lanremote://[^\s"'<>]+`)
 	reBearer  = regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9._~+/=-]+`)
-	reDesktop = regexp.MustCompile(`(#|\?|&)desktop=[A-Za-z0-9._~+/=-]+`)
+	reDesktop = regexp.MustCompile(`([#?&](?:desktop|share)=)[A-Za-z0-9._~+/=-]+`)
 )
 
 // PeerInfo describes a discovered LAN Linzhuo peer.
@@ -53,29 +53,29 @@ type PeerInfo struct {
 
 // NodeReport is the diagnostic payload returned by GET /logs on any LAN node.
 type NodeReport struct {
-	Device     string     `json:"device"`
-	Version    string     `json:"version"`
-	OS         string     `json:"os"`
-	Arch       string     `json:"arch"`
-	PID        int        `json:"pid"`
-	Address    string     `json:"address,omitempty"`
-	Link       string     `json:"link,omitempty"`
-	State      string     `json:"state,omitempty"`
-	ActivePeer string     `json:"activePeer,omitempty"`
+	Device      string     `json:"device"`
+	Version     string     `json:"version"`
+	OS          string     `json:"os"`
+	Arch        string     `json:"arch"`
+	PID         int        `json:"pid"`
+	Address     string     `json:"address,omitempty"`
+	Link        string     `json:"link,omitempty"`
+	State       string     `json:"state,omitempty"`
+	ActivePeer  string     `json:"activePeer,omitempty"`
 	Display     string     `json:"display,omitempty"`
 	VDD         string     `json:"vdd,omitempty"`
 	ServiceMode bool       `json:"serviceMode,omitempty"`
 	MicDevice   string     `json:"micDevice,omitempty"`
-	MicProblem string     `json:"micProblem,omitempty"`
-	UptimeSec  int64      `json:"uptimeSec"`
-	Now        string     `json:"now"`
-	LogPath    string     `json:"logPath,omitempty"`
-	Mode       string     `json:"mode"`
-	TotalLines int        `json:"totalLines"`
-	Peers      []PeerInfo `json:"peers,omitempty"`
-	Lines      []string   `json:"lines"`
-	Local      bool       `json:"local,omitempty"`
-	Error      string     `json:"error,omitempty"`
+	MicProblem  string     `json:"micProblem,omitempty"`
+	UptimeSec   int64      `json:"uptimeSec"`
+	Now         string     `json:"now"`
+	LogPath     string     `json:"logPath,omitempty"`
+	Mode        string     `json:"mode"`
+	TotalLines  int        `json:"totalLines"`
+	Peers       []PeerInfo `json:"peers,omitempty"`
+	Lines       []string   `json:"lines"`
+	Local       bool       `json:"local,omitempty"`
+	Error       string     `json:"error,omitempty"`
 }
 
 // PeersSnapshot is written locally by a running desktop instance so CLI tools
@@ -98,7 +98,7 @@ func UptimeSeconds() int64 {
 func Sanitize(line string) string {
 	line = reInvite.ReplaceAllString(line, "lanremote://[REDACTED]")
 	line = reBearer.ReplaceAllString(line, "Bearer [REDACTED]")
-	line = reDesktop.ReplaceAllString(line, "${1}desktop=[REDACTED]")
+	line = reDesktop.ReplaceAllString(line, "${1}[REDACTED]")
 	return line
 }
 
@@ -469,6 +469,9 @@ func FetchPeerLogs(ctx context.Context, peer pairing.Invite, mode string, lines 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return NodeReport{}, err
+	}
+	if peer.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+peer.Token)
 	}
 	transport := &http.Transport{
 		DialContext:         (&net.Dialer{Timeout: 3 * time.Second}).DialContext,

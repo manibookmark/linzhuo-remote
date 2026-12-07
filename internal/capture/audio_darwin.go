@@ -15,8 +15,6 @@ import (
 	"time"
 )
 
-const audioPayloadType = 111
-
 // ErrAudioDeviceChanged indicates the host's audio pipeline reset so the session can reopen it.
 var ErrAudioDeviceChanged = errors.New("audio playback device changed")
 
@@ -90,7 +88,7 @@ func StreamAudio(parent context.Context, ffmpeg string, write func([]byte) error
 	}()
 	transmit := make(chan error, 1)
 	go func() {
-		transmit <- transmitMacAudio(ctx, conn, write)
+		transmit <- transmitAudio(ctx, conn, write)
 		cancel()
 	}()
 
@@ -164,22 +162,4 @@ func StreamAudio(parent context.Context, ffmpeg string, write func([]byte) error
 		return readErr
 	}
 	return errors.New("macOS system audio stream ended")
-}
-
-func transmitMacAudio(ctx context.Context, conn net.PacketConn, write func([]byte) error) error {
-	packet := make([]byte, packetSize+1)
-	for {
-		size, _, err := conn.ReadFrom(packet)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return err
-		}
-		if size >= 12 && size <= packetSize && packet[0]>>6 == 2 && packet[1]&0x7f == audioPayloadType {
-			if err := write(packet[:size]); err != nil {
-				return err
-			}
-		}
-	}
 }

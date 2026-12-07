@@ -119,6 +119,7 @@ func TestHostRenameEndpointAuthAndLiveUpdate(t *testing.T) {
 
 	// Verify /logs immediately reports the new name.
 	reqLogs, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+inv.Address.String()+"/logs?mode=summary&lines=5", nil)
+	reqLogs.Header.Set("Authorization", "Bearer "+inv.Token)
 	respLogs, err := client.Do(reqLogs)
 	if err != nil {
 		t.Fatal(err)

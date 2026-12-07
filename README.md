@@ -1,6 +1,6 @@
 # 邻桌 Linzhuo
 
-**邻桌 Linzhuo** 是一款采用 MIT 协议开源的 **Windows & macOS 纯局域网远控软件**。免注册账号、不经云端中转、无画质与时长限制——同一局域网下的两台或多台电脑打开邻桌，选中附近设备，对方同意后即可低延迟直连控制。
+**邻桌 Linzhuo** 是一款采用 MIT 协议开源的局域网远控软件。Windows 和 macOS 提供原生桌面客户端，Linux 版提供浏览器主控界面和本机桌面共享。设备通过局域网直连，免注册账号，无时长限制。
 
 - **官网与最新下载**：[https://lz.zj-ai.cn/](https://lz.zj-ai.cn/)
 - **高速镜像与校验**：[https://yl.zj-ai.cn/linzhuo/](https://yl.zj-ai.cn/linzhuo/)
@@ -15,13 +15,14 @@
   - macOS 12.3+ 采用原生 `ScreenCaptureKit` + `VideoToolbox` 零拷贝直推 H.264 RTP（macOS 12.0–12.2 自动降级 `avfoundation`）；
   - 内置零缓冲 `playout-delay` RTP 扩展、Wi-Fi 突发流控、RTX 丢包重传与 2 秒短 GOP 快速恢复，支持会话内在线切换画质不断连。
 - **多机无缝快切与后台自动省资源**：单窗口可同时连接多台局域网电脑，使用快捷键（默认 `Ctrl+Alt+←/→`，可在设置自定义）在窗口或全屏模式下瞬切；切入后台的被控端会自动暂停视频采集以释放 GPU/CPU 与局域网带宽；按 `F11` 进入原生极简全屏（`Esc` 留给远端使用）。
-- **Win ↔ Mac 跨系统键鼠映射**：Windows 与 macOS 互控时默认启用「快捷键习惯映射」：`Ctrl ↔ Cmd ⌘`、`Win ↔ Control ⌃`、`Alt ↔ Option ⌥`，Windows 控 Mac 时 `Alt+Tab` 自动映射为 `Cmd+Tab` 切换应用，并保留 `Win+C` 发出真实 Mac `⌃C`（终端中断）。可在设置中一键切换为「物理键位原样透传」，并支持反转跨系统滚轮方向。
+- **Windows、macOS 与 Ubuntu 的快捷键**默认按物理键位传送。Windows 的 `Ctrl / Alt / Win` 对应 Ubuntu 的 `Ctrl / Alt / Super` 和 Mac 的 `Control / Option / Command`。在「跨系统键鼠映射」中选择「快捷键习惯映射」后，Mac 的 Command 对应 Windows 或 Ubuntu 的 Ctrl，Control 对应 Win 或 Super。已保存的模式会在升级后保留。
 - **双向语音、智能音轨驻留与全局剪贴板**：
   - 被控端系统声音自动回传主控端；多机切换时，若上一台电脑正在发声，默认保留其声音输出并在右上角提供一键交接按钮；
   - 主控端麦克风可作为被控端语音输入（`Ctrl+Alt+M` 随时开关，自带防啸叫与本机静音保护；被控端在设置内支持一键安装 Windows VB-Cable 或 macOS BlackHole 2ch 虚拟声卡）；
-  - 远程画面内直接 `Ctrl+C` / `Ctrl+V`（Mac 为 `Cmd+C/V`）双向复制粘贴文本与文件（单文件上限 `512 MiB`）。
-- **无显示器主机与无人值守（Windows）**：支持一键开启 `LinzhuoService` 系统服务与微软 WHQL 签名的 Parsec 虚拟显示器（VDD，需 Windows 10 1903+ / Windows 11），覆盖拔掉显示器开机直连、锁屏界面（支持发送 `Ctrl+Alt+Del`）、UAC 管理员弹窗与退出 RDP 会话后自动夺回控制台；连接时自动按主控端最佳分辨率拉起虚拟屏，断开后自动卸载。离线设备自动记住网卡地址，支持 Wake-on-LAN 一键唤醒。
-- **签名静默更新与局域网一键同步升级**：所有官方更新均经 Ed25519 签名与 SHA-256 双重校验，支持从主控端一键同步升级局域网内全部受控电脑并自动重连；内建「全网诊断日志」聚合查看与导出。
+  - 远程画面顶部会显示当前会话复制、粘贴文本与文件的组合键（单文件上限 `512 MiB`）。
+- **Windows 锁屏与无人值守**可在被控电脑的邻桌设置中开启 `LinzhuoService`。普通锁屏可点击远程画面进入 Windows 登录。若系统要求 `Ctrl+Alt+Del`，可点击远控顶部的同名按钮，随后按 Windows 提示验证身份。服务发送该组合键需要 Windows 策略允许。[微软策略说明](https://learn.microsoft.com/zh-cn/windows/client-management/mdm/policy-csp-admx-winlogon#softwaresasgeneration)
+- 无显示输出的 Windows 主机可另装微软 WHQL 签名的 Parsec 虚拟显示器（VDD，需 Windows 10 1903+ / Windows 11）。连接时按主控端分辨率创建虚拟屏，断开后卸载。无人值守服务也支持 UAC 管理员窗口及退出 RDP 后连接控制台。离线设备可通过 Wake-on-LAN 唤醒。
+- **Windows 与 macOS 同步升级及诊断**。主控端可通过机主配对链接管理受控电脑，使用「全网诊断日志」汇总日志，或一键分发经 Ed25519 签名和 SHA-256 校验的官方更新。
 
 ## 快速上手
 
@@ -31,7 +32,9 @@
 
 1. 从 [邻桌官网](https://lz.zj-ai.cn/) 或 [GitHub Releases](https://github.com/manibookmark/linzhuo-remote/releases) 下载 `Linzhuo-*-windows-x64-setup.exe`（或免安装绿色单文件 `Linzhuo-*-windows-x64.exe`）。
 2. 两台电脑接入同一局域网并打开「邻桌」；首次运行如系统尚无 FFmpeg，应用会自动联网下载并校验轻量版视频组件（约 39 MB），就绪后即可纯离线局域网远控。
-3. 在「附近设备」点选目标电脑发起连接，对方点击「允许」后即可操作。
+3. 在「附近设备」点选目标电脑发起连接。在被控机上点击「开启被控」后，同一局域网的设备可直接连接普通 Windows 或 macOS 桌面，无需逐次确认。Windows 无人值守服务使用机主预先分享的配对链接，连接时无需现场操作。Linux 使用下文的手动配对链接。
+
+Windows 无人值守服务在局域网地址不变时，原配对链接可在电脑重启后继续使用。地址变更或服务证书到期时，从被控机复制新链接。要撤销已分享的服务链接，请在设置中卸载并重新安装无人值守服务。
 
 ### 2. macOS 通用版（macOS 12.0+，Apple Silicon & Intel）
 
@@ -42,13 +45,76 @@
    ```
 3. 仅作为主控端控制其他电脑时**无需额外权限**；作为被控端时，按首页引导条依次授权「屏幕录制」与「辅助功能」并点击「立即重启邻桌生效」即可（系统声音共享需 macOS 13.0+）。
 
+### 3. Linux 桌面版
+
+在 Linux 上控制其他电脑，只需邻桌和支持 WebRTC、H.264 的桌面浏览器。要让别人控制本机，还需要已登录的图形桌面及对应的采集组件。主控与被控都在普通用户会话中运行。
+
+Ubuntu 主控可以在首页右上角「键鼠设置」切换映射。默认情况下，Ubuntu 控制 Mac 时按 `Super+C` 对应 Mac 的 `Command+C`。Mac 或 Windows 控制 Ubuntu 时，在普通应用里用 `Ctrl+C/V`，在 GNOME 终端里用 `Ctrl+Shift+C/V` 复制或粘贴。Linux 被控端把这些按键交给远端应用，使用 Ubuntu 自己的剪贴板。[GNOME 终端快捷键](https://help.gnome.org/gnome-terminal/txt-copy-paste.html)
+
+| 桌面会话 | 本机作为被控端的条件 |
+| --- | --- |
+| X11 / Xorg | 本地 `DISPLAY`、XTEST 扩展，以及带 `x11grab` 和 `libx264` 的 FFmpeg。共享当前 X 屏幕，多显示器拼接时会包含整个桌面。 |
+| Wayland（Ubuntu 26.04 GNOME 已验证，其他桌面实验性） | 桌面门户同时提供 RemoteDesktop 和 ScreenCast、PipeWire，以及带 `pipewiresrc`、`x264enc` 和 RTP 插件的 GStreamer。开启时在系统授权窗口确认所选显示器与键鼠权限。系统撤销授权即停止共享。 |
+| 纯终端 / 无图形会话 | 可运行命令行工具。本机被控需要图形会话；Linux 版暂不提供登录屏幕或无人值守服务。 |
+
+可用 `echo "$XDG_SESSION_TYPE"` 查看当前会话。Wayland 桌面即使设置了 `DISPLAY`，邻桌仍通过系统门户申请授权。仅提供录屏的门户无法接收远程键鼠。系统声音回传另需 `pactl`、PulseAudio 或 PipeWire 的 PulseAudio 服务，以及带 `pulse` 输入和 `libopus` 的 FFmpeg。
+
+**选择安装包**
+
+Ubuntu 用户可以直接下载 [x86-64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-linux-amd64.deb) 或 [ARM64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-linux-arm64.deb)。也可在[完整下载列表](https://yl.zj-ai.cn/linzhuo/)中选择对应架构和格式。
+
+**Ubuntu 26.04 LTS 桌面版**默认使用 GNOME 50 与 Wayland。在下载目录运行下面的命令即可安装邻桌。APT 默认会一并安装屏幕共享所需的 GStreamer、PipeWire 插件和 H.264 编码器。部分组件来自 Ubuntu 的 `universe` 软件源。只用主控功能时，可在安装命令中加入 `--no-install-recommends`。[Ubuntu 26.04 LTS 发行说明](https://documentation.ubuntu.com/release-notes/26.04/summary-for-lts-users/)
+
+```bash
+sudo apt install ./Linzhuo-*-linux-$(dpkg --print-architecture).deb
+```
+
+启动「邻桌」后，主控端可直接粘贴配对链接。要共享这台 Ubuntu 电脑，点击「开启被控」，在 GNOME 弹窗中选择显示器并允许远程交互，再把配对链接发给主控端。需要回传系统声音时，再安装 `ffmpeg` 和 `pulseaudio-utils`。
+
+如果 Firefox 提示缺少 WebRTC H.264 解码能力，请联网让 Firefox 完成 OpenH264 组件下载，在「附加组件和主题 → 插件」中确认组件已启用，再重新连接。纯内网部署可提前完成这一步。[Mozilla OpenH264 说明](https://support.mozilla.org/en-US/kb/open-h264-plugin-firefox)
+
+GNOME 高分屏可保留原有缩放。邻桌通过系统桌面门户将键鼠映射到所选显示器，Ubuntu 26.04 的 100%、150% 和 200% 缩放均已实测。此功能使用 `python3` 和 `libei1`，均在 DEB 推荐依赖中。若手动省略这些组件，邻桌会使用旧版输入接口，此时如有指针偏移，可补装两项依赖，或将被控显示器暂设为 100%。共享中调整显示布局导致会话结束时，重新点击「开启被控」并选择显示器即可。[XDG 屏幕与输入区域映射](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html)
+
+| 系统或硬件 | 选包与安装方式 |
+| --- | --- |
+| Ubuntu、Debian、Linux Mint、deepin、统信 UOS、银河麒麟、openKylin | 使用与系统架构一致的 `.deb`（适用于使用 APT 的版本）。例如在下载目录运行 `sudo apt install ./Linzhuo-*-linux-amd64.deb`。 |
+| Fedora、RHEL、Rocky Linux、AlmaLinux、openEuler、使用 RPM 的麒麟版本 | 使用对应架构的 `.rpm`。例如 `sudo dnf install ./Linzhuo-*-linux-amd64.rpm`；openSUSE 可用 `zypper install`。 |
+| Arch、Manjaro、Alpine 及其他发行版；希望免安装的用户 | 解压对应架构的 `.tar.gz`，在解压目录运行 `./linzhuo`。 |
+
+安装包名中的 `amd64` 适用于 x86-64 的 Intel、AMD、海光和兆芯；`arm64` 适用于 AArch64 的飞腾和鲲鹏。龙芯 3A3000/4000 等小端 MIPS64 系统使用 `mips64le`（Debian 架构名 `mips64el`）。龙芯 3A5000/6000 的上游 LoongArch Linux ABI 使用 `loong64`。另提供 `riscv64` 包。可用 `uname -m` 和 `dpkg --print-architecture` 或 `rpm --eval '%{_arch}'` 核对。龙芯旧世界 ABI、申威 SW64 和 32 位系统目前没有对应包。发行版、系统 ABI、桌面组件均需匹配，具体机型仍需实测。[统信架构说明](https://faq.uniontech.com/desktopv25/e27f/1261) · [Go Linux 内核要求](https://go.dev/wiki/MinimumRequirements)
+
+例如在 Debian / Ubuntu 上，X11 被控端可安装 `ffmpeg`。Wayland 被控端可安装下列媒体组件，并使用桌面自带的 GNOME 或 KDE 门户后端。其他发行版请通过其软件源安装相应组件；企业或精简版软件源提供的 H.264 编码器可能不同。
+
+```bash
+sudo apt install gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base \
+                 gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly
+```
+
+**首次连接**
+
+1. 从应用菜单启动「邻桌」，或在终端运行 `linzhuo`。启动器打开本机浏览器；也可以复制终端显示的完整本机地址。
+2. Linux 控制其他电脑时，在对端开启被控并复制本机配对链接，在 Linux 页面粘贴后连接。其他电脑控制 Linux 时，在 Linux 页面点击「开启被控」，将生成的 `lanremote://` 链接交给允许控制此机的人。Windows、macOS 和 Linux 主控均可粘贴该链接。
+3. 点击「暂停被控」或在启动终端按 `Ctrl+C` 即可停止共享并使链接失效。关闭浏览器标签页后，终端中的程序会继续运行。Linux 当前采用手动配对，Linux 被控端暂未集成跨机剪贴板、文件传输、远程麦克风或在线升级。
+
+**验证范围**
+
+Ubuntu 26.04.1 LTS x86-64 虚拟机已验证 DEB 安装和双向使用。作为主控端，Firefox 161.0.1（Ubuntu 默认的 Snap 渠道）和 Firefox 160（Mozilla DEB）均在启用 OpenH264 后通过 WebRTC 解码了 H.264 画面，远端窗口收到鼠标点击和按键后，变化的画面传回浏览器。作为被控端，GNOME 50 在本机弹窗授权后共享了真实 Wayland 桌面。1920×1080 显示器设为 200% 缩放时，接收端正确解码 1280×720 画面，鼠标在屏幕不同位置命中目标。
+
+其他环境中，x86-64 版已在 Ubuntu 24.04.5 用户空间验证 DEB 安装及启动，在 Alpine 3.22 虚拟桌面验证 X11 键鼠、WebRTC 画面传输和系统音频回传。KDE Plasma 6.3 已验证系统授权框，完整画面传输仍待验证。其他四种 CPU 架构已完成交叉编译与包内容校验。
+
+### 鸿蒙兼容性
+
+HarmonyOS 原生应用需要单独适配。主控端可以复用邻桌的 WebRTC 会话界面，另需在鸿蒙端实现本地配对信令、证书指纹校验，并验证 ArkWeb 对 H.264 与数据通道的支持。当前页面依赖本机服务，直接在鸿蒙浏览器中打开另一台电脑的本机地址无法使用。[华为 ArkWeb 文档](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/web-component-overview/)
+
+鸿蒙电脑被控端可以用 AVScreenCapture 获取授权后的屏幕码流。华为从 API 26.0.0 起为 PC / 二合一设备提供键鼠模拟接口，需要申请 `ohos.permission.CONTROL_DEVICE` 并由用户手动授权。手机和平板的整机键鼠控制不能沿用此接口。目前没有邻桌鸿蒙安装包或真机验证结果。[华为屏幕捕获接口](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/capi-avscreencapture/) · [输入事件注入](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/js-apis-inputeventclient/) · [受限权限](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/restricted-permissions/)
+
 ### 常用快捷键
 
 | 快捷键 | 作用 |
 | --- | --- |
 | `F11` | 切换原生极简全屏（`Esc` 保留在远端会话内使用） |
 | `F8` | 释放当前远控键鼠焦点 |
-| `Ctrl+C` / `Ctrl+V`（Mac 为 `Cmd+C/V`） | 跨设备双向复制粘贴文本与文件（最高 512 MiB） |
+| 默认键位下，Mac 控 Win 用 `Ctrl+C/V`，Win 控 Mac 用 `Win+C/V` | 跨设备双向复制粘贴文本与文件（最高 512 MiB） |
 | `Ctrl+Alt+M` | 开关主控端到被控端的远程麦克风语音输入 |
 | `Ctrl+Alt+←` / `Ctrl+Alt+→` | 多台远控设备间无缝切换（可在设置中自定义） |
 | `Ctrl+Alt+End` | 向 Windows 无人值守被控端发送 `Ctrl+Alt+Del` |
@@ -70,7 +136,7 @@
 除桌面版外，也支持无界面命令行运行（监听默认 TCP/UDP `48731`，可用 `--listen` 指定网卡与端口）：
 
 ```bash
-# 被控端（终端会输出一次性配对链接）
+# 被控端（终端会输出配对链接，停止本次共享后失效）
 lanremote host
 
 # 主控端（在本机浏览器打开终端提示的 127.0.0.1 地址并粘贴配对链接）
@@ -94,6 +160,11 @@ go build ./cmd/lanremote
 - **构建 macOS 通用版（`.app` / `.dmg`）**：
   ```bash
   ./scripts/build-macos.sh --version 0.8.8
+  ```
+- **构建 Linux 开发包**（Bash、Go、GNU tar 与 gzip）。在仓库根目录运行；默认构建宿主机架构的便携包。安装 nFPM 后加 `--native` 可同时生成带应用菜单入口的 DEB 和 RPM。产物写入 `dist/`，可用 `OUT_DIR` 指定目录。
+  ```bash
+  bash scripts/build-linux.sh
+  GOARCH=arm64 VERSION=0.0.0-dev bash scripts/build-linux.sh --native
   ```
 - **构建官网静态站点**（位于 `website/`，需 Python `fonttools`、`brotli`、`Pillow`）：
   ```powershell

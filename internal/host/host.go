@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -31,21 +32,27 @@ import (
 	"lanremote/internal/transfer"
 )
 
+// DefaultPort carries both TLS signaling and WebRTC media on the host.
+const DefaultPort uint16 = 48731
+
 type Options struct {
 	Listen  netip.AddrPort
 	FFmpeg  string
 	Encoder string
 
-	approvals  bool
-	downloads  string
-	deviceName string
-	peers      func() []diag.PeerInfo
-	updater    func() UpdateController
-	audio      audioCaptureFunc
-	mic        micStartFunc
-	routing    func() func()
-	onSession  func(connected bool, problem string)
-	onRename   func(custom string) string
+	approvals     bool
+	serviceMode   bool
+	requireInvite bool
+	manualOnly    bool
+	downloads     string
+	deviceName    string
+	peers         func() []diag.PeerInfo
+	updater       func() UpdateController
+	audio         audioCaptureFunc
+	mic           micStartFunc
+	routing       func() func()
+	onSession     func(connected bool, problem string)
+	onRename      func(custom string) string
 }
 
 type inputDevice interface {
@@ -76,16 +83,23 @@ type host struct {
 }
 
 func Serve(ctx context.Context, options Options, output io.Writer, logger *log.Logger) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	ffmpeg, err := exec.LookPath(options.FFmpeg)
-	if err != nil {
+	if err != nil && !usesPortal() {
 		return fmt.Errorf("找不到 FFmpeg。请安装后重试，或用 --ffmpeg 指定可执行文件：%w", err)
 	}
 	options.FFmpeg = ffmpeg
-	device, err := input.New()
+	if usesPortal() {
+		fmt.Fprintln(output, "请在系统共享窗口中确认共享范围，并允许键鼠控制。按 Ctrl+C 可取消。")
+	}
+	device, stream, err := openHostDesktop(ctx, cancel, ffmpeg)
 	if err != nil {
 		return err
 	}
-	return serve(ctx, options, device, capture.Start, logger, func(invite pairing.Invite, _ *host) {
+	defer device.Close()
+	options.manualOnly = runtime.GOOS == "linux"
+	return serve(ctx, options, device, stream, logger, func(invite pairing.Invite, _ *host) {
 		fmt.Fprintf(output, "被控端已启动 %s（TCP 和 UDP）\n把下面的配对链接发给自己的主控设备。关闭被控端会使链接失效。\n\n%s\n\n按 Ctrl+C 停止远控。\n", invite.Address, invite)
 	})
 }
@@ -102,7 +116,12 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 	address := listener.Addr().(*net.TCPAddr).AddrPort()
 	mux := webrtc.NewICEUDPMux(nil, udp)
 	defer mux.Close()
-	invite, cert, err := pairing.New(address)
+	createPairing := pairing.New
+	if options.serviceMode {
+		options.requireInvite = true
+		createPairing = getServicePairing
+	}
+	invite, cert, err := createPairing(address)
 	if err != nil {
 		return err
 	}
@@ -172,7 +191,7 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 	}
 	h.audio = options.audio
 	h.routeAudio = options.routing
-	if h.audio == nil && capture.AudioAvailable() {
+	if h.audio == nil && (!options.manualOnly || options.FFmpeg != "") && capture.AudioAvailable() {
 		h.audio = capture.StreamAudio
 		if h.routeAudio == nil {
 			h.routeAudio = capture.PrepareSessionAudio
@@ -181,11 +200,15 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 	routes := http.NewServeMux()
 	routes.HandleFunc("POST /connect", h.connect)
 	routes.HandleFunc("POST /disconnect", h.disconnect)
-	routes.HandleFunc("GET /logs", h.logs)
-	routes.HandleFunc("GET /update", h.getUpdate)
-	routes.HandleFunc("POST /update", h.postUpdate)
-	if options.approvals {
-		routes.HandleFunc("POST /request", h.requestApproval)
+	if !options.manualOnly {
+		routes.HandleFunc("GET /logs", h.logs)
+		routes.HandleFunc("GET /update", h.getUpdate)
+		routes.HandleFunc("POST /update", h.postUpdate)
+	}
+	if options.approvals && !options.manualOnly {
+		if !options.requireInvite {
+			routes.HandleFunc("POST /request", h.requestApproval)
+		}
 		routes.HandleFunc("POST /rename", h.rename)
 		routes.HandleFunc("POST "+transfer.UploadPath, h.upload)
 		routes.HandleFunc("GET "+FileInboxPath, h.fileInbox)
@@ -269,6 +292,17 @@ func tokenEqual(token, expected string) bool {
 
 func pairingExpired(w http.ResponseWriter) {
 	signaling.Error(w, http.StatusUnauthorized, "配对授权已失效，请重新请求连接或复制配对链接")
+}
+
+// Administrative operations require the host owner's pairing capability.
+// A short-lived grant for ordinary screen sharing doesn't authorize them.
+func (h *host) ownerRequest(w http.ResponseWriter, r *http.Request) (netip.Addr, bool) {
+	source, ok := localRequester(w, r)
+	if ok && !tokenEqual(bearer(r), h.invite.Token) {
+		signaling.Error(w, http.StatusUnauthorized, "此操作需要机主提供的配对链接")
+		return netip.Addr{}, false
+	}
+	return source, ok
 }
 
 func (h *host) connect(w http.ResponseWriter, r *http.Request) {

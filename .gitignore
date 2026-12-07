@@ -1,7 +1,7 @@
 /dist/
-lanremote-desktop
+/lanremote-desktop
 lanremote-desktop.exe
-lanremote
+/lanremote
 lanremote.exe
 *.test.exe
 /cmd/lanremote-desktop/rsrc_windows_*.syso

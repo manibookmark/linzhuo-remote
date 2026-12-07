@@ -1,5 +1,6 @@
 param(
-    [string]$Output = 'dist/linzhuo-website'
+    [string]$Output = 'dist/linzhuo-website',
+    [string]$MirrorOutput = 'dist/linzhuo-mirror'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,3 +43,8 @@ foreach ($oldAsset in 'Yongle-SCCommon.woff2', 'linzhuo-logo.png') {
     [IO.File]::Delete((Join-Path $siteAssets $oldAsset))
 }
 Get-Item -LiteralPath (Join-Path $outputPath 'index.html')
+
+$mirrorPath = [IO.Path]::GetFullPath($MirrorOutput)
+New-Item -ItemType Directory -Path $mirrorPath -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'mirror/index.html') -Destination $mirrorPath
+Get-Item -LiteralPath (Join-Path $mirrorPath 'index.html')

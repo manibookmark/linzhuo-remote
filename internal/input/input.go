@@ -28,6 +28,7 @@ type Controller struct {
 	native  nativeInput
 	keys    map[string]bool
 	buttons [3]bool
+	closed  bool
 }
 
 // New prepares keyboard and mouse input for the current desktop session.
@@ -44,6 +45,9 @@ func (c *Controller) Apply(event Event) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if c.closed {
+		return errors.New("input controller is closed")
+	}
 	switch event.Type {
 	case "move":
 		if !validPosition(event) {
@@ -102,7 +106,23 @@ func (c *Controller) Apply(event Event) error {
 func (c *Controller) ReleaseAll() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.closed {
+		_ = c.releaseAll()
+	}
+}
+
+// Close releases held input and any connection owned by this controller.
+func (c *Controller) Close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
 	_ = c.releaseAll()
+	if closer, ok := any(&c.native).(interface{ close() }); ok {
+		closer.close()
+	}
+	c.closed = true
 }
 
 func (c *Controller) releaseAll() error {

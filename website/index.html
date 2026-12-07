@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="邻桌 Linzhuo 是 MIT 开源的 Windows 与 macOS 纯局域网远控软件。免账号、不经云端中转，自动发现附近电脑，支持 4K60 硬件零拷贝编码、多机快切、双向语音、跨设备复制文件、无头虚拟屏与 Win/Mac 跨系统键鼠映射。">
+  <meta name="description" content="邻桌 Linzhuo 是 MIT 开源的局域网远控软件，支持 Windows、macOS 和 Linux。下载 v0.9.0，了解 Ubuntu 桌面安装、Wayland 授权和跨平台连接。">
   <meta name="theme-color" content="#f5f8ff">
   <meta property="og:title" content="邻桌 Linzhuo · 开源局域网远控">
-  <meta property="og:description" content="免账号、纯局域网直连的 Windows / macOS 开源远控。支持 4K60 零拷贝硬编、多机快切、双向语音与跨系统键鼠映射。">
+  <meta property="og:description" content="在 Windows、macOS 和 Linux 之间通过局域网传输画面和键鼠。Ubuntu 26.04.1 LTS 已验证 GNOME Wayland 桌面共享与浏览器主控。">
   <meta property="og:image" content="https://lz.zj-ai.cn/assets/linzhuo-app-icon.png">
   <meta property="og:url" content="https://lz.zj-ai.cn/">
-  <title>邻桌 Linzhuo · 开源局域网远控（Windows / macOS）</title>
+  <title>邻桌 Linzhuo · 开源局域网远控（Windows / macOS / Linux）</title>
   <link rel="canonical" href="https://lz.zj-ai.cn/">
   <link rel="icon" type="image/png" href="./assets/linzhuo-app-icon.png">
   <link rel="stylesheet" href="./styles.css">
@@ -36,17 +36,18 @@
       <div class="hero-copy">
         <p class="category">MIT 开源 · 免账号 · 纯局域网直连</p>
         <h1 id="hero-title">同一个局域网，<br><span>电脑就在邻桌。</span></h1>
-        <p class="hero-description">面向 Windows 与 macOS 的开源局域网远控。不经云端中转、无速率与时长限制，支持 4K60 零拷贝硬编、多机快捷键瞬切、双向语音、跨设备复制文件与 Win/Mac 键位映射。</p>
+        <p class="hero-description">用 Windows、Mac 或 Linux 电脑查看和操作另一台桌面，画面与键鼠在局域网内直传。Windows 与 macOS 还支持 4K60 硬件编码、多机切换、双向语音和跨设备复制文件。</p>
         <div class="hero-actions">
-          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.8.8-windows-x64-setup.exe">下载 Windows 版</a>
-          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.8.8-macos-universal.dmg">下载 macOS 版</a>
-          <a class="button button-secondary" href="https://github.com/manibookmark/linzhuo-remote">查看源代码</a>
+          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-windows-x64-setup.exe">下载 Windows 版</a>
+          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-macos-universal.dmg">下载 macOS 版</a>
+          <a class="button button-secondary" href="#linux">下载 Linux 版</a>
         </div>
         <p class="release-meta">
-          v0.8.8 <span aria-hidden="true">·</span>
-          Windows 10 / 11（64 位）安装版（16 MB） / <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.8.8-windows-x64.exe">绿色单文件版</a> <span aria-hidden="true">·</span>
-          macOS 12+ Apple Silicon &amp; Intel 通用版（31 MB） <span aria-hidden="true">·</span>
-          <a href="https://yl.zj-ai.cn/linzhuo/downloads/SHA256SUMS.txt">SHA-256</a>
+          v0.9.0 <span aria-hidden="true">·</span>
+          Windows 10 / 11 x64（<a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-windows-x64.exe">绿色单文件版</a>）<span aria-hidden="true">·</span>
+          macOS 12+（Apple Silicon 和 Intel）<br>
+          <a href="https://yl.zj-ai.cn/linzhuo/downloads/SHA256SUMS.txt">SHA-256 校验清单</a>
+          <span aria-hidden="true">·</span> <a href="https://github.com/manibookmark/linzhuo-remote">查看源代码</a>
         </p>
       </div>
 
@@ -92,7 +93,7 @@
         <ul class="pillar-grid">
           <li>
             <strong>免账号 · 纯内网直连</strong>
-            <p>UDP 广播自动发现，TLS 证书指纹校验 + WebRTC P2P 直连，画面与文件不出局域网。</p>
+            <p>机主开启被控，主控可从附近设备或配对链接连接。通过 TLS 证书指纹校验建立 WebRTC 直连。</p>
           </li>
           <li>
             <strong>零拷贝硬件加速</strong>
@@ -100,7 +101,7 @@
           </li>
           <li>
             <strong>Win ↔ Mac 顺手互控</strong>
-            <p>内置跨系统键鼠映射，默认对齐 <kbd>Ctrl ↔ Cmd</kbd> 与 <kbd>Alt+Tab</kbd>，支持一键切回物理直通。</p>
+            <p>默认按物理键位控制，支持切换到本机快捷键习惯，保留习惯使用的复制粘贴组合键。</p>
           </li>
           <li>
             <strong>多机桌面级协作</strong>
@@ -110,13 +111,30 @@
       </div>
     </section>
 
+    <section id="linux" class="wrap linux-download" aria-labelledby="linux-title">
+      <div>
+        <h2 id="linux-title">下载 Linux 版</h2>
+        <p>Ubuntu 或 Debian 系统用 <code>dpkg --print-architecture</code> 查看架构，选择对应的 DEB 安装包。</p>
+        <div class="hero-actions">
+          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-linux-amd64.deb">Linux amd64 · DEB</a>
+          <a class="button button-secondary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-linux-arm64.deb">Linux arm64 · DEB</a>
+        </div>
+        <p class="release-meta"><a href="https://yl.zj-ai.cn/linzhuo/#linux">更多架构、RPM 与 tar.gz 便携包</a></p>
+      </div>
+      <div>
+        <h3>Ubuntu 26.04.1 LTS 已实测</h3>
+        <p>在 x86-64 虚拟机的 GNOME 50 Wayland 桌面上，已验证系统授权、画面传输和键鼠控制，支持 100%、150% 和 200% 显示缩放。Firefox Snap 启用 OpenH264 后可作为主控端。</p>
+        <p>amd64 适用于 x86-64，arm64 适用于 AArch64。另有 loong64、mips64le 和 riscv64 安装包。除 amd64 外，其他架构均已构建，真机兼容性待实测。</p>
+      </div>
+    </section>
+
     <section id="guide" class="guide" aria-labelledby="guide-title">
       <div class="wrap">
         <h2 id="guide-title">三步连上另一台电脑</h2>
         <ol class="steps">
-          <li><h3>安装并打开邻桌</h3><p>两台 Windows 或 Mac 电脑接入同一局域网（有线与 Wi-Fi 可混用），分别安装并打开「邻桌」。</p></li>
-          <li><h3>选择附近设备</h3><p>主控电脑的「附近设备」会自动列出局域网内的在线主机，点击「连接」（跨网段也可用配对链接直连）。</p></li>
-          <li><h3>同意后即刻操作</h3><p>对方点击「允许」后立即建立直连画面；后续可同时连多台电脑，用快捷键像切标签页一样无缝切换。</p></li>
+          <li><h3>机主开启被控</h3><p>两台电脑接入可互访的局域网，分别打开邻桌。机主在被控电脑上点击「开启被控」。Wayland 桌面会弹出系统授权窗口，机主选择要共享的显示器并允许键鼠控制。</p></li>
+          <li><h3>主控选择电脑</h3><p>在「附近设备」中选择普通局域网主机，开启被控后连接无需机主逐次确认。服务模式使用机主提供的配对链接，在主控端打开「配对链接连接」并粘贴。</p></li>
+          <li><h3>开始远程操作</h3><p>点进远程画面即可操作键鼠。手动配对也可用于连接其他可互访的网段。机主可随时暂停被控，Wayland 还可从系统共享指示器结束授权。</p></li>
         </ol>
       </div>
     </section>
@@ -128,24 +146,28 @@
       </div>
       <dl class="feature-list">
         <div>
+          <dt>Linux 桌面共享</dt>
+          <dd>支持 X11 与提供系统远程桌面门户的 Wayland 会话。Linux 主控在本机浏览器打开，支持接收画面和发送键鼠。Linux 被控端可选回传系统声音。Linux 被控会话暂未提供跨机剪贴板、文件传送或远程麦克风。</dd>
+        </div>
+        <div>
           <dt>低延迟画质与多机快切</dt>
           <dd>Windows 支持 DXGI + NVENC / QSV / AMF 硬件零拷贝编码，macOS 12.3+ 原生支持 ScreenCaptureKit + VideoToolbox 直推 H.264 RTP（最高 4K60），搭配零缓冲 playout-delay、RTX 丢包重传与 2 秒短 GOP 快速恢复。五档画质支持会话中在线切换；按 <kbd>Ctrl+Alt+←/→</kbd>（可自定义）瞬切多台远控主机，切入后台的会话自动暂停采集释放算力与带宽，按 <kbd>F11</kbd> 进入不抢占 <kbd>Esc</kbd> 的原生极简全屏。</dd>
         </div>
         <div>
-          <dt>Win ↔ Mac 键鼠映射</dt>
-          <dd>仅在 Windows 与 macOS 互控时生效，默认启用「快捷键习惯映射」：<kbd>Ctrl ↔ Cmd ⌘</kbd>、<kbd>Win ↔ Control ⌃</kbd>、<kbd>Alt ↔ Option ⌥</kbd>，Windows 控 Mac 时 <kbd>Alt+Tab</kbd> 直接切换 Mac 应用，并特意保留 <kbd>Win+C</kbd> 发送真实 Mac <kbd>⌃C</kbd> 方便终端中断；也可在设置中一键切换「物理键位原样透传」及反转跨系统滚轮方向。</dd>
+          <dt>跨系统键鼠映射</dt>
+          <dd>默认保留 Ctrl 和 Alt。Mac 的 <kbd>Command</kbd>、Windows 的 <kbd>Win</kbd> 与 Ubuntu 的 <kbd>Super</kbd> 互相对应。想在 Mac 控制 Windows 或 Ubuntu 时用 <kbd>Command+C</kbd> 发出 <kbd>Ctrl+C</kbd>，可在设置中选择「快捷键习惯映射」。</dd>
         </div>
         <div>
-          <dt>双向语音与全局剪贴板</dt>
-          <dd>被控电脑的声音从主控电脑播放，切换多机时智能驻留正在发声的音轨并在右上角提示一键交接；主控麦克风默认作为被控电脑语音输入（<kbd>Ctrl+Alt+M</kbd> 随时开关，带防啸叫保护，Windows 一键装 VB-Cable、macOS 一键装 BlackHole 2ch）。支持 <kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd>（Mac 为 <kbd>Cmd+C/V</kbd>）跨设备复制粘贴文本与文件（单文件上限 512 MiB）。</dd>
+          <dt>Win / Mac 双向语音与剪贴板</dt>
+          <dd>被控电脑的声音从主控电脑播放，切换多机时智能驻留正在发声的音轨并在右上角提示一键交接。主控麦克风默认作为被控电脑语音输入（<kbd>Ctrl+Alt+M</kbd> 随时开关，带防啸叫保护，Windows 一键装 VB-Cable、macOS 一键装 BlackHole 2ch）。远程画面内可按当前映射的快捷键跨设备复制粘贴文本与文件（单文件上限 512 MiB）。</dd>
         </div>
         <div>
           <dt>无显示器与无人值守</dt>
-          <dd>Windows 端可选一键开启系统服务（<code>LinzhuoService</code>）与微软 WHQL 签名的 Parsec 虚拟显示器（虚拟屏需 Windows 10 1903+ / Windows 11）：支持无显示器开机免登录、锁屏界面（可发 <kbd>Ctrl+Alt+Del</kbd>）、UAC 管理员弹窗及退出 RDP 后直连，并按主控端最佳分辨率自动拉起虚拟屏、断开后自动卸载。离线设备自动记录网卡地址，支持 Wake-on-LAN 一键远程开机。</dd>
+          <dd>在被控 Windows 上开启无人值守服务（<code>LinzhuoService</code>）后，使用机主提供的配对链接可连接锁屏电脑。若登录要求 <kbd>Ctrl+Alt+Del</kbd>，可从远程画面顶部发送该组合键，再按 Windows 提示登录。服务也支持 UAC 管理员窗口和退出 RDP 后直连。无显示输出的电脑可安装 Parsec 虚拟显示器（需 Windows 10 1903+ 或 Windows 11），连接时按主控端分辨率创建虚拟屏，断开后卸载。离线设备支持 Wake-on-LAN 唤醒。</dd>
         </div>
         <div>
-          <dt>安全校验与同步升级</dt>
-          <dd>关闭窗口自动最小化到系统托盘 / 菜单栏待命。所有官方更新包均经 Ed25519 签名与 SHA-256 双重校验，支持从主控端一键同步升级局域网内全部设备并自动无感重连；设置内建「全网诊断日志」聚合导出，排查网络或帧率波动一目了然。</dd>
+          <dt>Win / Mac 安全校验与同步升级</dt>
+          <dd>关闭窗口自动最小化到系统托盘 / 菜单栏待命。所有官方更新包均经 Ed25519 签名与 SHA-256 双重校验，主控电脑通过机主提供的配对链接连接 Windows 或 Mac 后，可为这些已配对设备同步升级，并在设置的「全网诊断日志」中汇总导出日志。更新后会自动重连。</dd>
         </div>
       </dl>
     </section>
@@ -159,6 +181,14 @@
             <p>确认两台电脑都打开了邻桌，且连接到能互访的同一局域网（自动发现使用 UDP <code>48732</code>）。访客 Wi-Fi 开启 AP 隔离时会阻止设备互访；Windows 提示防火墙访问时，请允许专用网络。跨网段或未自动发现时，可点击首页底栏的「配对链接连接」，直接粘贴对方的 <code>lanremote://</code> 配对链接直连。</p>
           </details>
           <details>
+            <summary>Linux 怎么安装，信创电脑如何选包？</summary>
+            <p>在 Ubuntu 下载目录执行 <code>sudo apt install ./Linzhuo-0.9.0-linux-$(dpkg --print-architecture).deb</code>。统信、麒麟等系统请先核对本机的软件包格式、处理器架构和桌面会话。飞腾、鲲鹏常用 arm64；新旧龙芯使用不同指令集和 ABI，请按发行版匹配。<a href="https://yl.zj-ai.cn/linzhuo/#linux">查看 Linux 包型与架构</a>。</p>
+          </details>
+          <details>
+            <summary>Linux 的 Firefox 提示缺少 H.264 怎么办？</summary>
+            <p>让 Firefox 联网下载 Cisco OpenH264，再到「附加组件和主题 → 插件」确认已启用，重新连接。纯内网使用时可预先准备浏览器和编解码组件。</p>
+          </details>
+          <details>
             <summary>为什么不走云端中转？能跨公网连吗？</summary>
             <p>邻桌专注局域网 / 内网高画质低延迟直连，没有账号体系也不部署中转服务器，从架构上保证你的屏幕画面、剪贴板和文件不经过任何第三方服务器。如果你有跨公网需求，搭配自建组网（如 Tailscale、ZeroTier 或家庭 VPN）后，通过「配对链接连接」同样可以点对点直连。</p>
           </details>
@@ -168,7 +198,7 @@
           </details>
           <details>
             <summary>旧版本如何升级？</summary>
-            <p>运行新版 Windows <code>setup.exe</code> 或 macOS <code>.dmg</code> 可直接覆盖升级。从 v0.3.0 起已支持应用内 Ed25519 签名验证与静默覆盖升级，发现新版本时点击顶栏提示即可更新，并可一键同步升级局域网内的其他受控电脑。</p>
+            <p>运行新版 Windows <code>setup.exe</code> 或 macOS <code>.dmg</code> 可直接覆盖升级。从 v0.3.0 起已支持应用内 Ed25519 签名验证与静默覆盖升级，发现新版本时点击顶栏提示即可更新，也可为本机已通过机主配对链接连接的 Windows 或 Mac 同步升级。Linux 请从下载镜像获取新版安装包。</p>
           </details>
           <details>
             <summary>Mac 版支持哪些功能？首次打开与授权需要注意什么？</summary>

@@ -1,10 +1,10 @@
-//go:build !windows && !darwin
+//go:build !windows && !darwin && !linux
 
 package input
 
 import "errors"
 
-var errUnsupported = errors.New("remote input requires Windows or macOS")
+var errUnsupported = errors.New("remote input is unavailable on this operating system")
 
 type nativeInput struct{}
 

@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"lanremote/internal/netinfo"
 	"lanremote/internal/signaling"
 )
 
@@ -93,6 +94,10 @@ func (h *host) approve(id string, allow bool) error {
 func (h *host) requestApproval(w http.ResponseWriter, r *http.Request) {
 	source, ok := localRequester(w, r)
 	if !ok {
+		return
+	}
+	if h.options.requireInvite || !netinfo.IsDirectLANPeer(h.invite.Address.Addr(), source) {
+		signaling.Error(w, http.StatusForbidden, "此设备需要机主提供的配对链接")
 		return
 	}
 	var request struct {

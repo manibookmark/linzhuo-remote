@@ -25,12 +25,12 @@ const (
 
 // Config limits the encoded size. Capture always covers the selected display.
 type Config struct {
-	FFmpeg      string
-	Encoder     string
-	Display     string
-	Width       int
-	Height      int
-	FPS         int
+	FFmpeg         string
+	Encoder        string
+	Display        string
+	Width          int
+	Height         int
+	FPS            int
 	BitrateKbps    int
 	H264Level      int
 	H264Profile    string
@@ -41,6 +41,7 @@ type Config struct {
 	dxgiAdapter    int
 	dxgiOutput     int
 	dxgiVendorID   uint32
+	x11Size        string
 }
 
 // Start streams RTP until FFmpeg stops, write fails, or the context is canceled.
@@ -53,6 +54,9 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 		return errors.New("capture requires a packet callback")
 	}
 	if err := config.normalize(); err != nil {
+		return err
+	}
+	if err := preparePlatformCapture(&config); err != nil {
 		return err
 	}
 
@@ -119,6 +123,8 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 	}
 	var failures []error
 	preferGDI := false
+	systemCapture := runtime.GOOS == "windows" && IsRunningAsSystem()
+	previousDesktop := ""
 	wakeRetried := false
 	vddResetTried := false
 	var fallbackLease *VirtualDisplayLease
@@ -130,8 +136,15 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 	for ctx.Err() == nil {
 		targetDesktop := ""
 		activeDesk := ""
-		if runtime.GOOS == "windows" && IsRunningAsSystem() {
+		if systemCapture {
 			activeDesk = ActiveInputDesktop()
+			// DXGI can exit before the desktop watcher sees the switch. A GDI
+			// fallback from the previous desktop must not carry over to this one.
+			if captureDesktopChanged(previousDesktop, activeDesk) {
+				preferGDI = false
+				failures = nil
+			}
+			previousDesktop = activeDesk
 			if activeDesk != "" && !strings.EqualFold(activeDesk, "Default") {
 				// Attach FFmpeg to winsta0\Winlogon (or Screen-saver) and try DXGI
 				// ddagrab FIRST: on Windows 10/11, LogonUI (Lock Screen) and UAC
@@ -188,7 +201,7 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 		iterCtx, iterCancel := context.WithCancel(ctx)
 		switchedDesktop := atomic.Bool{}
 		var watchDone chan struct{}
-		if runtime.GOOS == "windows" && IsRunningAsSystem() && activeDesk != "" {
+		if systemCapture {
 			watchDone = make(chan struct{})
 			go func(initial string) {
 				defer close(watchDone)
@@ -200,7 +213,7 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 						return
 					case <-ticker.C:
 						cur := ActiveInputDesktop()
-						if cur != "" && !strings.EqualFold(cur, initial) {
+						if captureDesktopChanged(initial, cur) {
 							slog.Info("active Windows desktop switched, restarting capture seamlessly", "from", initial, "to", cur)
 							switchedDesktop.Store(true)
 							iterCancel()
@@ -246,9 +259,6 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 				return ctx.Err()
 			}
 			if switchedDesktop.Load() {
-				progressed = true
-				preferGDI = false
-				failures = nil
 				break
 			}
 			if started {
@@ -287,6 +297,12 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 		iterCancel()
 		if watchDone != nil {
 			<-watchDone
+			// A short-lived FFmpeg failure can finish between watcher ticks.
+			if switchedDesktop.Load() || captureDesktopChanged(activeDesk, ActiveInputDesktop()) {
+				preferGDI = false
+				failures = nil
+				progressed = true
+			}
 		}
 		if !progressed {
 			if needVDDReset && !vddResetTried {
@@ -358,6 +374,11 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 		}
 	}
 	return ctx.Err()
+}
+
+// Windows can briefly return an empty desktop name during a transition.
+func captureDesktopChanged(previous, current string) bool {
+	return current != "" && !strings.EqualFold(previous, current)
 }
 
 func (c *Config) normalize() error {

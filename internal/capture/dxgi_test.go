@@ -5,6 +5,24 @@ import (
 	"testing"
 )
 
+func TestCaptureDesktopChanged(t *testing.T) {
+	for _, tc := range []struct {
+		before, after string
+		changed       bool
+	}{
+		{"Default", "Winlogon", true},
+		{"Winlogon", "Default", true},
+		{"", "Winlogon", true},
+		{"Winlogon", "", false},
+		{"Default", "default", false},
+		{"", "", false},
+	} {
+		if got := captureDesktopChanged(tc.before, tc.after); got != tc.changed {
+			t.Errorf("captureDesktopChanged(%q, %q) = %t, want %t", tc.before, tc.after, got, tc.changed)
+		}
+	}
+}
+
 func TestSelectDXGIOutputPrefersPrimaryHardwareAcrossAdapters(t *testing.T) {
 	// Simulates a headless RTX 5060 Ti PC where Adapter 0 has no physical monitor
 	// and Parsec/GameViewer Indirect Display Driver exposes Output 0 on Adapter 3.

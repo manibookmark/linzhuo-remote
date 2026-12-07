@@ -20,6 +20,8 @@ func encoderCandidates(platform string) map[string][]encoderSettings {
 		"-preset", "ultrafast", "-tune", "zerolatency", "-x264-params", "repeat-headers=1:scenecut=0",
 	}}
 	switch platform {
+	case "linux":
+		return map[string][]encoderSettings{software.name: {software}}
 	case "windows":
 		nvenc := encoderSettings{name: "h264_nvenc", options: []string{
 			"-preset", "p2", "-tune", "ull", "-zerolatency", "1", "-delay", "0", "-rc-lookahead", "0", "-forced-idr", "1",
@@ -72,6 +74,9 @@ func encoderOrder(platform, requested string) []string {
 	if platform == "windows" {
 		return []string{"h264_nvenc", "h264_qsv", "h264_amf", "libx264"}
 	}
+	if platform == "linux" {
+		return []string{"libx264"}
+	}
 	return []string{"h264_videotoolbox", "libx264"}
 }
 
@@ -119,6 +124,9 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 			}
 			args = append(args, "-filter_complex", graph+"[screen]", "-map", "[screen]")
 		}
+	} else if platform == "linux" {
+		args = append(args, "-filter_threads", "4", "-f", "x11grab", "-framerate", fps,
+			"-video_size", config.x11Size, "-draw_mouse", "1", "-i", config.Display, "-map", "0:v:0", "-vf", scale)
 	} else {
 		pixFmt := "nv12"
 		if encoder.avfCompat {
@@ -165,7 +173,12 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 	default:
 		args = append(args, "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bufsize)
 	}
-	args = append(args, "-fps_mode", "passthrough")
+	if platform == "linux" {
+		// Enterprise and LTS distributions may ship FFmpeg 4.x without -fps_mode.
+		args = append(args, "-vsync", "0")
+	} else {
+		args = append(args, "-fps_mode", "passthrough")
+	}
 	if config.H264Level != 0 {
 		args = append(args, "-level:v", formatH264Level(encoder.name, config.H264Level))
 	}

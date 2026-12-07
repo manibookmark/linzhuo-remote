@@ -2,8 +2,8 @@ const KEYMAP_STORAGE_KEY = "linzhuo.crossOSKeymap.v1";
 const WHEEL_STORAGE_KEY = "linzhuo.crossOSWheelInvert.v1";
 
 export const CROSS_OS_MODES = Object.freeze({
-  habit: "habit",       // Default: Ctrl <-> Cmd across Win <-> Mac (plus Alt+Tab -> Cmd+Tab on Win -> Mac)
-  physical: "physical", // 1:1 physical keys: Win -> Cmd, Alt -> Option, Ctrl -> Control
+  habit: "habit",       // Swap Ctrl and Cmd between a Mac and a Windows or Linux PC.
+  physical: "physical", // Ctrl, Alt/Option and Win/Super/Cmd keep their DOM key codes.
 });
 
 const listeners = new Set();
@@ -17,11 +17,11 @@ export function loadCrossOSKeymap() {
   } catch {
     // Ignore storage errors.
   }
-  return CROSS_OS_MODES.habit;
+  return CROSS_OS_MODES.physical;
 }
 
 export function saveCrossOSKeymap(mode) {
-  const next = mode === CROSS_OS_MODES.physical ? CROSS_OS_MODES.physical : CROSS_OS_MODES.habit;
+  const next = mode === CROSS_OS_MODES.habit ? CROSS_OS_MODES.habit : CROSS_OS_MODES.physical;
   try {
     localStorage.setItem(KEYMAP_STORAGE_KEY, next);
   } catch {
@@ -69,12 +69,33 @@ export function onKeymapChange(listener) {
   return () => listeners.delete(listener);
 }
 
-export function isCrossOSPair(localIsMac, hostOS) {
-  if (!hostOS) {
-    return false;
+export function viewerPlatform() {
+  const native = window.__linzhuoPlatform;
+  if (native === "linux" || native === "windows" || native === "darwin") {
+    return native;
   }
-  const hostIsMac = hostOS === "darwin";
-  return Boolean(localIsMac) !== hostIsMac;
+  const agent = navigator.userAgent || "";
+  if (/android|cros|iphone|ipad|ipod/i.test(agent)) return "";
+  for (const platform of [navigator.userAgentData?.platform, navigator.platform, agent]) {
+    if (/mac|darwin/i.test(platform)) return "darwin";
+    if (/windows|win32|win64/i.test(platform)) return "windows";
+    if (/linux|ubuntu/i.test(platform)) return "linux";
+  }
+  return "";
+}
+
+export function metaKeyLabel(localOS) {
+  switch (localOS) {
+    case "linux": return "Super";
+    case "windows": return "Win";
+    case "darwin": return "Cmd";
+    default: return "Meta";
+  }
+}
+
+export function isMacPCPair(localOS, hostOS) {
+  return (localOS === "darwin" && (hostOS === "windows" || hostOS === "linux"))
+    || (hostOS === "darwin" && (localOS === "windows" || localOS === "linux"));
 }
 
 const HABIT_SWAP = Object.freeze({
@@ -84,41 +105,23 @@ const HABIT_SWAP = Object.freeze({
   MetaRight: "ControlRight",
 });
 
-export function mapCrossOSKeyCode(code, localIsMac, hostOS, mode = loadCrossOSKeymap()) {
-  if (!code || mode !== CROSS_OS_MODES.habit || !isCrossOSPair(localIsMac, hostOS)) {
+export function mapCrossOSKeyCode(code, localOS, hostOS, mode = loadCrossOSKeymap()) {
+  if (!code || mode !== CROSS_OS_MODES.habit || !isMacPCPair(localOS, hostOS)) {
     return code;
   }
   return HABIT_SWAP[code] || code;
 }
 
-export function shouldSwapAltTab(localIsMac, hostOS, mode = loadCrossOSKeymap()) {
-  return mode === CROSS_OS_MODES.habit && !localIsMac && hostOS === "darwin";
+export function shouldSwapAltTab(localOS, hostOS, mode = loadCrossOSKeymap()) {
+  return mode === CROSS_OS_MODES.habit && hostOS === "darwin" && isMacPCPair(localOS, hostOS);
 }
 
-// Determines whether a keydown's modifier combination represents the remote host's
-// clipboard shortcut (Ctrl+C/V on Windows, Cmd+C/V on macOS) under the active keymap.
-export function clipboardModifierMatches(event, localIsMac, hostOS, mode = loadCrossOSKeymap()) {
-  const hostIsMac = hostOS === "darwin";
-  if (localIsMac && hostIsMac) {
-    // Mac -> Mac: Cmd+C/V; preserve Ctrl+C for macOS Terminal SIGINT.
-    return Boolean(event.metaKey && !event.ctrlKey);
-  }
-  if (!localIsMac && !hostIsMac) {
-    // Win -> Win: standard Ctrl+C/V.
-    return Boolean(event.ctrlKey && !event.metaKey);
-  }
-  if (!localIsMac && hostIsMac) {
-    // Win -> Mac:
-    //   habit mode:    Ctrl -> Cmd (Ctrl+C/V syncs clipboard; Win+C stays real Mac Ctrl+C SIGINT!)
-    //   physical mode: Win  -> Cmd (Win+C/V syncs clipboard; Ctrl+C stays real Mac Ctrl+C SIGINT!)
-    return mode === CROSS_OS_MODES.physical
-      ? Boolean(event.metaKey && !event.ctrlKey)
-      : Boolean(event.ctrlKey && !event.metaKey);
-  }
-  // Mac -> Win:
-  //   habit mode:    Cmd -> Ctrl (Cmd+C/V syncs clipboard)
-  //   physical mode: Ctrl -> Ctrl (Ctrl+C/V syncs clipboard)
-  return mode === CROSS_OS_MODES.physical
-    ? Boolean(event.ctrlKey && !event.metaKey)
-    : Boolean(event.metaKey && !event.ctrlKey);
+// Find the local modifier that produces the host's copy/paste shortcut.
+export function clipboardModifier(localOS, hostOS, mode = loadCrossOSKeymap()) {
+  const hostModifier = hostOS === "darwin" ? "MetaLeft" : "ControlLeft";
+  return mapCrossOSKeyCode("ControlLeft", localOS, hostOS, mode) === hostModifier ? "ctrlKey" : "metaKey";
+}
+
+export function clipboardModifierMatches(event, localOS, hostOS, mode = loadCrossOSKeymap()) {
+  return Boolean(event[clipboardModifier(localOS, hostOS, mode)]) && !(event.ctrlKey && event.metaKey);
 }

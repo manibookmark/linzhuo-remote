@@ -35,6 +35,20 @@ func TestLooksVirtual(t *testing.T) {
 	}
 }
 
+func TestDirectLANPeer(t *testing.T) {
+	bound := netip.MustParseAddr("192.168.10.7")
+	lan := Interface{Addr: bound, Link: WiFi, Prefix: netip.MustParsePrefix("192.168.10.0/24")}
+	peer := netip.MustParseAddr("192.168.10.17")
+	if !lan.directlyConnects(bound, peer) || lan.directlyConnects(bound, netip.MustParseAddr("192.168.11.17")) ||
+		lan.directlyConnects(netip.MustParseAddr("10.0.0.7"), peer) {
+		t.Fatal("only the selected interface's directly attached subnet may request a grant")
+	}
+	lan.Link = Virtual
+	if lan.directlyConnects(bound, peer) {
+		t.Fatal("tunnel or virtual interface must require a pairing link")
+	}
+}
+
 func TestLocalInterfacesDoNotPanic(t *testing.T) {
 	for _, i := range Interfaces() {
 		t.Logf("%-40s %-15s %-8s gateway=%v", i.Name, i.Addr, i.Link, i.Gateway)

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Linzhuo
+Name[zh_CN]=邻桌
+Comment=Local network remote desktop
+Comment[zh_CN]=连接局域网电脑或共享当前桌面
+Exec=linzhuo
+Icon=cn.zj-ai.linzhuo
+Terminal=true
+Categories=Network;RemoteAccess;

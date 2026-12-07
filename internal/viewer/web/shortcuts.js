@@ -1,4 +1,5 @@
 import { hasOwn } from "./compat.js";
+import { metaKeyLabel, viewerPlatform } from "./keymap.js";
 
 const STORAGE_KEY = "linzhuo.switchShortcuts.v1";
 
@@ -197,10 +198,9 @@ export function shortcutFromEvent(event) {
     meta: Boolean(event.metaKey),
   };
   if (!validSpec(spec)) {
+    const os = viewerPlatform();
     return {
-      error: isMacShortcutOS()
-        ? "请配合 Ctrl、Option 或 Cmd 键使用（或使用 F1–F12 功能键）"
-        : "请配合 Ctrl、Alt 或 Win 键使用（或使用 F1–F12 功能键）",
+      error: `请配合 Ctrl、${os === "darwin" ? "Option" : "Alt"} 或 ${metaKeyLabel(os)} 键使用（或使用 F1–F12 功能键）`,
     };
   }
   if (codeToVK(code) === 0) {
@@ -225,35 +225,29 @@ export function keyLabel(code) {
   return code;
 }
 
-const isMacShortcutOS = () => window.__linzhuoPlatform === "darwin" || /Mac/i.test(navigator.platform || "");
+function shortcutModifiers(spec) {
+  const os = viewerPlatform();
+  const parts = [];
+  if (spec.ctrl) parts.push("Ctrl");
+  if (spec.alt) parts.push(os === "darwin" ? "Option" : "Alt");
+  if (spec.shift) parts.push("Shift");
+  if (spec.meta) parts.push(metaKeyLabel(os));
+  return parts;
+}
 
 export function formatShortcut(spec) {
   if (!spec) {
     return "";
   }
-  const mac = isMacShortcutOS();
-  const parts = [];
-  if (spec.ctrl) parts.push("Ctrl");
-  if (spec.alt) parts.push(mac ? "Option" : "Alt");
-  if (spec.shift) parts.push("Shift");
-  if (spec.meta) parts.push(mac ? "Cmd" : "Win");
-  parts.push(keyLabel(spec.code));
-  return parts.join("+");
+  return [...shortcutModifiers(spec), keyLabel(spec.code)].join("+");
 }
 
 export function formatShortcutPair(prev, next) {
   if (!prev || !next) {
     return "";
   }
-  const mac = isMacShortcutOS();
   if (prev.ctrl === next.ctrl && prev.alt === next.alt && prev.shift === next.shift && prev.meta === next.meta) {
-    const mods = [];
-    if (prev.ctrl) mods.push("Ctrl");
-    if (prev.alt) mods.push(mac ? "Option" : "Alt");
-    if (prev.shift) mods.push("Shift");
-    if (prev.meta) mods.push(mac ? "Cmd" : "Win");
-    const prefix = mods.length ? mods.join("+") + "+" : "";
-    return `${prefix}${keyLabel(prev.code)}/${keyLabel(next.code)}`;
+    return [...shortcutModifiers(prev), `${keyLabel(prev.code)}/${keyLabel(next.code)}`].join("+");
   }
   return `${formatShortcut(prev)} / ${formatShortcut(next)}`;
 }

@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +31,11 @@ func TestDesktopHostAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, ok := strings.CutPrefix(address.Fragment, "desktop=")
+	prefix := "desktop="
+	if runtime.GOOS == "linux" {
+		prefix = "share="
+	}
+	key, ok := strings.CutPrefix(address.Fragment, prefix)
 	if !ok || len(key) < 20 || address.RawQuery != "" {
 		t.Fatal("desktop key is missing or exposed in the request URL")
 	}
@@ -46,6 +53,8 @@ func TestDesktopHostAPI(t *testing.T) {
 		{name: "desktop stop", method: http.MethodPost, path: "stop", capability: key, requestOrigin: origin, body: "{}", want: http.StatusOK},
 		{name: "invalid start body", method: http.MethodPost, path: "start", capability: key, requestOrigin: origin, body: "null", want: http.StatusBadRequest},
 		{name: "invalid request body", method: http.MethodPost, path: "request", capability: key, requestOrigin: origin, body: "{}", want: http.StatusBadRequest},
+		{name: "unauthorized owner link", method: http.MethodPost, path: "owner-link", requestOrigin: origin, body: "{}", want: http.StatusForbidden},
+		{name: "malformed owner link", method: http.MethodPost, path: "owner-link", capability: key, requestOrigin: origin, body: `{"invite":"invalid"}`, want: http.StatusBadRequest},
 		{name: "unauthorized approve", method: http.MethodPost, path: "approve", requestOrigin: origin, body: `{"id":"some-id","allow":true}`, want: http.StatusForbidden},
 		{name: "detached approve", method: http.MethodPost, path: "approve", capability: key, requestOrigin: origin, body: `{"id":"some-id","allow":false}`, want: http.StatusConflict},
 	}
@@ -64,8 +73,12 @@ func TestDesktopHostAPI(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer response.Body.Close()
-			if response.StatusCode != tc.want {
-				t.Fatalf("status = %s, want %d", response.Status, tc.want)
+			wantStatus := tc.want
+			if runtime.GOOS == "linux" && (tc.path == "request" || tc.path == "approve") {
+				wantStatus = http.StatusNotFound
+			}
+			if response.StatusCode != wantStatus {
+				t.Fatalf("status = %s, want %d", response.Status, wantStatus)
 			}
 			if response.StatusCode == http.StatusOK {
 				var status host.DesktopStatus
@@ -74,6 +87,9 @@ func TestDesktopHostAPI(t *testing.T) {
 				}
 				if !status.Available || status.Name == "" || status.Devices == nil || status.Request != nil {
 					t.Fatalf("unexpected desktop status: %+v", status)
+				}
+				if tc.path == "status" && (status.State != "idle" || status.Invite != "") {
+					t.Fatal("desktop host must stay idle until the local user starts sharing")
 				}
 				if tc.path == "stop" && (status.Invite != "" || status.State != "idle" && status.State != "stopping") {
 					t.Fatalf("desktop stop did not revoke the visible invite: %+v", status)
@@ -109,6 +125,35 @@ func TestCLIHostAPIUnavailable(t *testing.T) {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusNotFound {
 		t.Fatalf("CLI host API returned %s", response.Status)
+	}
+}
+
+func TestManualDesktopControls(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d := &desktopEndpoints{key: "local-test-key", host: host.NewDesktop(ctx), manualOnly: true}
+	defer d.host.Close()
+	server, listener, origin, err := localServer(0, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{"GET", "status", http.StatusOK}, {"POST", "stop", http.StatusOK},
+		{"POST", "request", http.StatusNotFound}, {"POST", "sync-update", http.StatusNotFound},
+	} {
+		req := httptest.NewRequest(tc.method, origin+"/api/host/"+tc.path, strings.NewReader("{}"))
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-LanRemote-Desktop", d.key)
+		response := httptest.NewRecorder()
+		server.Handler.ServeHTTP(response, req)
+		if response.Code != tc.want {
+			t.Errorf("%s %s = %d, want %d", tc.method, tc.path, response.Code, tc.want)
+		}
 	}
 }
 
@@ -197,12 +242,14 @@ func TestWebClipboardShortcutAllPairs(t *testing.T) {
 	if err != nil {
 		t.Skip("node not installed; skipping JS clipboard shortcut runtime check")
 	}
-	webDir, err := filepath.Abs("web")
-	if err != nil {
+	// Ubuntu packages also ship Node versions that require an explicit ESM marker.
+	moduleDir := t.TempDir()
+	if err := os.CopyFS(moduleDir, assets); err != nil {
 		t.Fatal(err)
 	}
-	clipboardURL := (&url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(filepath.Join(webDir, "clipboard.js"))}).String()
-	keymapURL := (&url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(filepath.Join(webDir, "keymap.js"))}).String()
+	if err := os.WriteFile(filepath.Join(moduleDir, "package.json"), []byte(`{"type":"module"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	// Stub browser globals before dynamically importing clipboard.js + keymap.js.
 	script := `
 const store = new Map();
@@ -249,10 +296,14 @@ globalThis.window = {
 };
 globalThis.location = globalThis.window.location;
 globalThis.history = { replaceState: () => {} };
-const { saveCrossOSKeymap } = await import(` + "`" + keymapURL + "`" + `);
+const {
+  viewerPlatform, metaKeyLabel, clipboardModifier, isMacPCPair,
+  loadCrossOSKeymap, mapCrossOSKeyCode, saveCrossOSKeymap, shouldSwapAltTab,
+} = await import("./keymap.js");
+const { DEFAULT_SWITCH_SHORTCUTS, matchesShortcut, formatShortcut } = await import("./shortcuts.js");
 const {
   attachClipboard, readyClipboard, clipboardMessage, clipboardShortcut, noteRemoteClipboardWrite,
-} = await import(` + "`" + clipboardURL + "`" + `);
+} = await import("./clipboard.js");
 
 function assertEq(label, got, want) {
   if (got !== want) {
@@ -261,35 +312,83 @@ function assertEq(label, got, want) {
   }
 }
 
-const cases = [
-  { name: "win->win", local: "windows", host: "windows", mode: "habit", copyEv: { code: "KeyC", ctrlKey: true, metaKey: false }, pasteEv: { code: "KeyV", ctrlKey: true, metaKey: false }, wantAfterCopyPaste: "" },
-  { name: "mac->mac", local: "darwin", host: "darwin", mode: "habit", copyEv: { code: "KeyC", ctrlKey: false, metaKey: true }, pasteEv: { code: "KeyV", ctrlKey: false, metaKey: true }, wantAfterCopyPaste: "" },
-  { name: "win->mac habit", local: "windows", host: "darwin", mode: "habit", copyEv: { code: "KeyC", ctrlKey: true, metaKey: false }, pasteEv: { code: "KeyV", ctrlKey: true, metaKey: false }, wantAfterCopyPaste: "paste-remote" },
-  { name: "win->mac physical", local: "windows", host: "darwin", mode: "physical", copyEv: { code: "KeyC", ctrlKey: false, metaKey: true }, pasteEv: { code: "KeyV", ctrlKey: false, metaKey: true }, wantAfterCopyPaste: "" },
-  { name: "mac->win habit", local: "darwin", host: "windows", mode: "habit", copyEv: { code: "KeyC", ctrlKey: false, metaKey: true }, pasteEv: { code: "KeyV", ctrlKey: false, metaKey: true }, wantAfterCopyPaste: "paste-remote" },
-  { name: "mac->win physical", local: "darwin", host: "windows", mode: "physical", copyEv: { code: "KeyC", ctrlKey: true, metaKey: false }, pasteEv: { code: "KeyV", ctrlKey: true, metaKey: false }, wantAfterCopyPaste: "" },
-];
+assertEq("unset keymap", loadCrossOSKeymap(), "physical");
+store.set("linzhuo.crossOSKeymap.v1", "habit");
+assertEq("existing habit preference", loadCrossOSKeymap(), "habit");
+store.set("linzhuo.crossOSKeymap.v1", "invalid");
+assertEq("invalid keymap", loadCrossOSKeymap(), "physical");
 
-for (const tc of cases) {
-  window.__linzhuoPlatform = tc.local;
-  navigator.platform = tc.local === "darwin" ? "MacIntel" : "Win32";
-  saveCrossOSKeymap(tc.mode);
+// The Ubuntu launcher opens a browser without a native bridge.
+navigator.platform = "Linux x86_64";
+assertEq("native platform takes precedence", viewerPlatform(), "windows");
+delete window.__linzhuoPlatform;
+for (const [platform, want] of [["MacIntel", "darwin"], ["Win32", "windows"], ["GNU/LINUX aarch64", "linux"]]) {
+  navigator.platform = platform;
+  assertEq(platform, viewerPlatform(), want);
+}
+navigator.platform = "Win32";
+navigator.userAgentData = { platform: "Linux" };
+assertEq("browser platform hint", viewerPlatform(), "linux");
+delete navigator.userAgentData;
+navigator.platform = "";
+navigator.userAgent = "Mozilla/5.0 (X11; Ubuntu; Linux x86_64)";
+assertEq("browser UA fallback", viewerPlatform(), "linux");
+delete navigator.userAgent;
+
+function checkPair(local, host, mode) {
+  const name = local + "->" + host + " " + mode;
+  const macPC = (host === "darwin") !== (local === "darwin");
+  const swap = mode === "habit" && macPC;
+  saveCrossOSKeymap(mode);
+  assertEq(name + " cross-platform mapping", isMacPCPair(local, host), macPC);
+  assertEq(name + " Alt+Tab", shouldSwapAltTab(local, host), swap && host === "darwin");
+  for (const side of ["Left", "Right"]) {
+    for (const modifier of ["Control", "Alt", "Meta", "Shift"]) {
+      const target = swap ? ({Control:"Meta", Meta:"Control"}[modifier] || modifier) : modifier;
+      assertEq(name + " " + modifier + side, mapCrossOSKeyCode(modifier + side, local, host), target + side);
+    }
+  }
   const ch = { readyState: "open", send: () => {} };
-  attachClipboard(ch, { name: tc.name });
+  attachClipboard(ch, { name });
   readyClipboard(ch, true);
-  const cap = { type: "capabilities", clipboard: true, clipboardFiles: true, clipboardAnchor: true, hostOS: tc.host };
+  const cap = { type: "capabilities", hostOS: host };
+  if (host !== "linux") cap.clipboard = true;
   clipboardMessage(ch, cap, JSON.stringify(cap));
 
-  assertEq(tc.name + " copy", clipboardShortcut({ altKey: false, shiftKey: false, ...tc.copyEv }), "copy");
-  assertEq(tc.name + " first paste", clipboardShortcut({ altKey: false, shiftKey: false, ...tc.pasteEv }), "paste");
-
-  // Simulate post-remote-copy state (needsLocalCheck=false, hasPendingLocalPaste=false).
+  const meta = (host === "darwin") !== swap;
+  const copy = { code: "KeyC", ctrlKey: !meta, metaKey: meta };
+  const paste = { ...copy, code: "KeyV" };
+  if (local === "linux" && host === "darwin") {
+    const hudKey = clipboardModifier(local, host, mode) === "metaKey" ? metaKeyLabel(local) : "Ctrl";
+    assertEq(name + " clipboard hint", hudKey, mode === "physical" ? "Super" : "Ctrl");
+  }
+  assertEq(name + " copy", clipboardShortcut(copy), cap.clipboard ? "copy" : "");
+  assertEq(name + " other modifier", clipboardShortcut({ code: "KeyC", ctrlKey: meta, metaKey: !meta }), "");
+  assertEq(name + " both modifiers", clipboardShortcut({ code: "KeyC", ctrlKey: true, metaKey: true }), "");
+  assertEq(name + " paste", clipboardShortcut(paste), cap.clipboard ? "paste" : "");
+  if (host === "linux") {
+    for (const code of ["KeyC", "KeyV"]) {
+      assertEq(name + " terminal " + code, clipboardShortcut({ code, ctrlKey: true, shiftKey: true }), "");
+      assertEq(name + " terminal key", mapCrossOSKeyCode(code, local, host), code);
+    }
+  }
   noteRemoteClipboardWrite();
-  assertEq(tc.name + " post-copy paste", clipboardShortcut({ altKey: false, shiftKey: false, ...tc.pasteEv }), tc.wantAfterCopyPaste);
+  assertEq(name + " post-copy paste", clipboardShortcut(paste), cap.clipboard && swap ? "paste-remote" : "");
 }
+const platforms = { linux: "Linux x86_64", windows: "Win32", darwin: "MacIntel" };
+for (const [local, platform] of Object.entries(platforms)) {
+  navigator.platform = platform;
+  for (const host of Object.keys(platforms)) {
+    for (const mode of ["physical", "habit"]) checkPair(viewerPlatform(), host, mode);
+  }
+}
+navigator.platform = platforms.linux;
+assertEq("Ubuntu local switch", matchesShortcut({ code:"ArrowRight", ctrlKey:true, altKey:true }, DEFAULT_SWITCH_SHORTCUTS.next), true);
+assertEq("Ubuntu shortcut label", formatShortcut({ code:"KeyK", meta:true }), "Super+K");
 console.log("ALL_CLIPBOARD_CASES_PASSED");
 `
 	cmd := exec.Command(nodeBin, "--input-type=module", "-e", script)
+	cmd.Dir = filepath.Join(moduleDir, "web")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("clipboard.js shortcut check failed: %v\n%s", err, string(out))

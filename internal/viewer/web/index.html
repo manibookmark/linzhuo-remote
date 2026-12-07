@@ -263,22 +263,18 @@
                   <span class="hud-quality-opt-main">流畅省资源</span>
                   <span class="hud-quality-opt-sub">720p · 30fps · 2.5 Mbps</span>
                 </button>
-                <div id="hud-sas-sep" class="hud-menu-sep" hidden></div>
-                <button id="hud-send-sas" class="hud-quality-opt" type="button" role="menuitem" hidden>
-                  <span class="hud-quality-opt-main">发送 Ctrl+Alt+Del</span>
-                  <span class="hud-quality-opt-sub">唤醒锁屏 / 安全桌面（Ctrl+Alt+End）</span>
-                </button>
               </div>
             </div>
+            <button id="hud-send-sas" class="hud-btn" type="button" title="向 Windows 发送 Ctrl+Alt+Del（Ctrl+Alt+End）" hidden>Ctrl+Alt+Del</button>
           </div>
           <span class="hud-sep" aria-hidden="true"></span>
           <div class="hud-group hud-shortcuts" aria-label="快捷键说明">
             <span id="shortcut-fullscreen" class="hud-shortcut hud-shortcut-action" title="按 F11 或点击切换全屏"><kbd>F11</kbd> <span id="shortcut-fullscreen-label">全屏</span></span>
             <span class="hud-dot" aria-hidden="true">·</span>
             <span id="input-hint" class="hud-shortcut"><kbd>F8</kbd> 释放键鼠</span>
-            <span class="hud-dot" aria-hidden="true">·</span>
-            <span class="hud-shortcut"><kbd id="shortcut-clip-keys">Ctrl+C/V</kbd> 剪贴板与文件</span>
-            <span class="hud-dot" aria-hidden="true">·</span>
+            <span id="shortcut-clip-dot" class="hud-dot" aria-hidden="true" hidden>·</span>
+            <span id="shortcut-clip" class="hud-shortcut" hidden><kbd id="shortcut-clip-keys">Ctrl+C/V</kbd> <span id="shortcut-clip-label">剪贴板</span></span>
+            <span id="shortcut-mic-dot" class="hud-dot" aria-hidden="true">·</span>
             <span id="shortcut-mic" class="hud-shortcut hud-shortcut-action" data-on="false" title="点击或按快捷键开关麦克风语音输入"><kbd id="shortcut-mic-keys">Ctrl+Alt+M</kbd> <span id="shortcut-mic-label">麦克风 关</span></span>
             <span id="shortcut-switch-dot" class="hud-dot" aria-hidden="true" hidden>·</span>
             <span id="shortcut-switch" class="hud-shortcut" hidden><kbd id="shortcut-switch-keys">Ctrl+Alt+←/→</kbd> 切设备</span>
@@ -340,7 +336,7 @@
           <div class="settings-block-head">
             <h3>本机配对链接</h3>
           </div>
-          <p class="section-desc">发给局域网内的信任设备后，对方可直接连入本机。</p>
+          <p class="section-desc">将本机链接复制给信任的设备即可连接。Windows 无人值守服务需要使用机主配对链接。</p>
           <div id="host-link" hidden>
             <label class="sr-only" for="host-invite">本机配对链接</label>
             <div class="link-row">
@@ -408,7 +404,7 @@
           <p id="update-error" class="alert-banner alert-error" role="alert" hidden></p>
           <div class="update-actions">
             <button id="update-action" class="btn-primary" type="button">检查更新</button>
-            <button id="update-sync-all" class="btn-subtle" type="button" hidden>同步更新全部设备</button>
+            <button id="update-sync-all" class="btn-subtle" type="button" hidden>同步更新本机与已配对设备</button>
             <button id="update-reveal" class="btn-subtle" type="button" hidden>打开安装包位置</button>
             <button id="update-manual-download" class="btn-ghost" type="button">官网手动下载</button>
           </div>
@@ -469,45 +465,46 @@
 
         <section id="headless-settings" class="settings-block" aria-labelledby="headless-title">
           <div class="settings-block-head">
-            <h3 id="headless-title">无显示器 / 无人值守模式（仅被控端需要）</h3>
+            <h3 id="headless-title">Windows 锁屏与无人值守</h3>
             <span id="headless-badge" class="version-tag">检测中…</span>
           </div>
-          <p id="headless-status" class="section-desc">当这台电脑没有接物理显示器、需要远程操作任务管理器/管理员窗口、开机或锁屏直接连入，或退出 Windows 远程桌面（RDP）后仍保持可远控时，点击下方一键开启系统服务与虚拟显示器（连接时自动匹配主控端最佳分辨率，断开后自动卸载）。</p>
+          <p id="headless-status" class="section-desc">正在检查这台 Windows 电脑的被控服务和显示器驱动…</p>
           <p id="headless-msg" class="copy-feedback" role="status" hidden></p>
           <div id="headless-actions" class="update-actions">
-            <button id="headless-setup-all" class="btn-primary btn-sm" type="button">一键开启无人值守与虚拟屏</button>
+            <button id="headless-setup-svc" class="btn-primary btn-sm" type="button" hidden>开启无人值守服务</button>
+            <button id="headless-setup-all" class="btn-subtle btn-sm" type="button" hidden>同时开启服务并安装虚拟屏</button>
             <button id="headless-repair-svc" class="btn-subtle btn-sm" type="button" hidden>修复防火墙并重启服务</button>
             <button id="headless-install-vdd" class="btn-subtle btn-sm" type="button" hidden>仅安装虚拟显示器</button>
             <button id="headless-uninstall-svc" class="btn-danger-subtle btn-sm" type="button" hidden>关闭无人值守服务</button>
           </div>
         </section>
 
-        <section id="keymap-settings" class="settings-block" aria-labelledby="keymap-title">
+        <section id="keymap-settings" class="settings-block" aria-labelledby="keymap-title" data-viewer-setting>
           <div class="settings-block-head">
-            <h3 id="keymap-title">跨系统键鼠映射（Win ↔ Mac）</h3>
-            <span id="keymap-mode-tag" class="version-tag">快捷键习惯</span>
+            <h3 id="keymap-title">跨系统键鼠映射</h3>
+            <span id="keymap-mode-tag" class="version-tag">物理键位</span>
           </div>
-          <p class="section-desc">仅在 Windows 与 macOS 互控时生效（同系统互控不受影响），修改后立即生效。</p>
+          <p class="section-desc">Ubuntu 的 Super 通常是键盘上带 Windows 标志的键。Windows 与 Ubuntu 互控时，两种模式都保留 Ctrl、Alt 和 Shift 的原义。</p>
           <div class="keymap-options" role="radiogroup" aria-labelledby="keymap-title">
-            <button id="keymap-mode-habit" class="keymap-opt" type="button" role="radio" data-keymap-mode="habit" aria-checked="true">
-              <span class="keymap-opt-title">快捷键习惯映射（推荐）</span>
-              <span class="keymap-opt-desc">Ctrl ↔ Cmd ⌘，Win ↔ Control ⌃，Alt ↔ Option ⌥；Windows 控 Mac 时支持 Alt+Tab 切应用，复制/粘贴/撤销/全选/保存沿用本机习惯</span>
+            <button id="keymap-mode-physical" class="keymap-opt" type="button" role="radio" data-keymap-mode="physical" aria-checked="true">
+              <span class="keymap-opt-title">物理键位原样映射（默认）</span>
+              <span class="keymap-opt-desc">Mac 的 Control 对应 Ctrl，Option 对应 Alt，Command 对应 Windows 的 Win 或 Ubuntu 的 Super。反向控制也按此对应。</span>
             </button>
-            <button id="keymap-mode-physical" class="keymap-opt" type="button" role="radio" data-keymap-mode="physical" aria-checked="false">
-              <span class="keymap-opt-title">物理键位原样映射</span>
-              <span class="keymap-opt-desc">Win → Cmd ⌘，Alt → Option ⌥，Ctrl → Control ⌃（原样透传，适合终端重度用户）</span>
+            <button id="keymap-mode-habit" class="keymap-opt" type="button" role="radio" data-keymap-mode="habit" aria-checked="false">
+              <span class="keymap-opt-title">快捷键习惯映射</span>
+              <span class="keymap-opt-desc">与 Mac 互控时，用 Command 对应 Ctrl，用 Control 对应 Win 或 Super。Windows 或 Ubuntu 控 Mac 时，传到邻桌的 Alt+Tab 会映射为 Command+Tab。</span>
             </button>
           </div>
           <label class="toggle-row keymap-wheel-row">
             <span class="toggle-copy">
               <strong>反转跨系统滚轮方向</strong>
-              <span>Windows 与 Mac 互控时若感觉滚轮方向相反，开启此项即可反转</span>
+              <span>Mac 与 Windows 或 Ubuntu 互控时，反转发送给对方的滚动方向</span>
             </span>
             <input id="keymap-wheel-invert" type="checkbox">
           </label>
         </section>
 
-        <section id="shortcut-settings" class="settings-block" aria-labelledby="shortcut-title">
+        <section id="shortcut-settings" class="settings-block" aria-labelledby="shortcut-title" data-viewer-setting>
           <div class="settings-block-head">
             <h3 id="shortcut-title">多设备切换快捷键</h3>
             <button id="shortcut-reset" class="link-btn" type="button">恢复默认</button>
@@ -553,7 +550,7 @@
   <div id="logs-backdrop" class="modal-backdrop" hidden>
     <section id="logs-modal" class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="logs-title">
       <div class="modal-header">
-        <h2 id="logs-title">局域网全设备诊断日志</h2>
+        <h2 id="logs-title">本机与已配对设备的诊断日志</h2>
         <button id="close-logs" class="icon-btn" type="button" aria-label="关闭日志">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <line x1="18" y1="6" x2="6" y2="18"></line>

@@ -112,6 +112,12 @@ h1 span { color: var(--blue); }
 .pillar-grid strong { display: block; font-size: 0.98rem; color: var(--ink); margin-bottom: 0.35rem; }
 .pillar-grid p { color: var(--muted); font-size: 0.88rem; line-height: 1.6; }
 
+.linux-download { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr)); align-items: start; gap: 1.5rem 4rem; padding-block: clamp(2.5rem, 5vw, 4rem); }
+.linux-download h3 { color: var(--ink); font-size: 1.15rem; }
+.linux-download p { color: var(--muted); margin-top: 0.65rem; }
+.linux-download .hero-actions { margin-top: 1rem; }
+.linux-download .release-meta a { color: var(--link); }
+
 .guide, .faq { background: var(--soft); border-block: 1px solid var(--line); }
 .guide { padding-block: 3.3rem 3.5rem; }
 h2 { font-size: clamp(1.6rem, 3.2vw, 2.25rem); line-height: 1.2; letter-spacing: -0.023em; }

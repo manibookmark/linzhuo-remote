@@ -1,12 +1,11 @@
 import { randomUUID } from "./compat.js";
 import { desktopKey } from "./host.js";
-import { clipboardModifierMatches, loadCrossOSKeymap } from "./keymap.js";
+import { clipboardModifierMatches, viewerPlatform } from "./keymap.js";
 import { logClient } from "./logs.js";
 
 const feedback = document.querySelector("#clipboard-feedback");
 const sizeLimit = 60 * 1024;
 const encoder = new TextEncoder();
-const isMacClient = () => window.__linzhuoPlatform === "darwin" || /Mac/i.test(navigator.platform || "");
 
 const contexts = new WeakMap();
 let clipboard = null;
@@ -219,7 +218,7 @@ async function pullRemoteFiles(context, job, files) {
       context.hasPendingLocalPaste = false;
       context.anchorId = "";
     }
-    finishCopy(context, job, `已复制 ${result.count || files.length} 个文件到本机剪贴板，按 ${isMacClient() ? "Cmd+V" : "Ctrl+V"} 即可粘贴`);
+    finishCopy(context, job, `已复制 ${result.count || files.length} 个文件到本机剪贴板，按 ${viewerPlatform() === "darwin" ? "Cmd+V" : "Ctrl+V"} 即可粘贴`);
   } catch (error) {
     finishCopy(context, job, error instanceof Error && error.message ? error.message : "拉取远端剪贴板文件失败", true);
   }
@@ -470,7 +469,7 @@ export function clipboardShortcut(event) {
   if (!clipboard?.supported || !clipboard.ready || event.altKey || event.shiftKey) {
     return "";
   }
-  const modifierMatch = clipboardModifierMatches(event, isMacClient(), clipboard.hostOS || "", loadCrossOSKeymap());
+  const modifierMatch = clipboardModifierMatches(event, viewerPlatform(), clipboard.hostOS || "");
   if (!modifierMatch) {
     return "";
   }

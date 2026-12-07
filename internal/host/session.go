@@ -291,8 +291,41 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 		if err := json.Unmarshal(message.Data, &event); err != nil || (pointer && event.Type != "move") {
 			return
 		}
+		if event.Type == "sas" {
+			result := s.requestSAS(capture.IsRunningAsSystem())
+			payload, _ := json.Marshal(result)
+			_ = channel.SendText(string(payload))
+			return
+		}
 		s.handleInput(event, pointer)
 	})
+}
+
+type sasResult struct {
+	Type    string `json:"type"`
+	OK      bool   `json:"ok"`
+	Message string `json:"message"`
+}
+
+func (s *session) requestSAS(serviceMode bool) sasResult {
+	result := sasResult{Type: "sas-result"}
+	if !serviceMode {
+		result.Message = "发送 Ctrl+Alt+Del 需要 Windows 被控端使用无人值守系统服务"
+		return result
+	}
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	if s.ctx.Err() != nil {
+		result.Message = "连接已结束，请重新连接后再试"
+		return result
+	}
+	if err := s.host.input.Apply(input.Event{Type: "sas"}); err != nil {
+		result.Message = err.Error()
+		return result
+	}
+	result.OK = true
+	result.Message = "已向 Windows 提交 Ctrl+Alt+Del，请查看远程画面"
+	return result
 }
 
 type controlMessage struct {

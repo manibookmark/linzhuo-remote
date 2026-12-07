@@ -15,8 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"lanremote/internal/diag"
-	"lanremote/internal/discovery"
 	"lanremote/internal/pairing"
 	"lanremote/internal/signaling"
 	"lanremote/internal/update"
@@ -58,7 +56,7 @@ func (h *host) currentUpdater() UpdateController {
 }
 
 func (h *host) getUpdate(w http.ResponseWriter, r *http.Request) {
-	if _, ok := localRequester(w, r); !ok {
+	if _, ok := h.ownerRequest(w, r); !ok {
 		return
 	}
 	ctrl := h.currentUpdater()
@@ -74,7 +72,7 @@ func (h *host) getUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *host) postUpdate(w http.ResponseWriter, r *http.Request) {
-	source, ok := localRequester(w, r)
+	source, ok := h.ownerRequest(w, r)
 	if !ok {
 		return
 	}
@@ -144,13 +142,13 @@ func (d *Desktop) NotifyUpdating(version string) {
 	}
 }
 
-// QueryPeerUpdates fetches GET /update concurrently from all discovered LAN peers.
+// QueryPeerUpdates fetches update status from hosts paired through owner links.
 func (d *Desktop) QueryPeerUpdates(ctx context.Context) []PeerUpdateResult {
 	return d.syncPeerUpdates(ctx, nil, http.MethodGet, false)
 }
 
 // TriggerPeerUpdates sends POST /update concurrently to the specified peer IDs
-// (or all discovered LAN peers when targetIDs is empty).
+// (or all hosts paired through owner links when targetIDs is empty).
 func (d *Desktop) TriggerPeerUpdates(ctx context.Context, targetIDs []string, install bool) []PeerUpdateResult {
 	return d.syncPeerUpdates(ctx, targetIDs, http.MethodPost, install)
 }
@@ -172,7 +170,7 @@ func (d *Desktop) TriggerLocalServiceUpdate(ctx context.Context) (UpdateStatus, 
 }
 
 func (d *Desktop) syncPeerUpdates(ctx context.Context, targetIDs []string, method string, install bool) []PeerUpdateResult {
-	devices := d.discoveredDevices()
+	devices := d.managementPeers()
 	if len(devices) == 0 {
 		return []PeerUpdateResult{}
 	}
@@ -185,7 +183,7 @@ func (d *Desktop) syncPeerUpdates(ctx context.Context, targetIDs []string, metho
 		}
 	}
 
-	var selected []discovery.Device
+	var selected []managementPeer
 	for _, dev := range devices {
 		if want == nil || want[dev.ID] {
 			selected = append(selected, dev)
@@ -196,20 +194,14 @@ func (d *Desktop) syncPeerUpdates(ctx context.Context, targetIDs []string, metho
 	var wg sync.WaitGroup
 	for i, dev := range selected {
 		wg.Add(1)
-		go func(idx int, device discovery.Device) {
+		go func(idx int, device managementPeer) {
 			defer wg.Done()
 			res := PeerUpdateResult{
 				ID:      device.ID,
 				Name:    device.Name,
 				Address: device.Address,
 			}
-			inv, err := diag.PeerInvite(device.Address, device.Fingerprint)
-			if err != nil {
-				res.Error = err.Error()
-				results[idx] = res
-				return
-			}
-			st, err := FetchPeerUpdate(ctx, inv, method, install)
+			st, err := FetchPeerUpdate(ctx, device.invite, method, install)
 			if err != nil {
 				res.Error = err.Error()
 				results[idx] = res
@@ -246,6 +238,9 @@ func FetchPeerUpdate(ctx context.Context, peer pairing.Invite, method string, in
 	req, err := http.NewRequestWithContext(ctx, method, "https://"+peer.Address.String()+"/update", body)
 	if err != nil {
 		return UpdateStatus{}, err
+	}
+	if peer.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+peer.Token)
 	}
 	if method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/json")

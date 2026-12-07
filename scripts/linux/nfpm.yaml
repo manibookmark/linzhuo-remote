@@ -1,0 +1,52 @@
+name: linzhuo
+arch: ${GOARCH}
+platform: linux
+version: ${VERSION}
+section: net
+priority: optional
+maintainer: Linzhuo contributors
+description: Linzhuo local network remote desktop
+homepage: https://github.com/manibookmark/linzhuo-remote
+license: MIT
+overrides:
+  deb:
+    recommends:
+      - xdg-desktop-portal
+      - python3
+      - libei1
+      - gstreamer1.0-tools
+      - gstreamer1.0-pipewire
+      - gstreamer1.0-plugins-base
+      - gstreamer1.0-plugins-good
+      - gstreamer1.0-plugins-ugly
+    suggests:
+      - ffmpeg
+      - pulseaudio-utils
+contents:
+  - src: linzhuo
+    dst: /usr/bin/linzhuo
+    file_info:
+      mode: 0755
+  - src: lanremote
+    dst: /usr/bin/lanremote
+    file_info:
+      mode: 0755
+  - src: cn.zj-ai.linzhuo.desktop
+    dst: /usr/share/applications/cn.zj-ai.linzhuo.desktop
+    file_info: &data
+      mode: 0644
+  - src: linzhuo-app-icon.png
+    dst: /usr/share/pixmaps/cn.zj-ai.linzhuo.png
+    file_info: *data
+  - src: README.md
+    dst: /usr/share/doc/linzhuo/README.md
+    file_info: *data
+  - src: LICENSE
+    dst: /usr/share/doc/linzhuo/LICENSE
+    file_info: *data
+  - src: THIRD-PARTY-NOTICES.txt
+    dst: /usr/share/doc/linzhuo/THIRD-PARTY-NOTICES.txt
+    file_info: *data
+  - src: OFL-Yongle.txt
+    dst: /usr/share/doc/linzhuo/OFL-Yongle.txt
+    file_info: *data

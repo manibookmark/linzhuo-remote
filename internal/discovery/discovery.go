@@ -82,6 +82,12 @@ func Start(ctx context.Context, local Device) (*Service, error) {
 	return start(ctx, local, Port)
 }
 
+// Listen receives nearby hosts' announcements without publishing a device or
+// opening a remote-control listener on this computer.
+func Listen(ctx context.Context) (*Service, error) {
+	return listen(ctx, Port, netip.Addr{}, announcement{})
+}
+
 // Scan passively listens for LAN discovery announcements for duration without
 // broadcasting its own presence. Used by CLI diagnostics when no desktop app
 // is holding UDP port 48732.
@@ -145,6 +151,10 @@ func start(ctx context.Context, local Device, port int) (*Service, error) {
 	msg := announcement{
 		Protocol: protocol, Version: version, Name: name, Fingerprint: fingerprint, Port: addr.Port(),
 	}
+	return listen(ctx, port, addr.Addr(), msg)
+}
+
+func listen(ctx context.Context, port int, bind netip.Addr, msg announcement) (*Service, error) {
 	listener := net.ListenConfig{Control: listenControl}
 	conn, err := listener.ListenPacket(ctx, "udp4", ":"+strconv.Itoa(port))
 	if err != nil {
@@ -156,11 +166,11 @@ func start(ctx context.Context, local Device, port int) (*Service, error) {
 		cancel:      cancel,
 		done:        make(chan struct{}),
 		announceNow: make(chan struct{}, 1),
-		name:        name,
+		name:        msg.Name,
 		devices:     make(map[string]seenDevice),
 		subnets:     localSubnets(),
 	}
-	go s.run(ctx, addr.Addr(), msg)
+	go s.run(ctx, bind, msg)
 	return s, nil
 }
 
@@ -241,7 +251,7 @@ func (s *Service) run(ctx context.Context, bind netip.Addr, msg announcement) {
 			if ctx.Err() != nil {
 				return
 			}
-			if bind.IsUnspecified() || bind == network.local {
+			if bind.IsValid() && (bind.IsUnspecified() || bind == network.local) {
 				msg.MAC = network.mac
 				packet, err := json.Marshal(msg)
 				if err == nil && len(packet) <= maxPacketSize {

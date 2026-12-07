@@ -3,6 +3,7 @@ package host
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log"
 	"strings"
 	"testing"
@@ -15,6 +16,55 @@ import (
 	"lanremote/internal/input"
 	"lanremote/internal/netinfo"
 )
+
+type sasTestInput struct {
+	testInput
+	err error
+}
+
+func (d *sasTestInput) Apply(event input.Event) error {
+	_ = d.testInput.Apply(event)
+	return d.err
+}
+
+func TestSASRequestRequiresLiveServiceSession(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		service  bool
+		canceled bool
+		inputErr error
+		applied  bool
+		ok       bool
+	}{
+		{name: "user session"},
+		{name: "closed service session", service: true, canceled: true},
+		{name: "policy refused", service: true, inputErr: errors.New("Windows policy refused SAS"), applied: true},
+		{name: "submitted", service: true, applied: true, ok: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+			device := &sasTestInput{testInput: testInput{events: make(chan input.Event, 1)}, err: tc.inputErr}
+			s := &session{ctx: ctx, host: &host{input: device}}
+			got := s.requestSAS(tc.service)
+			if got.Type != "sas-result" || got.OK != tc.ok || got.Message == "" {
+				t.Fatalf("unexpected SAS result: %+v", got)
+			}
+			if tc.inputErr != nil && got.Message != tc.inputErr.Error() {
+				t.Errorf("lost policy feedback: %q", got.Message)
+			}
+			if (len(device.events) == 1) != tc.applied {
+				t.Fatalf("applied %d events, expected SAS submission: %v", len(device.events), tc.applied)
+			}
+			if tc.applied && (<-device.events).Type != "sas" {
+				t.Fatal("wrong input event submitted")
+			}
+		})
+	}
+}
 
 func TestPositionedInputWaitsForReliableControl(t *testing.T) {
 	device := &testInput{events: make(chan input.Event, 8)}

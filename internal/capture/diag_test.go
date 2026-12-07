@@ -38,7 +38,13 @@ func TestDescribeCaptureFailure(t *testing.T) {
 			name: "locked screen or UAC",
 			diag: DesktopDiag{HasSessionIDs: true, SessionID: 1, ConsoleSessionID: 1, Locked: true, DesktopName: "Winlogon"},
 			err:  accessErr,
-			want: "锁屏或系统权限弹窗（UAC）",
+			want: "Windows 锁屏与无人值守",
+		},
+		{
+			name: "secure desktop name unavailable while access is denied",
+			diag: DesktopDiag{HasSessionIDs: true, SessionID: 1, ConsoleSessionID: 1, Locked: true, DesktopError: "Access is denied."},
+			err:  accessErr,
+			want: "检查被控服务是否就绪",
 		},
 		{
 			name: "screen saver",

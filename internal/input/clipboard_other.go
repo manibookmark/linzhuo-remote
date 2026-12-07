@@ -7,7 +7,7 @@ import (
 	"errors"
 )
 
-var errClipboardUnsupported = errors.New("text clipboard requires a Windows host")
+var errClipboardUnsupported = errors.New("clipboard synchronization is unavailable on this host platform")
 
 func (*Controller) ClipboardAvailable() bool                           { return false }
 func (*Controller) ClipboardSeq() uint64                               { return 0 }

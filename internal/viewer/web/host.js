@@ -2,7 +2,7 @@ import { hasOwn, timeoutSignal } from "./compat.js";
 import { displayDeviceName, getDeviceAlias, onAliasesChange, setDeviceAlias } from "./aliases.js";
 import { initializeWake, updateWake } from "./wake.js";
 import { updateTargetShare } from "./file-inbox.js";
-import { initializeUpdates, setNearbyPeerCount, setUpdateBusy } from "./updates.js";
+import { initializeUpdates, setPairedPeerCount, setUpdateBusy } from "./updates.js";
 import { initializeLanLogs, logClient } from "./logs.js";
 import {
   formatShortcut, loadSwitchShortcuts, resetSwitchShortcuts,
@@ -14,7 +14,9 @@ import {
   saveCrossOSKeymap, saveCrossOSWheelInvert,
 } from "./keymap.js";
 
-export const desktopKey = new URLSearchParams(location.hash.slice(1)).get("desktop");
+const launchParams = new URLSearchParams(location.hash.slice(1));
+export const desktopKey = launchParams.get("desktop");
+const shareKey = launchParams.get("share");
 const localBar = document.querySelector("#local-bar");
 const workspaceFooter = document.querySelector("#workspace-footer");
 const cliManualHost = document.querySelector("#cli-manual-host");
@@ -93,6 +95,7 @@ const headlessSection = document.querySelector("#headless-settings");
 const headlessBadge = document.querySelector("#headless-badge");
 const headlessStatus = document.querySelector("#headless-status");
 const headlessMsg = document.querySelector("#headless-msg");
+const headlessSetupSvcBtn = document.querySelector("#headless-setup-svc");
 const headlessSetupAllBtn = document.querySelector("#headless-setup-all");
 const headlessRepairSvcBtn = document.querySelector("#headless-repair-svc");
 const headlessInstallVDDBtn = document.querySelector("#headless-install-vdd");
@@ -221,6 +224,7 @@ function setSettingsOpen(open) {
   if (settingsBackdrop) {
     settingsBackdrop.hidden = !open;
     if (open) {
+      closeSettingsBtn?.focus();
       switchShortcuts = loadSwitchShortcuts();
       renderShortcutControls();
       renderKeymapControls();
@@ -232,6 +236,7 @@ function setSettingsOpen(open) {
       void syncAutoStart();
     } else {
       stopShortcutRecording(true);
+      openSettingsBtn?.focus();
     }
   }
 }
@@ -464,7 +469,6 @@ function updateDevices(next, forceRender = false) {
   }
 
   devices = labeled;
-  setNearbyPeerCount(devices.length);
   const cards = new DocumentFragment();
   for (const device of devices) {
     const item = document.createElement("li");
@@ -527,6 +531,7 @@ function renderIncoming(request) {
 }
 
 function render() {
+  setPairedPeerCount(status.pairedPeerCount);
   const phase = hostAction === "start" ? "starting" : hostAction === "stop" ? "stopping" : status.state;
   const accepting = phase === "waiting" || phase === "connected";
   const name = status.name || "本机";
@@ -579,6 +584,18 @@ function render() {
   }
   showMessage(hostError, hostActionError || status.error);
 
+  if (shareKey) {
+    if (phase === "starting") {
+      startButton.hidden = true;
+      stopButton.hidden = false;
+      stopButton.textContent = "取消开启";
+    }
+    hostLinkEmpty.textContent = phase === "starting"
+      ? status.detail || "正在准备本机桌面共享…"
+      : "开启本机被控后将自动生成配对链接。";
+    showMessage(discoveryError);
+    return;
+  }
   updateDevices(status.devices);
   updateButtons();
   if (deviceCount) {
@@ -592,7 +609,7 @@ function render() {
     ? (rt.phase === "extracting" ? "正在解压视频组件…" : "正在下载 FFmpeg 视频组件…")
     : (phase === "starting" ? "正在查找附近设备…" : "暂未发现附近设备");
   const detail = status.error || (phase === "starting" ? status.detail : "") || (phase === "idle"
-    ? "点击上方「开启被控」后可自动发现局域网设备。"
+    ? "点击「开启被控」后，当前直连局域网的设备可控制本机，无需逐次确认。也可用配对链接连接其他电脑。"
     : "在同一局域网的另一台电脑打开邻桌 Linzhuo 即可自动发现。");
   if (emptyTitle.textContent !== title) {
     emptyTitle.textContent = title;
@@ -763,88 +780,45 @@ function render() {
   if (!macHost && headlessBadge && headlessStatus) {
     const svcRunning = Boolean(status.serviceRunning);
     const svcInstalled = Boolean(status.serviceInstalled);
-    const vddOk = Boolean(status.vddInstalled);
-    const vddInfo = status.vddDetail || "Parsec VDD";
-    const appVer = status.appVersion || "";
-    const svcVer = status.serviceVersion || "";
-    const svcNeedsUpgrade = Boolean(svcRunning && appVer && svcVer !== appVer);
-    if (headlessRepairSvcBtn) {
-      headlessRepairSvcBtn.hidden = !svcRunning;
-      headlessRepairSvcBtn.disabled = headlessBusy;
-      headlessRepairSvcBtn.className = "btn-subtle btn-sm";
-      headlessRepairSvcBtn.textContent = headlessBusy
-        ? "正在同步服务与防火墙…"
-        : (svcNeedsUpgrade ? `立即手动同步服务到 v${appVer}` : "重新刷新防火墙并重启服务");
-    }
-    if (svcRunning && vddOk) {
-      headlessBadge.textContent = svcNeedsUpgrade ? "正在自动同步服务" : "已就绪";
-      headlessBadge.style.color = svcNeedsUpgrade ? "var(--accent-text)" : "var(--success)";
-      headlessStatus.textContent = svcNeedsUpgrade
-        ? `检测到桌面端已更新到 v${appVer}（后台服务当前为 v${svcVer || "旧版"}），正在后台自动同步升级服务并刷新局域网防火墙规则，无需手动操作。`
-        : `无人值守系统服务运行中，且已就绪虚拟显示器（${vddInfo}）。支持开机自启、锁屏输密码、操作任务管理器/UAC 管理员窗口及退出 RDP 后直连；更新时自动同步服务与防火墙，无物理显示器时连接后自动按主控端最佳分辨率创建虚拟屏，断开后自动卸载。`;
-      if (headlessSetupAllBtn) {
-        headlessSetupAllBtn.hidden = true;
-      }
-      if (headlessInstallVDDBtn) {
-        headlessInstallVDDBtn.hidden = true;
-      }
-      if (headlessUninstallSvcBtn) {
-        headlessUninstallSvcBtn.hidden = false;
-        headlessUninstallSvcBtn.disabled = headlessBusy;
-        headlessUninstallSvcBtn.textContent = headlessBusy ? "正在关闭服务…" : "关闭无人值守服务";
-      }
-    } else if (svcRunning && !vddOk) {
-      headlessBadge.textContent = "服务运行中 · 未装虚拟屏";
-      headlessBadge.style.color = "var(--warning)";
-      headlessStatus.textContent = "无人值守系统服务已在后台运行。若这台电脑没有接物理显示器，请点击下方安装微软 WHQL 签名虚拟显示器驱动（505 KB），连接时自动匹配主控端最佳分辨率。";
-      if (headlessSetupAllBtn) {
-        headlessSetupAllBtn.hidden = true;
-      }
-      if (headlessInstallVDDBtn) {
-        headlessInstallVDDBtn.hidden = false;
-        headlessInstallVDDBtn.disabled = headlessBusy;
-        headlessInstallVDDBtn.textContent = headlessBusy ? "正在安装虚拟显示器…" : "一键安装虚拟显示器";
-      }
-      if (headlessUninstallSvcBtn) {
-        headlessUninstallSvcBtn.hidden = false;
-        headlessUninstallSvcBtn.disabled = headlessBusy;
-        headlessUninstallSvcBtn.textContent = headlessBusy ? "正在关闭服务…" : "关闭无人值守服务";
-      }
-    } else if (!svcRunning && vddOk) {
-      headlessBadge.textContent = "虚拟屏已就绪";
-      headlessBadge.style.color = "var(--accent-text)";
-      headlessStatus.textContent = `已检测到虚拟显示器驱动（${vddInfo}）。如需开机免登录、锁屏输密码、远程操作任务管理器/UAC 管理员窗口，或在退出 RDP 后仍可直接远控，建议点击下方开启无人值守系统服务。`;
-      if (headlessSetupAllBtn) {
-        headlessSetupAllBtn.hidden = false;
-        headlessSetupAllBtn.disabled = headlessBusy;
-        headlessSetupAllBtn.textContent = headlessBusy ? "正在开启无人值守服务…" : "开启无人值守系统服务";
-      }
-      if (headlessInstallVDDBtn) {
-        headlessInstallVDDBtn.hidden = true;
-      }
-      if (headlessUninstallSvcBtn) {
-        headlessUninstallSvcBtn.hidden = !svcInstalled;
-        headlessUninstallSvcBtn.disabled = headlessBusy;
-        headlessUninstallSvcBtn.textContent = headlessBusy ? "正在关闭服务…" : "关闭无人值守服务";
+    const vddInstalled = Boolean(status.vddInstalled);
+    const listenerReady = Boolean(status.serviceManaged && accepting && invite);
+    if (svcRunning) {
+      headlessBadge.textContent = listenerReady ? "被控服务已就绪" : "等待被控服务就绪";
+      headlessBadge.style.color = listenerReady ? "var(--success)" : "var(--warning)";
+      headlessStatus.textContent = listenerReady
+        ? "服务已接管本机被控。锁屏时可从主控端重新连接，登录时仍需通过 Windows 身份验证。"
+        : "正在等待系统服务发布可连接的地址。若长时间没有就绪，可修复并重启服务。";
+      if (status.serviceVersion && status.appVersion && status.serviceVersion !== status.appVersion) {
+        headlessStatus.textContent += ` 桌面端版本 v${status.appVersion}，服务版本 v${status.serviceVersion}。`;
       }
     } else {
-      headlessBadge.textContent = "仅被控时需要";
-      headlessBadge.style.color = "var(--muted)";
-      headlessStatus.textContent = "主控电脑无需安装。当这台被控电脑无物理显示器、需要远程操作任务管理器/管理员窗口、开机/锁屏/UAC 远程操作，或退出 RDP 后仍能直连时，点击下方一键安装微软 WHQL 签名虚拟显示器（505 KB）并开启系统服务（在管理员弹窗点一次「是」即可）。连接时按主控屏幕与网络自动匹配最佳分辨率，断开自动卸载。";
-      if (headlessSetupAllBtn) {
-        headlessSetupAllBtn.hidden = false;
-        headlessSetupAllBtn.disabled = headlessBusy;
-        headlessSetupAllBtn.textContent = headlessBusy ? "正在配置无人值守与虚拟屏…" : "一键开启无人值守与虚拟屏";
-      }
-      if (headlessInstallVDDBtn) {
-        headlessInstallVDDBtn.hidden = false;
-        headlessInstallVDDBtn.disabled = headlessBusy;
-        headlessInstallVDDBtn.textContent = headlessBusy ? "正在安装虚拟显示器…" : "仅安装虚拟显示器";
-      }
-      if (headlessUninstallSvcBtn) {
-        headlessUninstallSvcBtn.hidden = !svcInstalled;
-        headlessUninstallSvcBtn.disabled = headlessBusy;
-        headlessUninstallSvcBtn.textContent = headlessBusy ? "正在关闭服务…" : "关闭无人值守服务";
+      headlessBadge.textContent = svcInstalled ? "服务已停止" : "服务未开启";
+      headlessBadge.style.color = svcInstalled ? "var(--warning)" : "var(--muted)";
+      headlessStatus.textContent = "要在 Windows 锁屏后继续使用邻桌，请先在这台被控电脑上开启无人值守服务，并确认管理员授权。";
+    }
+    headlessStatus.textContent += vddInstalled
+      ? " 虚拟显示器驱动已安装。"
+      : " 有实体显示器时只需开启服务。无显示输出时可另装虚拟显示器。";
+    if (headlessSetupSvcBtn) {
+      headlessSetupSvcBtn.hidden = svcRunning;
+      headlessSetupSvcBtn.textContent = svcInstalled ? "启动并修复无人值守服务" : "开启无人值守服务";
+    }
+    if (headlessSetupAllBtn) {
+      headlessSetupAllBtn.hidden = svcRunning || vddInstalled;
+    }
+    if (headlessRepairSvcBtn) {
+      headlessRepairSvcBtn.hidden = !svcRunning;
+      headlessRepairSvcBtn.textContent = "修复并重启无人值守服务";
+    }
+    if (headlessInstallVDDBtn) {
+      headlessInstallVDDBtn.hidden = vddInstalled;
+    }
+    if (headlessUninstallSvcBtn) {
+      headlessUninstallSvcBtn.hidden = !svcInstalled;
+    }
+    for (const button of [headlessSetupSvcBtn, headlessSetupAllBtn, headlessRepairSvcBtn, headlessInstallVDDBtn, headlessUninstallSvcBtn]) {
+      if (button) {
+        button.disabled = headlessBusy;
       }
     }
   }
@@ -853,8 +827,15 @@ function render() {
   updateTargetShare(status, desktopKey);
 }
 
+export async function rememberOwnerLink(invite) {
+  if (desktopKey) {
+    const { count } = await hostRequest("owner-link", { invite }, timeoutSignal(3000));
+    setPairedPeerCount(count);
+  }
+}
+
 async function hostRequest(path, payload, signal) {
-  const headers = { "X-LanRemote-Desktop": desktopKey };
+  const headers = { "X-LanRemote-Desktop": desktopKey || shareKey };
   if (payload) {
     headers["Content-Type"] = "application/json";
   }
@@ -890,7 +871,7 @@ async function refresh() {
     }
   } catch (error) {
     if (version === statusVersion) {
-      showMessage(discoveryError, errorText(error, "无法读取附近设备，请尝试使用配对链接连接。"));
+      showMessage(discoveryError, errorText(error, shareKey ? "无法读取本机共享状态，请确认邻桌正在运行。" : "无法读取附近设备，请尝试使用配对链接连接。"));
     }
   } finally {
     refreshing = false;
@@ -1062,6 +1043,78 @@ async function copyInvite(feedbackTarget = copyFeedback) {
   }
 }
 
+function initializeViewerSettings() {
+  if (!desktopKey) {
+    const title = "键鼠设置";
+    document.querySelector("#settings-title").textContent = title;
+    openSettingsBtn.title = title;
+    openSettingsBtn.setAttribute("aria-label", title);
+    for (const section of settingsBackdrop.querySelectorAll(".settings-block:not([data-viewer-setting])")) {
+      section.hidden = true;
+    }
+  }
+  openSettingsBtn.hidden = false;
+  openSettingsBtn.addEventListener("click", () => setSettingsOpen(true));
+  closeSettingsBtn.addEventListener("click", () => setSettingsOpen(false));
+  settingsBackdrop.addEventListener("click", (event) => {
+    if (event.target === settingsBackdrop) {
+      setSettingsOpen(false);
+    }
+  });
+  for (const btn of keymapModeButtons) {
+    btn.addEventListener("click", () => {
+      saveCrossOSKeymap(btn.dataset.keymapMode);
+      renderKeymapControls();
+    });
+  }
+  keymapWheelInvertToggle?.addEventListener("change", () => {
+    saveCrossOSWheelInvert(keymapWheelInvertToggle.checked);
+    renderKeymapControls();
+  });
+  shortcutPrevBtn?.addEventListener("click", () => beginShortcutRecording("prev"));
+  shortcutNextBtn?.addEventListener("click", () => beginShortcutRecording("next"));
+  shortcutResetBtn?.addEventListener("click", () => {
+    switchShortcuts = resetSwitchShortcuts();
+    stopShortcutRecording(true);
+    renderShortcutControls();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (settingsBackdrop.hidden) {
+      return;
+    }
+    if (event.code === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (recordingSlot) {
+        stopShortcutRecording(true);
+      } else {
+        setSettingsOpen(false);
+      }
+      return;
+    }
+    if (!recordingSlot) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const parsed = shortcutFromEvent(event);
+    if (parsed.ignore) {
+      return;
+    }
+    if (parsed.error) {
+      showMessage(shortcutError, parsed.error);
+      return;
+    }
+    const otherSlot = recordingSlot === "prev" ? "next" : "prev";
+    if (sameShortcut(parsed.spec, switchShortcuts[otherSlot])) {
+      showMessage(shortcutError, "上一个与下一个设备的快捷键不能相同");
+      return;
+    }
+    switchShortcuts = saveSwitchShortcuts({ ...switchShortcuts, [recordingSlot]: parsed.spec });
+    stopShortcutRecording(true);
+  }, true);
+}
+
 export function initializeDesktop(connect, selectConnected = null, options = {}) {
   if (initialized) {
     return;
@@ -1070,27 +1123,30 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
   connectHandler = connect;
   onSelectConnected = selectConnected;
   onDevicesChange = typeof options.onDevicesUpdated === "function" ? options.onDevicesUpdated : null;
+  initializeViewerSettings();
   if (!desktopKey) {
-    // CLI browser mode: place the pairing form directly inline.
+    // Browser clients use the inline pairing form. The Linux launcher also
+    // provides local controls for sharing the screen.
     cliManualHost.hidden = false;
     cliManualHost.append(...manualContent.children);
+    if (shareKey) {
+      localBar.hidden = false;
+      localNameEditBtn.hidden = true;
+      hostSettings.querySelector(".section-desc").textContent =
+        "点击「开启被控」后，只将本机配对链接发给你允许控制这台电脑的人。关闭页面后共享会继续，点击「暂停被控」或在启动终端按 Ctrl+C 即可结束。";
+      startButton.addEventListener("click", () => void changeHost("start"));
+      stopButton.addEventListener("click", () => void changeHost("stop"));
+      copyButton.addEventListener("click", () => void copyInvite());
+      window.addEventListener("pagehide", () => { pageAvailable = false; clearTimeout(timer); });
+      window.addEventListener("pageshow", () => { pageAvailable = true; void refresh(); });
+      void refresh();
+    }
     return;
   }
 
   localBar.hidden = false;
   nearby.hidden = false;
   workspaceFooter.hidden = false;
-  if (openSettingsBtn) {
-    openSettingsBtn.hidden = false;
-  }
-
-  openSettingsBtn?.addEventListener("click", () => setSettingsOpen(true));
-  closeSettingsBtn?.addEventListener("click", () => setSettingsOpen(false));
-  settingsBackdrop?.addEventListener("click", (event) => {
-    if (event.target === settingsBackdrop) {
-      setSettingsOpen(false);
-    }
-  });
 
   openManualBtn?.addEventListener("click", () => setManualOpen(true));
   openManualEmptyBtn?.addEventListener("click", () => setManualOpen(true));
@@ -1141,39 +1197,12 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
   });
 
   document.addEventListener("keydown", (event) => {
-    if (recordingSlot) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.code === "Escape") {
-        stopShortcutRecording(true);
-        return;
-      }
-      const parsed = shortcutFromEvent(event);
-      if (parsed.ignore) {
-        return;
-      }
-      if (parsed.error) {
-        showMessage(shortcutError, parsed.error);
-        return;
-      }
-      const otherSlot = recordingSlot === "prev" ? "next" : "prev";
-      if (sameShortcut(parsed.spec, switchShortcuts[otherSlot])) {
-        showMessage(shortcutError, "上一个与下一个设备的快捷键不能相同");
-        return;
-      }
-      switchShortcuts = saveSwitchShortcuts({ ...switchShortcuts, [recordingSlot]: parsed.spec });
-      stopShortcutRecording(true);
-      return;
-    }
     if (event.key === "Escape") {
       if (localNameEditing) {
         setLocalNameEditing(false);
       }
       if (aliasBackdrop && !aliasBackdrop.hidden) {
         closeAliasModal();
-      }
-      if (settingsBackdrop && !settingsBackdrop.hidden) {
-        setSettingsOpen(false);
       }
       if (manualBackdrop && !manualBackdrop.hidden) {
         setManualOpen(false);
@@ -1243,65 +1272,36 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
       macPermBanner.hidden = true;
     }
   });
-  headlessSetupAllBtn?.addEventListener("click", async () => {
-    if (headlessBusy) {
-      return;
-    }
-    headlessBusy = true;
-    const needVDD = !status.vddInstalled;
-    if (headlessMsg) {
-      headlessMsg.dataset.error = "false";
-      showMessage(headlessMsg, needVDD
-        ? "正在配置虚拟显示器与无人值守系统服务（请在弹出的管理员授权窗口点「是」）…"
-        : "正在启动无人值守系统服务（请在弹出的管理员授权窗口点「是」）…");
-    }
-    render();
-    try {
-      const next = await hostRequest("headless/setup", { installVDD: needVDD, installService: true }, timeoutSignal(95000));
-      updateStatus(next);
-      if (headlessMsg) {
-        headlessMsg.dataset.error = "false";
-        showMessage(headlessMsg, "无人值守系统服务已就绪！现在即使无显示器、退出 RDP 或处于锁屏状态，其他设备也可以直接通过邻桌连接。");
-      }
-    } catch (error) {
-      if (headlessMsg) {
-        headlessMsg.dataset.error = "true";
-        showMessage(headlessMsg, errorText(error, "开启无人值守模式未完成，请确认已同意管理员授权后重试。"));
-      }
-    } finally {
-      headlessBusy = false;
-      render();
-      void refresh();
-    }
-  });
-  headlessRepairSvcBtn?.addEventListener("click", async () => {
+  const setupService = async (installVDD) => {
     if (headlessBusy) {
       return;
     }
     headlessBusy = true;
     if (headlessMsg) {
       headlessMsg.dataset.error = "false";
-      showMessage(headlessMsg, "正在同步无人值守服务程序并放行局域网防火墙规则（请在管理员授权窗口点「是」）…");
+      showMessage(headlessMsg, installVDD
+        ? "正在配置无人值守服务与虚拟显示器，请确认 Windows 管理员授权…"
+        : "正在配置无人值守服务，请确认 Windows 管理员授权…");
     }
     render();
     try {
-      const next = await hostRequest("headless/setup", { installVDD: false, installService: true }, timeoutSignal(95000));
+      const next = await hostRequest("headless/setup", { installVDD, installService: true }, timeoutSignal(95000));
       updateStatus(next);
-      if (headlessMsg) {
-        headlessMsg.dataset.error = "false";
-        showMessage(headlessMsg, "无人值守服务已同步更新，局域网防火墙已放行（支持专用/公用/域网络），现在可以直接远控连接了！");
-      }
+      showMessage(headlessMsg);
     } catch (error) {
       if (headlessMsg) {
         headlessMsg.dataset.error = "true";
-        showMessage(headlessMsg, errorText(error, "修复防火墙或更新服务未完成，请确认管理员授权后重试。"));
+        showMessage(headlessMsg, errorText(error, "配置无人值守服务失败。请确认 Windows 管理员授权后重试。"));
       }
     } finally {
       headlessBusy = false;
       render();
       void refresh();
     }
-  });
+  };
+  headlessSetupSvcBtn?.addEventListener("click", () => setupService(false));
+  headlessSetupAllBtn?.addEventListener("click", () => setupService(true));
+  headlessRepairSvcBtn?.addEventListener("click", () => setupService(false));
   headlessInstallVDDBtn?.addEventListener("click", async () => {
     if (headlessBusy) {
       return;
@@ -1357,25 +1357,6 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
       render();
       void refresh();
     }
-  });
-  shortcutPrevBtn?.addEventListener("click", () => beginShortcutRecording("prev"));
-  shortcutNextBtn?.addEventListener("click", () => beginShortcutRecording("next"));
-  shortcutResetBtn?.addEventListener("click", () => {
-    switchShortcuts = resetSwitchShortcuts();
-    stopShortcutRecording(true);
-    renderShortcutControls();
-  });
-  renderShortcutControls();
-  renderKeymapControls();
-  for (const btn of keymapModeButtons) {
-    btn.addEventListener("click", () => {
-      saveCrossOSKeymap(btn.dataset.keymapMode || CROSS_OS_MODES.habit);
-      renderKeymapControls();
-    });
-  }
-  keymapWheelInvertToggle?.addEventListener("change", () => {
-    saveCrossOSWheelInvert(keymapWheelInvertToggle.checked);
-    renderKeymapControls();
   });
   syncNativeSwitchShortcuts(switchShortcuts);
   window.addEventListener("load", () => syncNativeSwitchShortcuts(switchShortcuts), { once: true });

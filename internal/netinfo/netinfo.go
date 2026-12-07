@@ -25,6 +25,7 @@ const (
 type Interface struct {
 	Name    string
 	Addr    netip.Addr
+	Prefix  netip.Prefix
 	Link    Link
 	Gateway bool
 }
@@ -77,10 +78,29 @@ func genericInterfaces(classify func(name string) Link) []Interface {
 			if err != nil || !prefix.Addr().Is4() || !prefix.Addr().IsPrivate() {
 				continue
 			}
-			result = append(result, Interface{Name: nic.Name, Addr: prefix.Addr(), Link: classify(nic.Name)})
+			result = append(result, Interface{Name: nic.Name, Addr: prefix.Addr(), Prefix: prefix.Masked(), Link: classify(nic.Name)})
 		}
 	}
 	return result
+}
+
+// IsDirectLANPeer checks the current prefix of the physical interface the
+// listener is bound to. A private address on a routed network isn't enough.
+func IsDirectLANPeer(local, remote netip.Addr) bool {
+	if local.IsLoopback() {
+		return remote.IsLoopback()
+	}
+	for _, nic := range Interfaces() {
+		if nic.directlyConnects(local, remote) {
+			return true
+		}
+	}
+	return false
+}
+
+func (nic Interface) directlyConnects(local, peer netip.Addr) bool {
+	return nic.Addr == local && (nic.Link == Wired || nic.Link == WiFi) &&
+		nic.Prefix.Bits() > 0 && nic.Prefix.Contains(peer)
 }
 
 func score(i Interface) int {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"net/http"
 	"os"
 	"runtime"
@@ -21,7 +22,7 @@ import (
 )
 
 func (h *host) logs(w http.ResponseWriter, r *http.Request) {
-	if _, ok := localRequester(w, r); !ok {
+	if _, ok := h.ownerRequest(w, r); !ok {
 		return
 	}
 	mode := diag.NormalizeMode(r.URL.Query().Get("mode"))
@@ -74,13 +75,13 @@ func (h *host) nodeReport(mode string, linesLimit int) diag.NodeReport {
 		ServiceMode: capture.IsRunningAsSystem(),
 		MicDevice:   micDevice,
 		MicProblem:  micProblem,
-		UptimeSec:  diag.UptimeSeconds(),
-		Now:        time.Now().Format(time.RFC3339),
-		LogPath:    diag.LogFile(),
-		Mode:       mode,
-		TotalLines: total,
-		Peers:      peers,
-		Lines:      lines,
+		UptimeSec:   diag.UptimeSeconds(),
+		Now:         time.Now().Format(time.RFC3339),
+		LogPath:     diag.LogFile(),
+		Mode:        mode,
+		TotalLines:  total,
+		Peers:       peers,
+		Lines:       lines,
 	}
 }
 
@@ -109,6 +110,7 @@ func (d *Desktop) syncPeersSnapshot(ctx context.Context, self diag.PeerInfo, sea
 	path := diag.PeersSnapshotPath()
 	d.mu.Lock()
 	svcMode := d.serviceMode
+	invite := d.status.Invite
 	d.mu.Unlock()
 	svcPeersPath := ""
 	svcStatusPath := ""
@@ -122,9 +124,17 @@ func (d *Desktop) syncPeersSnapshot(ctx context.Context, self diag.PeerInfo, sea
 	if path == "" {
 		return
 	}
+	var pairingInstance string
 	pid := os.Getpid()
 	defer diag.RemovePeersSnapshotIfOwner(path, pid)
 	if svcStatusPath != "" {
+		instance, release, err := publishServiceInvite(invite)
+		if err != nil {
+			log.Printf("[service] 无法发布机主配对凭据: %v", err)
+		} else {
+			pairingInstance = instance
+			defer release()
+		}
 		defer func() { _ = os.Remove(svcStatusPath) }()
 	}
 
@@ -140,14 +150,14 @@ func (d *Desktop) syncPeersSnapshot(ctx context.Context, self diag.PeerInfo, sea
 			st := d.status
 			d.mu.Unlock()
 			writeServiceStatusSnapshot(svcStatusPath, ServiceStatusSnapshot{
-				OwnerPID:  pid,
-				Version:   update.BuildVersion,
-				UpdatedAt: time.Now(),
-				State:     st.State,
-				Address:   st.Address,
-				Invite:    st.Invite,
-				Name:      curName,
-				Devices:   devs,
+				PairingInstance: pairingInstance,
+				OwnerPID:        pid,
+				Version:         update.BuildVersion,
+				UpdatedAt:       time.Now(),
+				State:           st.State,
+				Address:         st.Address,
+				Name:            curName,
+				Devices:         devs,
 			})
 		}
 		keyBytes, _ := json.Marshal(struct {
@@ -184,7 +194,7 @@ func (d *Desktop) syncPeersSnapshot(ctx context.Context, self diag.PeerInfo, sea
 	}
 }
 
-// CollectLogs collects diagnostic logs from this device and/or discovered LAN
+// CollectLogs collects diagnostic logs from this device and/or owner-paired LAN
 // peers over fingerprint-pinned TLS. target may be "all" (default), "local",
 // or a specific peer ID / name / IP.
 func (d *Desktop) CollectLogs(ctx context.Context, target, mode string, linesLimit int) []diag.NodeReport {
@@ -197,10 +207,9 @@ func (d *Desktop) CollectLogs(ctx context.Context, target, mode string, linesLim
 
 	d.mu.Lock()
 	var listener *host
-	var search *discovery.Service
 	status := d.status
 	if d.run != nil && d.run.ctx.Err() == nil {
-		listener, search = d.run.host, d.run.search
+		listener = d.run.host
 	}
 	d.mu.Unlock()
 
@@ -235,113 +244,29 @@ func (d *Desktop) CollectLogs(ctx context.Context, target, mode string, linesLim
 		return []diag.NodeReport{localReport}
 	}
 
-	peers := discoveryPeers(search)
-	if len(peers) == 0 {
-		for _, dev := range d.discoveredDevices() {
-			peers = append(peers, diag.PeerInfo{
-				ID:          dev.ID,
-				Name:        dev.Name,
-				Address:     dev.Address,
-				Fingerprint: dev.Fingerprint,
-				MAC:         dev.MAC,
-			})
+	var selected []managementPeer
+	needle := strings.ToLower(target)
+	for _, peer := range d.managementPeers() {
+		if strings.EqualFold(target, "all") || strings.EqualFold(peer.ID, target) ||
+			strings.Contains(strings.ToLower(peer.Name), needle) || strings.Contains(strings.ToLower(peer.Address), needle) {
+			selected = append(selected, peer)
 		}
 	}
-	var selected []diag.PeerInfo
-	if strings.EqualFold(target, "all") {
-		selected = peers
-	} else {
-		needle := strings.ToLower(target)
-		for _, p := range peers {
-			if strings.EqualFold(p.ID, target) ||
-				strings.Contains(strings.ToLower(p.Name), needle) ||
-				strings.Contains(strings.ToLower(p.Address), needle) {
-				selected = append(selected, p)
-			}
-		}
-	}
-
 	remoteReports := make([]diag.NodeReport, len(selected))
-	seenAddr := map[string]bool{localReport.Address: true}
 	var wg sync.WaitGroup
 	for i, peer := range selected {
-		seenAddr[peer.Address] = true
 		wg.Add(1)
-		go func(idx int, p diag.PeerInfo) {
+		go func() {
 			defer wg.Done()
-			inv, err := diag.PeerInvite(p.Address, p.Fingerprint)
+			report, err := diag.FetchPeerLogs(ctx, peer.invite, mode, linesLimit)
 			if err != nil {
-				remoteReports[idx] = diag.NodeReport{
-					Device:  p.Name,
-					Address: p.Address,
-					Mode:    mode,
-					Now:     time.Now().Format(time.RFC3339),
-					Error:   err.Error(),
-				}
-				return
+				report = diag.NodeReport{Device: peer.Name, Address: peer.Address, Mode: mode,
+					Now: time.Now().Format(time.RFC3339), Error: err.Error()}
 			}
-			rep, err := diag.FetchPeerLogs(ctx, inv, mode, linesLimit)
-			if err != nil {
-				remoteReports[idx] = diag.NodeReport{
-					Device:  p.Name,
-					Address: p.Address,
-					Mode:    mode,
-					Now:     time.Now().Format(time.RFC3339),
-					Error:   err.Error(),
-				}
-				return
-			}
-			remoteReports[idx] = rep
-		}(i, peer)
+			remoteReports[i] = report
+		}()
 	}
 	wg.Wait()
-
-	// Transitive 1-hop discovery: if any reachable peer knows another LAN device
-	// that this host did not directly hear over UDP broadcast, fetch its logs too.
-	if strings.EqualFold(target, "all") {
-		var extra []diag.PeerInfo
-		for _, rep := range remoteReports {
-			for _, p := range rep.Peers {
-				if p.Address == "" || p.Fingerprint == "" || seenAddr[p.Address] {
-					continue
-				}
-				seenAddr[p.Address] = true
-				extra = append(extra, p)
-			}
-		}
-		if len(extra) > 0 {
-			extraReports := make([]diag.NodeReport, len(extra))
-			var wg2 sync.WaitGroup
-			for i, peer := range extra {
-				wg2.Add(1)
-				go func(idx int, p diag.PeerInfo) {
-					defer wg2.Done()
-					inv, err := diag.PeerInvite(p.Address, p.Fingerprint)
-					if err != nil {
-						return
-					}
-					rep, err := diag.FetchPeerLogs(ctx, inv, mode, linesLimit)
-					if err != nil {
-						extraReports[idx] = diag.NodeReport{
-							Device:  p.Name,
-							Address: p.Address,
-							Mode:    mode,
-							Now:     time.Now().Format(time.RFC3339),
-							Error:   err.Error(),
-						}
-						return
-					}
-					extraReports[idx] = rep
-				}(i, peer)
-			}
-			wg2.Wait()
-			for _, rep := range extraReports {
-				if rep.Device != "" || rep.Address != "" {
-					remoteReports = append(remoteReports, rep)
-				}
-			}
-		}
-	}
 
 	sort.Slice(remoteReports, func(i, j int) bool {
 		if remoteReports[i].Device == remoteReports[j].Device {

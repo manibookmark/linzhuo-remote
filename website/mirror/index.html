@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="邻桌 Linzhuo v0.9.0 官方下载镜像，提供 Windows、macOS、Linux 安装包、便携包与 SHA-256 校验清单。">
+  <link rel="canonical" href="https://yl.zj-ai.cn/linzhuo/">
+  <title>邻桌 Linzhuo v0.9.0 · 下载镜像</title>
+  <style>
+    :root { font: 100%/1.6 system-ui, "Microsoft YaHei", "PingFang SC", sans-serif; color: #101e38; background: #f5f8ff; }
+    * { box-sizing: border-box; }
+    body { max-width: 53rem; margin: auto; padding: 2rem 1rem; }
+    main { padding: clamp(1.15rem, 4vw, 2.7rem); border: 1px solid #dce5f3; border-radius: .9rem; background: white; }
+    h1, h2, p { margin: 0 0 .5rem; }
+    h1 { font-size: clamp(1.7rem, 4vw, 2.35rem); }
+    h2 { margin-top: 1.75rem; font-size: 1.3rem; }
+    ul { list-style: none; padding: 0; margin: .5rem 0; }
+    li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .2rem .8rem; padding: .65rem 0; border-bottom: 1px solid #dce5f3; }
+    strong, small { display: block; }
+    small, p { color: #505e75; }
+    a { color: #064bbd; text-underline-offset: .22em; }
+    a:focus-visible { outline: 3px solid #2567e0; outline-offset: 2px; }
+    nav, .formats { display: flex; flex-wrap: wrap; gap: .25rem 1rem; align-items: center; }
+    .formats a, nav a { display: inline-flex; align-items: center; min-height: 2.75rem; }
+    code { overflow-wrap: anywhere; }
+    @media (max-width: 30rem) { li { align-items: flex-start; flex-direction: column; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>邻桌 Linzhuo v0.9.0</h1>
+    <p>选择与操作系统、处理器架构对应的软件包。</p>
+    <nav aria-label="下载与校验"><a href="https://lz.zj-ai.cn/">邻桌官网</a><a href="downloads/SHA256SUMS.txt">SHA-256 校验清单</a><a href="https://github.com/manibookmark/linzhuo-remote/releases/tag/v0.9.0">GitHub 发行页</a></nav>
+    <section aria-labelledby="desktop">
+      <h2 id="desktop">Windows 与 macOS</h2>
+      <ul>
+        <li><div><strong>Windows x64</strong><small>Windows 10 / 11，64 位</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.0-windows-x64-setup.exe">Windows 安装版</a><a href="downloads/Linzhuo-0.9.0-windows-x64.exe">绿色单文件版</a></div></li>
+        <li><div><strong>macOS 通用版</strong><small>macOS 12+，Apple Silicon 和 Intel</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.0-macos-universal.dmg">DMG 安装映像</a><a href="downloads/Linzhuo-0.9.0-macos-universal.zip">ZIP 压缩包</a></div></li>
+      </ul>
+    </section>
+    <section aria-labelledby="linux">
+      <h2 id="linux">Linux</h2>
+      <p>Ubuntu 和 Debian 体系可用 <code>dpkg --print-architecture</code> 核对架构并选择 DEB。RPM 体系选择对应的 RPM，手动安装可选择 tar.gz。</p>
+      <ul>
+        <li><div><strong>amd64</strong><small>x86-64 · Intel、AMD、海光、兆芯</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.0-linux-amd64.deb" aria-label="下载 Linux amd64 DEB">DEB</a><a href="downloads/Linzhuo-0.9.0-linux-amd64.rpm" aria-label="下载 Linux amd64 RPM">RPM</a><a href="downloads/Linzhuo-0.9.0-linux-amd64.tar.gz" aria-label="下载 Linux amd64 tar.gz">tar.gz</a></div></li>
+        <li><div><strong>arm64</strong><small>AArch64 · 飞腾、鲲鹏</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.0-linux-arm64.deb" aria-label="下载 Linux arm64 DEB">DEB</a><a href="downloads/Linzhuo-0.9.0-linux-arm64.rpm" aria-label="下载 Linux arm64 RPM">RPM</a><a href="downloads/Linzhuo-0.9.0-linux-arm64.tar.gz" aria-label="下载 Linux arm64 tar.gz">tar.gz</a></div></li>
+        <li><div><strong>loong64</strong><small>上游 LoongArch Linux ABI · 龙芯 3A5000 / 6000</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.0-linux-loong64.deb" aria-label="下载 Linux loong64 DEB">DEB</a><a href="downloads/Linzhuo-0.9.0-linux-loong64.rpm" aria-label="下载 Linux loong64 RPM">RPM</a><a href="downloads/Linzhuo-0.9.0-linux-loong64.tar.gz" aria-label="下载 Linux loong64 tar.gz">tar.gz</a></div></li>
+        <li><div><strong>mips64le</strong><small>小端 MIPS64 · Debian 架构名 mips64el</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.0-linux-mips64le.deb" aria-label="下载 Linux mips64le DEB">DEB</a><a href="downloads/Linzhuo-0.9.0-linux-mips64le.rpm" aria-label="下载 Linux mips64le RPM">RPM</a><a href="downloads/Linzhuo-0.9.0-linux-mips64le.tar.gz" aria-label="下载 Linux mips64le tar.gz">tar.gz</a></div></li>
+        <li><div><strong>riscv64</strong><small>64 位 RISC-V</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.0-linux-riscv64.deb" aria-label="下载 Linux riscv64 DEB">DEB</a><a href="downloads/Linzhuo-0.9.0-linux-riscv64.rpm" aria-label="下载 Linux riscv64 RPM">RPM</a><a href="downloads/Linzhuo-0.9.0-linux-riscv64.tar.gz" aria-label="下载 Linux riscv64 tar.gz">tar.gz</a></div></li>
+      </ul>
+      <p>Ubuntu 26.04.1 LTS 的 amd64 虚拟机已实测 GNOME Wayland 画面共享、键鼠和浏览器主控。其余四种架构已构建安装包，仍待真机验证。统信、麒麟等请按具体发行版与 ABI 选包。</p>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,6 +1,6 @@
 import { timeoutSignal } from "./compat.js";
 import { displayDeviceName, onAliasesChange } from "./aliases.js";
-import { connectDiscoveredDevice, initializeDesktop, setViewerActive } from "./host.js";
+import { connectDiscoveredDevice, desktopKey, initializeDesktop, rememberOwnerLink, setViewerActive } from "./host.js";
 import { logClient } from "./logs.js";
 import {
   attachClipboard, clipboardFocusGained, clipboardFocusLost, clipboardMessage,
@@ -19,8 +19,8 @@ import {
   matchesShortcut, onSwitchShortcutsChange, syncNativeSwitchShortcuts,
 } from "./shortcuts.js";
 import {
-  isCrossOSPair, loadCrossOSKeymap, loadCrossOSWheelInvert,
-  mapCrossOSKeyCode, onKeymapChange, shouldSwapAltTab,
+  clipboardModifier, isMacPCPair, loadCrossOSKeymap, loadCrossOSWheelInvert,
+  mapCrossOSKeyCode, metaKeyLabel, onKeymapChange, shouldSwapAltTab, viewerPlatform,
 } from "./keymap.js";
 
 const workspace = document.querySelector("#workspace");
@@ -59,7 +59,6 @@ const hudQualityBtn = document.querySelector("#hud-quality-btn");
 const hudQualityLabel = document.querySelector("#hud-quality-label");
 const hudQualityPopover = document.querySelector("#hud-quality-popover");
 const hudQualityOptions = [...document.querySelectorAll(".hud-quality-opt[data-preset]")];
-const hudSasSep = document.querySelector("#hud-sas-sep");
 const hudSendSas = document.querySelector("#hud-send-sas");
 
 const PRESET_NAMES = {
@@ -105,9 +104,12 @@ let altTabSwitched = false;
 onKeymapChange(({ mode, wheelInvert }) => {
   crossOSKeymap = mode;
   crossOSWheelInvert = wheelInvert;
+  if (active) {
+    renderCapabilityHints(active);
+  }
 });
 const mouseButtons = [[0, 1], [1, 4], [2, 2]];
-const isMacViewer = () => window.__linzhuoPlatform === "darwin" || /Mac/i.test(navigator.platform || "");
+const localOS = viewerPlatform();
 window.addEventListener("error", (ev) => {
   const detail = ev?.error?.stack || ev?.message || "unknown script error";
   logClient("js-error", String(detail).slice(0, 400), "", "error");
@@ -117,13 +119,8 @@ window.addEventListener("unhandledrejection", (ev) => {
   const detail = reason instanceof Error ? (reason.stack || reason.message) : String(reason || "unhandled rejection");
   logClient("js-error", String(detail).slice(0, 400), "", "error");
 });
-if (isMacViewer()) {
-  if (shortcutClipKeys) {
-    shortcutClipKeys.textContent = "Cmd+C/V";
-  }
-  if (shortcutMicKeys) {
-    shortcutMicKeys.textContent = "Ctrl+Option+M";
-  }
+if (localOS === "darwin" && shortcutMicKeys) {
+  shortcutMicKeys.textContent = "Ctrl+Option+M";
 }
 
 const fullscreen = makeFullscreen({
@@ -319,6 +316,23 @@ function renderMicHint() {
   shortcutMicLabel.textContent = on ? (live ? "麦克风 开" : "麦克风 开·未就绪") : "麦克风 关";
   shortcutMic.dataset.on = String(on);
   shortcutMic.dataset.live = String(live);
+}
+
+function renderCapabilityHints(session) {
+  hudSendSas.hidden = !session.serviceMode && session.hostOS !== "windows";
+  hudSendSas.title = session.serviceMode
+    ? "向 Windows 发送 Ctrl+Alt+Del（Ctrl+Alt+End）"
+    : "查看如何在被控 Windows 上开启锁屏登录";
+  const clipboard = session.clipboardSupported === true;
+  const copyModifier = clipboardModifier(localOS, session.hostOS, crossOSKeymap);
+  shortcutClipKeys.textContent = (copyModifier === "ctrlKey" ? "Ctrl" : metaKeyLabel(localOS)) + "+C/V";
+  document.querySelector("#shortcut-clip").hidden = !clipboard;
+  document.querySelector("#shortcut-clip-dot").hidden = !clipboard;
+  document.querySelector("#shortcut-clip-label").textContent =
+    session.clipboardFilesSupported && desktopKey ? "剪贴板与文件" : "文本剪贴板";
+  const micUnavailable = session.hostOS === "linux" && !session.micSupported;
+  shortcutMic.hidden = micUnavailable;
+  document.querySelector("#shortcut-mic-dot").hidden = micUnavailable;
 }
 
 function refreshSessionStatus(session) {
@@ -543,13 +557,6 @@ function renderQualityHud(session) {
   for (const opt of hudQualityOptions) {
     opt.setAttribute("aria-checked", String(opt.dataset.preset === key));
   }
-  const canSas = Boolean(session?.serviceMode);
-  if (hudSasSep) {
-    hudSasSep.hidden = !canSas;
-  }
-  if (hudSendSas) {
-    hudSendSas.hidden = !canSas;
-  }
 }
 
 function sendSas(session) {
@@ -559,14 +566,14 @@ function sendSas(session) {
     return;
   }
   if (!session.serviceMode) {
-    showSwitchToast("对方未开启无人值守系统服务，无法发送 Ctrl+Alt+Del", true);
+    showSwitchToast("当前连接使用普通桌面。请在被控 Windows 的「设置 → Windows 锁屏与无人值守」开启服务后重新连接。", true);
     return;
   }
-  send(session.control, { type: "release" });
-  pressedKeys.clear();
+  releaseInput();
   if (send(session.control, { type: "sas" })) {
     logClient("input", "sent Ctrl+Alt+Del (SAS)", session.name);
-    showSwitchToast("已向远程电脑发送 Ctrl+Alt+Del");
+    showSwitchToast("已向被控端发出 Ctrl+Alt+Del 请求");
+    captureInput();
   } else {
     showSwitchToast("发送 Ctrl+Alt+Del 失败", true);
   }
@@ -681,6 +688,7 @@ function activateSession(session) {
     }
   }
   active = session;
+  renderCapabilityHints(session);
   workspace.hidden = true;
   remote.hidden = false;
   document.body.dataset.remote = "true";
@@ -1100,6 +1108,8 @@ function monitorSession(session) {
         );
       } else if (message.type === "error" && typeof message.message === "string") {
         endSession(session, message.message, true, false);
+      } else if (message.type === "sas-result" && typeof message.message === "string" && active === session) {
+        showSwitchToast(message.message, message.ok !== true);
       } else if (message.type === "audio-error") {
         audioError(session, message.message);
       } else if (message.type === "mic-error") {
@@ -1138,8 +1148,12 @@ function monitorSession(session) {
           session.positionedWheel = message.positionedWheel === true;
           session.filesSupported = message.files === true;
           session.fileReceiveSupported = message.fileReceive === true;
+          session.clipboardSupported = message.clipboard === true;
+          session.clipboardFilesSupported = message.clipboardFiles === true;
+          session.micSupported = message.mic === true;
           syncSessionVisibility();
           if (active === session) {
+            renderCapabilityHints(session);
             renderQualityHud(session);
             updateFiles(session, { supported: session.filesSupported });
             updateInbox(session, { supported: session.fileReceiveSupported });
@@ -1316,6 +1330,9 @@ async function connect(invite, preset, meta = {}) {
       });
       const h264Only = h264WithRtx.filter((codec) => codec.mimeType.toLowerCase() === "video/h264");
       if (!h264Only.length) {
+        if (navigator.userAgent.includes("Firefox/")) {
+          throw new Error("Firefox 尚未提供 WebRTC H.264 解码。请联网，在「附加组件和主题 → 插件」中确认 OpenH264 已安装并启用，再重新连接。");
+        }
         throw new Error("当前浏览器没有 H.264 解码能力，请换用 Chrome、Edge 或 Safari");
       }
       try {
@@ -1369,6 +1386,9 @@ async function connect(invite, preset, meta = {}) {
       return;
     }
     await peer.setRemoteDescription(result.answer);
+    if (meta.ownerLink) {
+      void rememberOwnerLink(invite).catch((error) => showError(error.message));
+    }
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : "连接失败";
     logClient("connect", `failed: ${errMsg}`, session.name, "error");
@@ -1521,7 +1541,7 @@ function sendRemotePasteChord(channel) {
 }
 
 function mapKeyForActiveHost(code) {
-  return mapCrossOSKeyCode(code, isMacViewer(), active?.hostOS || "", crossOSKeymap);
+  return mapCrossOSKeyCode(code, localOS, active?.hostOS || "", crossOSKeymap);
 }
 
 function pressPhysicalKey(code, allowRepeat = false) {
@@ -1537,10 +1557,21 @@ function pressPhysicalKey(code, allowRepeat = false) {
   if (altKeys.has(code)) {
     physicalAlts.add(code);
   }
-  // Windows -> Mac habit mode: Alt+Tab opens macOS Cmd+Tab App Switcher and holds
+  // Clipboard operations temporarily release the remote Ctrl/Cmd. The native
+  // hook can consume a held Win key before the WebView sets event.metaKey.
+  if (!controlKeys.has(code) && !metaKeys.has(code)) {
+    for (const heldCode of [...physicalControls, ...physicalMetas]) {
+      const target = mappedKeys.get(heldCode) || mapKeyForActiveHost(heldCode);
+      mappedKeys.set(heldCode, target);
+      if (!pressedKeys.has(target)) {
+        changeKey(target, true);
+      }
+    }
+  }
+  // Windows/Linux -> Mac habit mode: Alt+Tab opens macOS Cmd+Tab App Switcher and holds
   // Cmd until Alt is released so repeated Tab taps cycle Mac applications smoothly.
   if (code === "Tab" && physicalAlts.size > 0 && physicalControls.size === 0 && physicalMetas.size === 0
-      && shouldSwapAltTab(isMacViewer(), active?.hostOS || "", crossOSKeymap)) {
+      && shouldSwapAltTab(localOS, active?.hostOS || "", crossOSKeymap)) {
     if (!altTabSwitched) {
       for (const altCode of physicalAlts) {
         const sentAlt = mappedKeys.get(altCode) || altCode;
@@ -1612,7 +1643,7 @@ form.addEventListener("submit", (event) => {
     showError("请粘贴被控电脑显示的完整配对链接");
     return;
   }
-  void connect(invite, presetField.value).catch((error) => showError(error.message));
+  void connect(invite, presetField.value, { ownerLink: true }).catch((error) => showError(error.message));
 });
 
 new ResizeObserver(sizePicture).observe(screen);
@@ -1738,7 +1769,7 @@ screen.addEventListener("wheel", (event) => {
     return;
   }
   const scale = [1, 16, screen.clientHeight][event.deltaMode] || 1;
-  const invert = crossOSWheelInvert && isCrossOSPair(isMacViewer(), active?.hostOS || "") ? -1 : 1;
+  const invert = crossOSWheelInvert && isMacPCPair(localOS, active?.hostOS || "") ? -1 : 1;
   const delta = { deltaX: event.deltaX * scale * invert, deltaY: event.deltaY * scale * invert };
   flushDrag();
   if (active.positionedWheel) {
@@ -1838,7 +1869,7 @@ window.addEventListener("keydown", (event) => {
     setQualityMenuOpen(false);
     return;
   }
-  const isMacFullToggle = isMacViewer() && code === "KeyF" && event.ctrlKey && event.metaKey && !event.altKey && !event.shiftKey;
+  const isMacFullToggle = localOS === "darwin" && code === "KeyF" && event.ctrlKey && event.metaKey && !event.altKey && !event.shiftKey;
   if ((code === "F11" || isMacFullToggle) && (canCapture() || fullscreen.active)) {
     event.preventDefault();
     if (!event.repeat) {
@@ -1856,7 +1887,7 @@ window.addEventListener("keydown", (event) => {
     return;
   }
   if (!isShortcutRecording() && sessions.size > 0 && !isEditableTarget(event.target)) {
-    if (code === "KeyM" && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey) {
+    if (!shortcutMic.hidden && code === "KeyM" && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey) {
       event.preventDefault();
       if (!event.repeat) {
         toggleVoiceInput();
@@ -1864,7 +1895,8 @@ window.addEventListener("keydown", (event) => {
       }
       return;
     }
-    if (code === "End" && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey && active) {
+    if (code === "End" && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey
+        && (active?.serviceMode || active?.hostOS === "windows")) {
       event.preventDefault();
       if (!event.repeat) {
         sendSas(active);
@@ -1925,24 +1957,6 @@ window.addEventListener("keydown", (event) => {
   }
   if (clipboardReading()) {
     return;
-  }
-  if (event.ctrlKey && !controlKeys.has(code)) {
-    for (const control of physicalControls) {
-      const target = mappedKeys.get(control) || mapKeyForActiveHost(control);
-      mappedKeys.set(control, target);
-      if (!pressedKeys.has(target)) {
-        changeKey(target, true);
-      }
-    }
-  }
-  if (event.metaKey && !metaKeys.has(code)) {
-    for (const meta of physicalMetas) {
-      const target = mappedKeys.get(meta) || mapKeyForActiveHost(meta);
-      mappedKeys.set(meta, target);
-      if (!pressedKeys.has(target)) {
-        changeKey(target, true);
-      }
-    }
   }
   const allowRepeat = Boolean(event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey);
   pressPhysicalKey(code, allowRepeat);

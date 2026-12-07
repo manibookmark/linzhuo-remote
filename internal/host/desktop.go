@@ -20,7 +20,6 @@ import (
 	"lanremote/internal/capture"
 	"lanremote/internal/diag"
 	"lanremote/internal/discovery"
-	"lanremote/internal/input"
 	"lanremote/internal/netinfo"
 	"lanremote/internal/pairing"
 	"lanremote/internal/update"
@@ -38,43 +37,45 @@ type ServiceBridge interface {
 // by the LocalSystem LinzhuoService agent so a normal user GUI on the same PC
 // can inspect host state and nearby LAN peers without colliding on UDP 48732.
 type ServiceStatusSnapshot struct {
-	OwnerPID  int                `json:"ownerPid"`
-	Version   string             `json:"version,omitempty"`
-	UpdatedAt time.Time          `json:"updatedAt"`
-	State     string             `json:"state"`
-	Address   string             `json:"address,omitempty"`
-	Invite    string             `json:"invite,omitempty"`
-	Name      string             `json:"name"`
-	Devices   []discovery.Device `json:"devices"`
+	PairingInstance string             `json:"pairingInstance,omitempty"`
+	OwnerPID        int                `json:"ownerPid"`
+	Version         string             `json:"version,omitempty"`
+	UpdatedAt       time.Time          `json:"updatedAt"`
+	State           string             `json:"state"`
+	Address         string             `json:"address,omitempty"`
+	Invite          string             `json:"-"` // Read separately using the service owner ACL.
+	Name            string             `json:"name"`
+	Devices         []discovery.Device `json:"devices"`
 }
 
 type DesktopStatus struct {
-	Available        bool                     `json:"available"`
-	State            string                   `json:"state"`
-	AppVersion       string                   `json:"appVersion,omitempty"`
-	Invite           string                   `json:"invite,omitempty"`
-	Error            string                   `json:"error,omitempty"`
-	Detail           string                   `json:"detail,omitempty"`
-	RuntimeProgress  *capture.RuntimeProgress `json:"runtimeProgress,omitempty"`
-	Address          string                   `json:"address,omitempty"`
-	Name             string                   `json:"name"`
-	DefaultName      string                   `json:"defaultName,omitempty"`
-	CustomName       string                   `json:"customName,omitempty"`
-	Devices          []discovery.Device       `json:"devices"`
-	Request          *ApprovalRequest         `json:"request,omitempty"`
-	DiscoveryError   string                   `json:"discoveryError,omitempty"`
-	MicDevice        string                   `json:"micDevice,omitempty"`
-	MicProblem       string                   `json:"micProblem,omitempty"`
-	VDDInstalled     bool                     `json:"vddInstalled"`
-	VDDDetail        string                   `json:"vddDetail,omitempty"`
-	ServiceInstalled        bool   `json:"serviceInstalled"`
-	ServiceRunning          bool   `json:"serviceRunning"`
-	ServiceManaged          bool   `json:"serviceManaged"`
-	ServiceVersion          string `json:"serviceVersion,omitempty"`
-	Platform                       string `json:"platform,omitempty"`
-	ScreenPermission               bool   `json:"screenPermission"`
-	ScreenPermissionPendingRestart bool   `json:"screenPermissionPendingRestart,omitempty"`
-	AccessibilityPermission        bool   `json:"accessibilityPermission"`
+	PairedPeerCount                int                      `json:"pairedPeerCount,omitempty"`
+	Available                      bool                     `json:"available"`
+	State                          string                   `json:"state"`
+	AppVersion                     string                   `json:"appVersion,omitempty"`
+	Invite                         string                   `json:"invite,omitempty"`
+	Error                          string                   `json:"error,omitempty"`
+	Detail                         string                   `json:"detail,omitempty"`
+	RuntimeProgress                *capture.RuntimeProgress `json:"runtimeProgress,omitempty"`
+	Address                        string                   `json:"address,omitempty"`
+	Name                           string                   `json:"name"`
+	DefaultName                    string                   `json:"defaultName,omitempty"`
+	CustomName                     string                   `json:"customName,omitempty"`
+	Devices                        []discovery.Device       `json:"devices"`
+	Request                        *ApprovalRequest         `json:"request,omitempty"`
+	DiscoveryError                 string                   `json:"discoveryError,omitempty"`
+	MicDevice                      string                   `json:"micDevice,omitempty"`
+	MicProblem                     string                   `json:"micProblem,omitempty"`
+	VDDInstalled                   bool                     `json:"vddInstalled"`
+	VDDDetail                      string                   `json:"vddDetail,omitempty"`
+	ServiceInstalled               bool                     `json:"serviceInstalled"`
+	ServiceRunning                 bool                     `json:"serviceRunning"`
+	ServiceManaged                 bool                     `json:"serviceManaged"`
+	ServiceVersion                 string                   `json:"serviceVersion,omitempty"`
+	Platform                       string                   `json:"platform,omitempty"`
+	ScreenPermission               bool                     `json:"screenPermission"`
+	ScreenPermissionPendingRestart bool                     `json:"screenPermissionPendingRestart,omitempty"`
+	AccessibilityPermission        bool                     `json:"accessibilityPermission"`
 }
 
 // Desktop manages the discoverable host listener and its current session.
@@ -86,10 +87,13 @@ type Desktop struct {
 	name           string
 	mu             sync.Mutex
 	run            *desktopRun
+	passive        *discovery.Service
+	lastListen     time.Time
 	status         DesktopStatus
 	updater        UpdateController
 	serviceBridge  ServiceBridge
 	serviceMode    bool
+	ownerInvites   map[netip.AddrPort]pairing.Invite
 	micInstalling  bool
 	micRefreshing  bool
 	micChecked     time.Time
@@ -205,6 +209,7 @@ func (d *Desktop) serviceState() (installed, running bool) {
 func (d *Desktop) Status() DesktopStatus {
 	d.mu.Lock()
 	status := d.status
+	status.PairedPeerCount = len(d.ownerInvites)
 	var listener *host
 	var search *discovery.Service
 	if d.run != nil && d.run.ctx.Err() == nil {
@@ -238,11 +243,14 @@ func (d *Desktop) Status() DesktopStatus {
 	status.MicDevice, status.MicProblem = micDevice, micProblem
 	status.VDDInstalled, status.VDDDetail = vddInstalled, vddDetail
 	status.ServiceInstalled, status.ServiceRunning = svcInstalled, svcRunning
-	status.ServiceManaged = !svcMode && svcRunning
+	status.ServiceManaged = !svcMode && svcRunning && listener == nil && search == nil
 
 	if search != nil {
 		status.Devices = search.Devices()
 	} else if status.ServiceManaged {
+		d.mu.Lock()
+		d.stopPassive()
+		d.mu.Unlock()
 		if snap, ok := readServiceStatusSnapshot(); ok {
 			if snap.State != "" {
 				status.State = snap.State
@@ -266,6 +274,8 @@ func (d *Desktop) Status() DesktopStatus {
 		} else {
 			status.State = "starting"
 		}
+	} else if !svcMode && !svcRunning && runtime.GOOS != "linux" {
+		status.Devices = d.passiveDevices()
 	}
 	if listener != nil {
 		status.Request = listener.pendingRequest()
@@ -278,15 +288,44 @@ func (d *Desktop) discoveredDevices() []discovery.Device {
 	var search *discovery.Service
 	if d.run != nil && d.run.ctx.Err() == nil {
 		search = d.run.search
+	} else {
+		search = d.passive
 	}
 	d.mu.Unlock()
 	if search != nil {
 		return search.Devices()
 	}
 	if snap, ok := readServiceStatusSnapshot(); ok && len(snap.Devices) > 0 {
+		for i := range snap.Devices {
+			snap.Devices[i].Fingerprint = snap.Devices[i].ID
+		}
 		return snap.Devices
 	}
 	return nil
+}
+
+func (d *Desktop) passiveDevices() []discovery.Device {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.run != nil || d.ctx.Err() != nil {
+		return []discovery.Device{}
+	}
+	if d.passive == nil && time.Since(d.lastListen) >= 5*time.Second {
+		d.lastListen = time.Now()
+		d.passive, _ = discovery.Listen(d.ctx)
+	}
+	if d.passive != nil {
+		return d.passive.Devices()
+	}
+	return []discovery.Device{}
+}
+
+// Caller holds d.mu when handing UDP discovery to the active host or service.
+func (d *Desktop) stopPassive() {
+	if d.passive != nil {
+		d.passive.Close()
+		d.passive = nil
+	}
 }
 
 func (d *Desktop) Start() DesktopStatus {
@@ -298,6 +337,7 @@ func (d *Desktop) Start() DesktopStatus {
 		return d.Status()
 	}
 	if d.run == nil && d.ctx.Err() == nil {
+		d.stopPassive()
 		ctx, cancel := context.WithCancel(d.ctx)
 		run := &desktopRun{ctx: ctx, cancel: cancel, done: make(chan struct{})}
 		d.run = run
@@ -399,6 +439,7 @@ func (d *Desktop) SetupHeadless(ctx context.Context, installVDD, installService 
 		return d.Status(), errors.New("正在配置无人值守与虚拟显示器，请稍候")
 	}
 	bridge := d.serviceBridge
+	wasSharing := d.run != nil && d.run.ctx.Err() == nil
 	d.headlessBusy = true
 	d.mu.Unlock()
 	defer func() {
@@ -418,7 +459,7 @@ func (d *Desktop) SetupHeadless(ctx context.Context, installVDD, installService 
 		d.waitRunStopped(4 * time.Second)
 	}
 	err := bridge.SetupHeadless(ctx, installVDD, installService, ffmpegPath)
-	if err != nil && installService {
+	if err != nil && installService && wasSharing {
 		// If setup failed or user canceled UAC, restore the user-session host.
 		if _, running := d.serviceState(); !running {
 			d.Start()
@@ -428,7 +469,7 @@ func (d *Desktop) SetupHeadless(ctx context.Context, installVDD, installService 
 }
 
 // UninstallService stops and removes the LocalSystem LinzhuoService and
-// resumes the normal user-session host listener.
+// leaves normal desktop sharing under the user's start/stop control.
 func (d *Desktop) UninstallService(ctx context.Context) (DesktopStatus, error) {
 	d.mu.Lock()
 	if d.headlessBusy {
@@ -449,7 +490,6 @@ func (d *Desktop) UninstallService(ctx context.Context) (DesktopStatus, error) {
 	if err := bridge.UninstallService(ctx); err != nil {
 		return d.Status(), err
 	}
-	d.Start()
 	return d.Status(), nil
 }
 
@@ -482,6 +522,7 @@ func readServiceStatusSnapshot() (ServiceStatusSnapshot, bool) {
 	if time.Since(snap.UpdatedAt) > 20*time.Second {
 		return ServiceStatusSnapshot{}, false
 	}
+	snap.Invite = readServiceInvite(snap.PairingInstance, snap.Address)
 	return snap, true
 }
 
@@ -521,6 +562,7 @@ func (d *Desktop) Close() {
 	d.cancel()
 	d.mu.Lock()
 	run := d.run
+	d.stopPassive()
 	d.mu.Unlock()
 	if run != nil {
 		<-run.done
@@ -573,22 +615,41 @@ func (d *Desktop) runHost(run *desktopRun) string {
 		}
 		return "没有找到 FFmpeg。请在本机安装 FFmpeg 后重试。"
 	}
-	device, err := input.New()
+	if usesPortal() {
+		d.mu.Lock()
+		d.status.Detail = "请在系统共享窗口中确认共享范围，并允许键鼠控制。"
+		d.mu.Unlock()
+	}
+	device, stream, err := openHostDesktop(ctx, run.cancel, ffmpeg)
 	if err != nil {
-		log.Printf("初始化键鼠控制失败: %v", err)
+		log.Printf("初始化桌面共享失败: %v", err)
+		if runtime.GOOS == "linux" {
+			return err.Error()
+		}
 		return "无法初始化键鼠控制。请在已登录的桌面中启动应用，并检查系统权限。"
 	}
+	defer device.Close()
 	if ctx.Err() != nil {
 		return ""
 	}
 	currentName := d.DeviceName()
+	d.mu.Lock()
+	serviceMode := d.serviceMode
+	d.mu.Unlock()
+	var port uint16
+	if serviceMode {
+		port = DefaultPort
+	}
 	options := Options{
-		Listen:     netip.AddrPortFrom(ip, 0),
-		FFmpeg:     ffmpeg,
-		Encoder:    "auto",
-		approvals:  true,
-		deviceName: currentName,
-		onRename:   d.applyLocalRename,
+		Listen:        netip.AddrPortFrom(ip, port),
+		FFmpeg:        ffmpeg,
+		Encoder:       "auto",
+		approvals:     runtime.GOOS != "linux",
+		serviceMode:   serviceMode,
+		requireInvite: elevatedDesktop(),
+		manualOnly:    runtime.GOOS == "linux",
+		deviceName:    currentName,
+		onRename:      d.applyLocalRename,
 		peers: func() []diag.PeerInfo {
 			d.mu.Lock()
 			var search *discovery.Service
@@ -617,7 +678,17 @@ func (d *Desktop) runHost(run *desktopRun) string {
 	}
 	var searchMu sync.Mutex
 	var search *discovery.Service
-	err = serve(ctx, options, device, capture.Start, log.Default(), func(invite pairing.Invite, listener *host) {
+	err = serve(ctx, options, device, stream, log.Default(), func(invite pairing.Invite, listener *host) {
+		if options.manualOnly {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if ctx.Err() == nil {
+				run.host = listener
+				d.status = d.statusFor("waiting")
+				d.status.Invite, d.status.Address = invite.String(), invite.Address.String()
+			}
+			return
+		}
 		curName := d.DeviceName()
 		localDev := discovery.Device{
 			Name: curName, Address: invite.Address.String(), Fingerprint: hex.EncodeToString(invite.Fingerprint[:]),
@@ -778,6 +849,10 @@ func locateExistingFFmpeg() string {
 }
 
 func desktopFFmpeg(ctx context.Context, onProgress func(capture.RuntimeProgress)) (string, error) {
+	if usesPortal() {
+		// Only the optional system-audio track uses FFmpeg on Wayland.
+		return locateExistingFFmpeg(), nil
+	}
 	if existing := locateExistingFFmpeg(); existing != "" {
 		return existing, nil
 	}

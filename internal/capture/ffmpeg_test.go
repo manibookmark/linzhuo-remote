@@ -5,6 +5,21 @@ import (
 	"testing"
 )
 
+func TestLinuxCaptureUsesWholeXScreen(t *testing.T) {
+	cfg := Config{Display: ":7.1", x11Size: "2560x1440", Width: 1280, Height: 720, FPS: 30, BitrateKbps: 2000}
+	names := encoderOrder("linux", "auto")
+	if len(names) != 1 || names[0] != "libx264" {
+		t.Fatalf("unexpected Linux encoder order: %v", names)
+	}
+	encoder := encoderCandidates("linux")[names[0]][0]
+	args := strings.Join(ffmpegArgs("linux", cfg, encoder, "127.0.0.1:50000"), " ")
+	for _, want := range []string{"-f x11grab", "-video_size 2560x1440", "-i :7.1", "min(1280/iw,720/ih)", "-c:v libx264", "-f rtp"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("missing %q in %s", want, args)
+		}
+	}
+}
+
 func TestNativeHardwareCaptureKeepsFullDisplay(t *testing.T) {
 	config := Config{Display: "0", Width: 3840, Height: 2160, FPS: 60, BitrateKbps: 32000, H264Level: 52, H264Profile: "high", nativeSize: true}
 	nvenc := encoderSettings{name: "h264_nvenc", gpuFrames: true}

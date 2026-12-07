@@ -9,15 +9,15 @@ import (
 )
 
 const (
-	ifTypeEthernet = 6
-	ifTypeIEEE80211 = 71
-	ifTypePropVirtual = 53
-	ifTypeTunnel = 131
-	ifOperStatusUp = 1
+	ifTypeEthernet         = 6
+	ifTypeIEEE80211        = 71
+	ifTypePropVirtual      = 53
+	ifTypeTunnel           = 131
+	ifOperStatusUp         = 1
 	gaaFlagIncludeGateways = 0x0080
-	gaaFlagSkipAnycast = 0x0002
-	gaaFlagSkipMulticast = 0x0004
-	gaaFlagSkipDNSServer = 0x0008
+	gaaFlagSkipAnycast     = 0x0002
+	gaaFlagSkipMulticast   = 0x0004
+	gaaFlagSkipDNSServer   = 0x0008
 )
 
 func platformInterfaces() []Interface {
@@ -79,7 +79,8 @@ func platformInterfaces() []Interface {
 			if !addr.IsPrivate() {
 				continue
 			}
-			result = append(result, Interface{Name: friendly, Addr: addr, Link: link, Gateway: gateway})
+			prefix := netip.PrefixFrom(addr, int(unicast.OnLinkPrefixLength)).Masked()
+			result = append(result, Interface{Name: friendly, Addr: addr, Prefix: prefix, Link: link, Gateway: gateway})
 		}
 	}
 	return result

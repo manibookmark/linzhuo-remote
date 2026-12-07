@@ -98,27 +98,9 @@ func maybeRunSpecialMode(args []string) (handled bool, err error) {
 	}
 }
 
-// queryLinzhuoServiceStatus reports whether LinzhuoService is registered and running.
+// A starting service reserves the listener too. The GUI uses the agent's
+// published status to determine when it can accept connections.
 func queryLinzhuoServiceStatus() (installed, running bool) {
-	m, err := mgr.Connect()
-	if err != nil {
-		// Connect() requires SC_MANAGER_CONNECT only via OpenSCManager; fall back to read-only open.
-		return queryServiceStatusReadOnly()
-	}
-	defer m.Disconnect()
-	s, err := m.OpenService(linzhuoServiceName)
-	if err != nil {
-		return false, false
-	}
-	defer s.Close()
-	st, err := s.Query()
-	if err != nil {
-		return true, false
-	}
-	return true, st.State == svc.Running || st.State == svc.StartPending
-}
-
-func queryServiceStatusReadOnly() (installed, running bool) {
 	scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	if err != nil {
 		return false, false
@@ -486,6 +468,9 @@ func installAndStartLinzhuoService(ffmpegPath string) error {
 		s = created
 	}
 	defer s.Close()
+	if err := host.SetServicePairingOwner(); err != nil {
+		return fmt.Errorf("无法配置机主的配对凭据权限：%w", err)
+	}
 
 	// Configure automatic crash recovery (restart after 3s / 5s / 10s).
 	_ = exec.Command("sc.exe", "failure", linzhuoServiceName, "reset=", "60", "actions=", "restart/3000/restart/5000/restart/10000").Run()
@@ -995,6 +980,16 @@ func runServiceAgent() error {
 	return nil
 }
 
+// The standard logger and slog submit one complete record per Write.
+type serviceLogWriter struct{ io.Writer }
+
+func (w serviceLogWriter) Write(p []byte) (int, error) {
+	if _, err := io.WriteString(w.Writer, diag.Sanitize(string(p))); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
 func initServiceLog(filename string) func() {
 	dir := diag.ServiceDataDir()
 	if dir == "" {
@@ -1015,7 +1010,7 @@ func initServiceLog(filename string) func() {
 	if filename == "linzhuo.log" {
 		diag.SetLogFile(logPath)
 	}
-	sink := diag.CaptureWriter(file)
+	sink := serviceLogWriter{diag.CaptureWriter(file)}
 	log.SetOutput(sink)
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	slog.SetDefault(slog.New(slog.NewTextHandler(sink, &slog.HandlerOptions{Level: slog.LevelInfo})))
@@ -1025,18 +1020,18 @@ func initServiceLog(filename string) func() {
 // serviceUpdater enables LAN synchronized updates (GET/POST /update) on
 // headless machines managed by LinzhuoService without requiring a GUI window.
 type serviceUpdater struct {
-	ctx           context.Context
-	cancel        context.CancelFunc
-	client        *update.Client
-	fallback      *update.Client
-	activeClient  *update.Client
-	host          *host.Desktop
-	mu            sync.Mutex
-	downloads     sync.WaitGroup
-	status        host.UpdateStatus
-	release       *update.Release
-	stage         *update.Stage
-	autoInstall   bool
+	ctx          context.Context
+	cancel       context.CancelFunc
+	client       *update.Client
+	fallback     *update.Client
+	activeClient *update.Client
+	host         *host.Desktop
+	mu           sync.Mutex
+	downloads    sync.WaitGroup
+	status       host.UpdateStatus
+	release      *update.Release
+	stage        *update.Stage
+	autoInstall  bool
 }
 
 func newServiceUpdater(parent context.Context, desktopHost *host.Desktop) *serviceUpdater {
