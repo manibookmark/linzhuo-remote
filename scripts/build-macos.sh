@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${VERSION:-0.8.2}"
+VERSION="${VERSION:-0.9.1}"
 PUBLIC_KEY="${PUBLIC_KEY:-}"
 MANIFEST_URL="${MANIFEST_URL:-https://yl.zj-ai.cn/linzhuo/updates/darwin-universal.json}"
 OUT_DIR="${OUT_DIR:-dist}"
@@ -156,7 +156,9 @@ cat > "$DMG_STAGE/首次打开说明.txt" <<'EOF'
        xattr -cr /Applications/Linzhuo.app
 
 3. 权限与兼容说明：
-   - 仅当主控端（用 Mac 控其他 Windows/Mac）：无需任何额外系统权限，打开即用。
+   - 用 Mac 控制 Windows、Mac 或 Linux 时，如系统询问是否允许邻桌访问本地网络，请点「允许」。
+     在「附近设备」选择目标；连接 Linux v0.9.1 桌面时，请机主在 Linux 共享页面确认本次请求。
+     在 Mac 上仅作为主控时可跳过屏幕录制和辅助功能授权。
    - 当被控端（让其他电脑控这台 Mac）：按应用「设置 → macOS 被控权限」引导，
      勾选「屏幕录制」和「辅助功能」；macOS 12.0-12.2 会自动兼容降级为 AVFoundation 抓屏（系统声音共享需 macOS 13.0+）。
    - 如需在作为被控端时接收对方麦克风说话：在「设置 → 远程语音输入」一键安装 BlackHole 2ch。

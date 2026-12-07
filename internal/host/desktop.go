@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -58,6 +60,7 @@ type DesktopStatus struct {
 	Detail                         string                   `json:"detail,omitempty"`
 	RuntimeProgress                *capture.RuntimeProgress `json:"runtimeProgress,omitempty"`
 	Address                        string                   `json:"address,omitempty"`
+	ListenPort                     uint16                   `json:"listenPort,omitempty"`
 	Name                           string                   `json:"name"`
 	DefaultName                    string                   `json:"defaultName,omitempty"`
 	CustomName                     string                   `json:"customName,omitempty"`
@@ -93,6 +96,7 @@ type Desktop struct {
 	updater        UpdateController
 	serviceBridge  ServiceBridge
 	serviceMode    bool
+	listenPort     uint16
 	ownerInvites   map[netip.AddrPort]pairing.Invite
 	micInstalling  bool
 	micRefreshing  bool
@@ -128,6 +132,9 @@ func NewDesktop(ctx context.Context) *Desktop {
 		defaultName: defName,
 		customName:  custom,
 		name:        effectiveDeviceName(custom, defName),
+	}
+	if runtime.GOOS == "linux" {
+		d.listenPort = loadDesktopPort()
 	}
 	d.status = d.statusFor("idle")
 	// Undo speaker/default-device changes left by a session that was killed,
@@ -274,8 +281,8 @@ func (d *Desktop) Status() DesktopStatus {
 		} else {
 			status.State = "starting"
 		}
-	} else if !svcMode && !svcRunning && runtime.GOOS != "linux" {
-		status.Devices = d.passiveDevices()
+	} else if !svcMode && !svcRunning {
+		d.readPassiveDevices(&status)
 	}
 	if listener != nil {
 		status.Request = listener.pendingRequest()
@@ -304,20 +311,21 @@ func (d *Desktop) discoveredDevices() []discovery.Device {
 	return nil
 }
 
-func (d *Desktop) passiveDevices() []discovery.Device {
+func (d *Desktop) readPassiveDevices(status *DesktopStatus) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.run != nil || d.ctx.Err() != nil {
-		return []discovery.Device{}
+		return
 	}
 	if d.passive == nil && time.Since(d.lastListen) >= 5*time.Second {
 		d.lastListen = time.Now()
 		d.passive, _ = discovery.Listen(d.ctx)
 	}
 	if d.passive != nil {
-		return d.passive.Devices()
+		status.Devices = d.passive.Devices()
+	} else {
+		status.DiscoveryError = fmt.Sprintf("无法监听本机 UDP %d。请检查是否已打开另一份邻桌，也可使用配对链接。", discovery.Port)
 	}
-	return []discovery.Device{}
 }
 
 // Caller holds d.mu when handing UDP discovery to the active host or service.
@@ -326,15 +334,40 @@ func (d *Desktop) stopPassive() {
 		d.passive.Close()
 		d.passive = nil
 	}
+	d.lastListen = time.Time{}
 }
 
 func (d *Desktop) Start() DesktopStatus {
+	status, _ := d.start(0)
+	return status
+}
+
+// StartOnPort remembers the user's Linux sharing port before starting the listener.
+func (d *Desktop) StartOnPort(port uint16) (DesktopStatus, error) {
+	if runtime.GOOS != "linux" || port == 0 {
+		return DesktopStatus{}, errors.New("请为 Linux 被控端选择 1 到 65535 之间的端口")
+	}
+	return d.start(port)
+}
+
+func (d *Desktop) start(port uint16) (DesktopStatus, error) {
 	_, svcRunning := d.serviceState()
 	d.mu.Lock()
 	svcMode := d.serviceMode
 	if !svcMode && svcRunning {
 		d.mu.Unlock()
-		return d.Status()
+		return d.Status(), nil
+	}
+	if port != 0 && port != d.listenPort {
+		if d.run != nil {
+			d.mu.Unlock()
+			return DesktopStatus{}, errors.New("请暂停本机被控后再更改端口")
+		}
+		if err := saveDesktopPort(port); err != nil {
+			d.mu.Unlock()
+			return DesktopStatus{}, fmt.Errorf("无法保存被控端口：%w", err)
+		}
+		d.listenPort = port
 	}
 	if d.run == nil && d.ctx.Err() == nil {
 		d.stopPassive()
@@ -345,7 +378,7 @@ func (d *Desktop) Start() DesktopStatus {
 		go d.serve(run)
 	}
 	d.mu.Unlock()
-	return d.Status()
+	return d.Status(), nil
 }
 
 func (d *Desktop) Stop() DesktopStatus {
@@ -550,6 +583,7 @@ func writeServiceStatusSnapshot(path string, snap ServiceStatusSnapshot) {
 func (d *Desktop) statusFor(state string) DesktopStatus {
 	return DesktopStatus{
 		Available:   true,
+		ListenPort:  d.listenPort,
 		State:       state,
 		Name:        d.name,
 		DefaultName: d.defaultName,
@@ -635,21 +669,22 @@ func (d *Desktop) runHost(run *desktopRun) string {
 	currentName := d.DeviceName()
 	d.mu.Lock()
 	serviceMode := d.serviceMode
+	port := d.listenPort
 	d.mu.Unlock()
-	var port uint16
 	if serviceMode {
 		port = DefaultPort
 	}
 	options := Options{
-		Listen:        netip.AddrPortFrom(ip, port),
-		FFmpeg:        ffmpeg,
-		Encoder:       "auto",
-		approvals:     runtime.GOOS != "linux",
-		serviceMode:   serviceMode,
-		requireInvite: elevatedDesktop(),
-		manualOnly:    runtime.GOOS == "linux",
-		deviceName:    currentName,
-		onRename:      d.applyLocalRename,
+		Listen:          netip.AddrPortFrom(ip, port),
+		FFmpeg:          ffmpeg,
+		Encoder:         "auto",
+		approvals:       runtime.GOOS != "linux",
+		confirmRequests: runtime.GOOS == "linux",
+		serviceMode:     serviceMode,
+		requireInvite:   elevatedDesktop(),
+		restrictedHost:  runtime.GOOS == "linux",
+		deviceName:      currentName,
+		onRename:        d.applyLocalRename,
 		peers: func() []diag.PeerInfo {
 			d.mu.Lock()
 			var search *discovery.Service
@@ -679,16 +714,6 @@ func (d *Desktop) runHost(run *desktopRun) string {
 	var searchMu sync.Mutex
 	var search *discovery.Service
 	err = serve(ctx, options, device, stream, log.Default(), func(invite pairing.Invite, listener *host) {
-		if options.manualOnly {
-			d.mu.Lock()
-			defer d.mu.Unlock()
-			if ctx.Err() == nil {
-				run.host = listener
-				d.status = d.statusFor("waiting")
-				d.status.Invite, d.status.Address = invite.String(), invite.Address.String()
-			}
-			return
-		}
 		curName := d.DeviceName()
 		localDev := discovery.Device{
 			Name: curName, Address: invite.Address.String(), Fingerprint: hex.EncodeToString(invite.Fingerprint[:]),
@@ -754,6 +779,10 @@ func (d *Desktop) runHost(run *desktopRun) string {
 	}
 	if err != nil {
 		log.Printf("局域网被控端退出: %v", err)
+		var op *net.OpError
+		if runtime.GOOS == "linux" && errors.As(err, &op) && op.Op == "listen" {
+			return fmt.Sprintf("无法监听 %s 的被控端口 %d（%s）。请检查端口占用或权限，也可更换端口后重新开启。", ip, port, strings.ToUpper(op.Net))
+		}
 		return "无法开启局域网被控端。请检查网络连接和专用网络防火墙，再重试。"
 	}
 	return ""

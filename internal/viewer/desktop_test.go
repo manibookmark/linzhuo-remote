@@ -74,7 +74,7 @@ func TestDesktopHostAPI(t *testing.T) {
 			}
 			defer response.Body.Close()
 			wantStatus := tc.want
-			if runtime.GOOS == "linux" && (tc.path == "request" || tc.path == "approve" || tc.path == "owner-link") {
+			if runtime.GOOS == "linux" && tc.path == "owner-link" {
 				wantStatus = http.StatusNotFound
 			}
 			if response.StatusCode != wantStatus {
@@ -128,22 +128,35 @@ func TestCLIHostAPIUnavailable(t *testing.T) {
 	}
 }
 
-func TestManualDesktopControls(t *testing.T) {
+func TestLinuxDesktopControls(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	d := &desktopEndpoints{key: "local-test-key", host: host.NewDesktop(ctx), manualOnly: true}
+	d := &desktopEndpoints{key: "local-test-key", host: host.NewDesktop(ctx), linuxDesktop: true}
 	defer d.host.Close()
 	server, listener, origin, err := localServer(0, d)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
+	for _, body := range []string{`{"port":0}`, `{"port":-1}`, `{"port":65536}`, `{"port":1.5}`, `{"port":"48731"}`} {
+		req := httptest.NewRequest(http.MethodPost, origin+"/api/host/start", strings.NewReader(body))
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-LanRemote-Desktop", d.key)
+		response := httptest.NewRecorder()
+		server.Handler.ServeHTTP(response, req)
+		if response.Code != http.StatusBadRequest || d.host.Status().State != "idle" {
+			t.Fatalf("invalid port %s: status=%d, host=%s", body, response.Code, d.host.Status().State)
+		}
+	}
 	for _, tc := range []struct {
 		method, path string
 		want         int
 	}{
 		{"GET", "status", http.StatusOK}, {"POST", "stop", http.StatusOK},
-		{"POST", "request", http.StatusNotFound}, {"POST", "sync-update", http.StatusNotFound},
+		{"POST", "request", http.StatusBadRequest}, {"POST", "approve", http.StatusBadRequest},
+		{"POST", "sync-update", http.StatusNotFound}, {"POST", "owner-link", http.StatusNotFound},
+		{"POST", "files/share", http.StatusNotFound}, {"POST", "headless/setup", http.StatusNotFound},
 	} {
 		req := httptest.NewRequest(tc.method, origin+"/api/host/"+tc.path, strings.NewReader("{}"))
 		req.Header.Set("Origin", origin)

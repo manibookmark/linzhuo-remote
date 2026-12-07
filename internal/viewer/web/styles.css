@@ -1105,6 +1105,9 @@ progress::-webkit-progress-value {
 
 .link-row { display: flex; align-items: center; gap: 8px; }
 .link-row button { flex-shrink: 0; }
+#host-port-row { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
+#host-port-row[hidden] { display: none; }
+#host-port { width: 7em; }
 .copy-feedback { margin-top: 8px; font-size: 12.5px; color: var(--success); }
 .copy-feedback[data-error="true"] { color: var(--danger); }
 

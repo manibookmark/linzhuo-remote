@@ -51,6 +51,17 @@ func (h *host) validGrant(source netip.Addr, token string) bool {
 	return h.grant != nil && h.grant.source == source && time.Now().Before(h.grant.expires) && tokenEqual(token, h.grant.token)
 }
 
+// issueGrant is called with the host mutex held.
+func (h *host) issueGrant(id string, source netip.Addr) (string, error) {
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return "", errors.New("无法生成配对授权，请重试")
+	}
+	token := base64.RawURLEncoding.EncodeToString(secret)
+	h.grant = &approvalGrant{requestID: id, token: token, source: source, expires: time.Now().Add(grantWindow)}
+	return token, nil
+}
+
 func (h *host) pendingRequest() *ApprovalRequest {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -79,12 +90,10 @@ func (h *host) approve(id string, allow bool) error {
 	}
 	var result approvalResult
 	if allow {
-		secret := make([]byte, 32)
-		if _, err := rand.Read(secret); err != nil {
-			return errors.New("无法生成配对授权，请重试")
+		var err error
+		if result.token, err = h.issueGrant(id, pending.source); err != nil {
+			return err
 		}
-		result.token = base64.RawURLEncoding.EncodeToString(secret)
-		h.grant = &approvalGrant{requestID: id, token: result.token, source: pending.source, expires: time.Now().Add(grantWindow)}
 	}
 	h.pending = nil
 	pending.result <- result
@@ -107,12 +116,6 @@ func (h *host) requestApproval(w http.ResponseWriter, r *http.Request) {
 		signaling.Error(w, http.StatusBadRequest, "请求中的设备名称无效")
 		return
 	}
-	secret := make([]byte, 32)
-	if _, err := rand.Read(secret); err != nil {
-		signaling.Error(w, http.StatusInternalServerError, "无法生成配对授权，请重试")
-		return
-	}
-	token := base64.RawURLEncoding.EncodeToString(secret)
 	requestID := rand.Text()
 
 	h.mu.Lock()
@@ -130,15 +133,35 @@ func (h *host) requestApproval(w http.ResponseWriter, r *http.Request) {
 		signaling.Error(w, http.StatusConflict, "对方设备已接入另一台主控设备")
 		return
 	}
-	h.grant = &approvalGrant{
-		requestID: requestID,
-		token:     token,
-		source:    source,
-		expires:   time.Now().Add(grantWindow),
+	var token string
+	if h.options.confirmRequests {
+		if (h.pending != nil && h.pending.valid()) || (h.grant != nil && time.Now().Before(h.grant.expires)) {
+			h.mu.Unlock()
+			signaling.Error(w, http.StatusConflict, "对方设备正在处理另一项连接")
+			return
+		}
+		pending := &pendingApproval{
+			info:   ApprovalRequest{ID: requestID, Name: request.Name, Address: source.String()},
+			source: source, deadline: time.Now().Add(approvalWait), canceled: r.Context().Done(),
+			result: make(chan approvalResult, 1),
+		}
+		h.pending = pending
+		h.mu.Unlock()
+		token = h.awaitApproval(w, pending)
+		if token == "" {
+			return
+		}
+	} else {
+		var err error
+		token, err = h.issueGrant(requestID, source)
+		h.mu.Unlock()
+		if err != nil {
+			signaling.Error(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 	}
 	invite := h.invite
 	invite.Token = token
-	h.mu.Unlock()
 	if h.logger != nil {
 		h.logger.Printf("[host] /request 已签发一次性连接授权: 来自 %s(%s)", request.Name, source)
 	}
@@ -146,6 +169,36 @@ func (h *host) requestApproval(w http.ResponseWriter, r *http.Request) {
 	signaling.JSON(w, http.StatusOK, struct {
 		Invite string `json:"invite"`
 	}{Invite: invite.String()})
+}
+
+func (h *host) awaitApproval(w http.ResponseWriter, p *pendingApproval) (token string) {
+	defer func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.pending == p {
+			h.pending = nil
+		}
+		if token == "" && h.grant != nil && h.grant.requestID == p.info.ID {
+			h.grant = nil
+		}
+	}()
+	timer := time.NewTimer(time.Until(p.deadline))
+	defer timer.Stop()
+	select {
+	case result := <-p.result:
+		if result.occupied {
+			signaling.Error(w, http.StatusConflict, "对方设备已接入另一台主控设备")
+		} else if result.token == "" {
+			signaling.Error(w, http.StatusForbidden, "对方已拒绝连接请求")
+		}
+		return result.token
+	case <-timer.C:
+		signaling.Error(w, http.StatusRequestTimeout, "对方未在规定时间内确认连接")
+	case <-h.ctx.Done():
+		signaling.Error(w, http.StatusServiceUnavailable, "对方设备已停止接受连接")
+	case <-p.canceled:
+	}
+	return ""
 }
 
 func validComputerName(name string) bool {

@@ -32,7 +32,7 @@
 
 1. 从 [邻桌官网](https://lz.zj-ai.cn/) 或 [GitHub Releases](https://github.com/manibookmark/linzhuo-remote/releases) 下载 `Linzhuo-*-windows-x64-setup.exe`（或免安装绿色单文件 `Linzhuo-*-windows-x64.exe`）。
 2. 两台电脑接入同一局域网并打开「邻桌」；首次运行如系统尚无 FFmpeg，应用会自动联网下载并校验轻量版视频组件（约 39 MB），就绪后即可纯离线局域网远控。
-3. 在「附近设备」点选目标电脑发起连接。在被控机上点击「开启被控」后，同一局域网的设备可直接连接普通 Windows 或 macOS 桌面，无需逐次确认。Windows 无人值守服务使用机主预先分享的配对链接，连接时无需现场操作。Linux 使用下文的手动配对链接。
+3. 在被控机上点击「开启被控」，然后在主控机的「附近设备」点选目标电脑。普通 Windows 或 macOS 桌面可直接连接。Linux v0.9.1 的普通用户桌面会提示机主允许或拒绝本次请求。Windows 无人值守服务和 Linux v0.9.0 使用机主分享的配对链接。
 
 Windows 无人值守服务在局域网地址不变时，原配对链接可在电脑重启后继续使用。地址变更或服务证书到期时，从被控机复制新链接。要撤销已分享的服务链接，请在设置中卸载并重新安装无人值守服务。
 
@@ -43,7 +43,7 @@ Windows 无人值守服务在局域网地址不变时，原配对链接可在电
    ```bash
    xattr -cr /Applications/Linzhuo.app
    ```
-3. 仅作为主控端控制其他电脑时**无需额外权限**；作为被控端时，按首页引导条依次授权「屏幕录制」与「辅助功能」并点击「立即重启邻桌生效」即可（系统声音共享需 macOS 13.0+）。
+3. 如系统询问是否允许邻桌访问本地网络，请点「允许」，以便发现和连接其他电脑。仅作为主控端时可跳过屏幕录制和辅助功能授权。作为被控端时，按首页引导条依次授权「屏幕录制」与「辅助功能」并点击「立即重启邻桌生效」（系统声音共享需 macOS 13.0+）。
 
 ### 3. Linux 桌面版
 
@@ -61,7 +61,7 @@ Ubuntu 主控可以在首页右上角「键鼠设置」切换映射。默认情�
 
 **选择安装包**
 
-Ubuntu 用户可以直接下载 [x86-64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-linux-amd64.deb) 或 [ARM64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-linux-arm64.deb)。也可在[完整下载列表](https://yl.zj-ai.cn/linzhuo/)中选择对应架构和格式。
+Ubuntu 用户可以直接下载 [x86-64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-linux-amd64.deb) 或 [ARM64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-linux-arm64.deb)。也可在[完整下载列表](https://yl.zj-ai.cn/linzhuo/)中选择对应架构和格式。
 
 **Ubuntu 26.04 LTS 桌面版**默认使用 GNOME 50 与 Wayland。在下载目录运行下面的命令即可安装邻桌。APT 默认会一并安装屏幕共享所需的 GStreamer、PipeWire 插件和 H.264 编码器。部分组件来自 Ubuntu 的 `universe` 软件源。只用主控功能时，可在安装命令中加入 `--no-install-recommends`。[Ubuntu 26.04 LTS 发行说明](https://documentation.ubuntu.com/release-notes/26.04/summary-for-lts-users/)
 
@@ -69,7 +69,7 @@ Ubuntu 用户可以直接下载 [x86-64 DEB](https://yl.zj-ai.cn/linzhuo/downloa
 sudo apt install ./Linzhuo-*-linux-$(dpkg --print-architecture).deb
 ```
 
-启动「邻桌」后，主控端可直接粘贴配对链接。要共享这台 Ubuntu 电脑，点击「开启被控」，在 GNOME 弹窗中选择显示器并允许远程交互，再把配对链接发给主控端。需要回传系统声音时，再安装 `ffmpeg` 和 `pulseaudio-utils`。
+启动「邻桌」后，主控端可在「附近设备」选择电脑，或直接粘贴配对链接。要共享这台 Ubuntu 电脑，点击「开启被控」，在 GNOME 弹窗中选择显示器并允许远程交互。保留本机页面，收到附近设备的连接请求时点击「允许」，也可把配对链接交给主控端。需要回传系统声音时，再安装 `ffmpeg` 和 `pulseaudio-utils`。
 
 如果 Firefox 提示缺少 WebRTC H.264 解码能力，请联网让 Firefox 完成 OpenH264 组件下载，在「附加组件和主题 → 插件」中确认组件已启用，再重新连接。纯内网部署可提前完成这一步。[Mozilla OpenH264 说明](https://support.mozilla.org/en-US/kb/open-h264-plugin-firefox)
 
@@ -78,7 +78,7 @@ GNOME 高分屏可保留原有缩放。邻桌通过系统桌面门户将键鼠�
 | 系统或硬件 | 选包与安装方式 |
 | --- | --- |
 | Ubuntu、Debian、Linux Mint、deepin、使用 APT 的银河麒麟版本、openKylin | 使用与系统架构一致的 `.deb`。例如在下载目录运行 `sudo apt install ./Linzhuo-*-linux-amd64.deb`。 |
-| 统信 UOS V20 专业版 1070（x86-64） | 下载 [amd64 便携包](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-linux-amd64.tar.gz)，解压后以普通用户运行 `./linzhuo`。测试环境的默认应用安全验证会拒绝第三方 DEB。 |
+| 统信 UOS V20 专业版 1070（x86-64） | 推荐下载 [amd64 便携包](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-linux-amd64.tar.gz)，解压后进入目录，以普通用户运行 `./linzhuo`。该系统的默认签名验证会拒绝安装邻桌 0.9.0 的 DEB。 |
 | Fedora、RHEL、Rocky Linux、AlmaLinux、openEuler、使用 RPM 的麒麟版本 | 使用对应架构的 `.rpm`。例如 `sudo dnf install ./Linzhuo-*-linux-amd64.rpm`；openSUSE 可用 `zypper install`。 |
 | Arch、Manjaro、Alpine 及其他发行版；希望免安装的用户 | 解压对应架构的 `.tar.gz`，在解压目录运行 `./linzhuo`。 |
 
@@ -94,10 +94,12 @@ sudo apt install gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-b
 **首次连接**
 
 1. 从应用菜单启动「邻桌」，或在终端运行 `linzhuo`。启动器打开本机浏览器；也可以复制终端显示的完整本机地址。
-2. Linux 控制其他电脑时，在对端开启被控并复制本机配对链接，在 Linux 页面粘贴后连接。其他电脑控制 Linux 时，在 Linux 页面点击「开启被控」，将生成的 `lanremote://` 链接交给允许控制此机的人。Windows、macOS 和 Linux 主控均可粘贴该链接。
-3. 点击「暂停被控」或在启动终端按 `Ctrl+C` 即可停止共享并使链接失效。关闭浏览器标签页后，终端中的程序会继续运行。Linux 当前采用手动配对，Linux 被控端暂未集成跨机剪贴板、文件传输、远程麦克风或在线升级。
+2. 自 v0.9.1 起，Linux 桌面支持在「附近设备」里选择已开启被控的电脑。要让 Mac 找到 Linux，请在 Linux 上用普通桌面用户打开邻桌，点击「开启被控」并保留页面。Mac 点选设备后，在 Linux 页面点「允许」。Linux 要查找 Mac 时，只需在 Mac 上开启被控，然后在 Linux 页面选择该 Mac。
+3. Linux v0.9.0、命令行被控端或无法接收局域网广播时，可继续使用配对链接。在被控机复制 `lanremote://` 链接，在主控机粘贴即可连接。Linux 上点击「暂停被控」或在启动终端按 `Ctrl+C` 即可停止共享并使链接失效。关闭浏览器标签页后，终端中的程序会继续运行。Linux 被控端暂未集成跨机剪贴板、文件传输、远程麦克风或在线升级。
 
-**验证范围**
+银河麒麟的公共网络防火墙可能拦截入站连接。开启被控后，从本次配对链接的 `IP:端口` 读取实际端口，请管理员仅允许可信主控 IP 访问被控机该端口的 TCP 和 UDP。Linux 图形界面 0.9.0 可能在重新开启被控后分配新端口，此时需核对防火墙规则并使用新配对链接。v0.9.1 可在开启被控前设定端口，默认使用 `48731`。如果链接可用但列表为空，请检查两台电脑是否在同一广播网段，以及接收设备是否允许可信局域网的 UDP `48732` 广播。
+
+**v0.9.0 验证范围**
 
 Ubuntu 26.04.1 LTS x86-64 虚拟机已验证 DEB 安装和双向使用。作为主控端，Firefox 161.0.1（Ubuntu 默认的 Snap 渠道）和 Firefox 160（Mozilla DEB）均在启用 OpenH264 后通过 WebRTC 解码了 H.264 画面，远端窗口收到鼠标点击和按键后，变化的画面传回浏览器。作为被控端，GNOME 50 在本机弹窗授权后共享了真实 Wayland 桌面。1920×1080 显示器设为 200% 缩放时，接收端正确解码 1280×720 画面，鼠标在屏幕不同位置命中目标。
 
@@ -109,7 +111,7 @@ Ubuntu 26.04.1 LTS x86-64 虚拟机已验证 DEB 安装和双向使用。作为�
 
 | 测试系统 | 安装方式 |
 | --- | --- |
-| 银河麒麟桌面 V10 SP1 2503 | 用 APT 安装 [amd64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-linux-amd64.deb)。防火墙拦截时，按本机策略放行主控到邻桌监听端口的 TCP 和 UDP。 |
+| 银河麒麟桌面 V10 SP1 2503 | 用 APT 安装 [amd64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-linux-amd64.deb)。公共网络防火墙默认拦截了测试连接，按上文放行测试主控到被控机实际端口的 TCP 和 UDP 后连通。 |
 | 统信 UOS V20 专业版 1070 | 解压 [amd64 便携包](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.0-linux-amd64.tar.gz)，以普通用户运行 `./linzhuo`。 |
 
 两套环境首次发送按键时均出现过重复输入，后续复测未再出现。物理机局域网直连及其他 CPU 架构仍待实机验证。
@@ -166,12 +168,12 @@ go build ./cmd/lanremote
 
 - **构建 Windows 桌面版与安装包**（需 PowerShell 与 [Inno Setup](https://jrsoftware.org/inno-setup/downloads)）：
   ```powershell
-  .\scripts\build-windows.ps1 -Version 0.8.8 -Output dist/Linzhuo.exe
-  .\scripts\build-installer.ps1 -Version 0.8.8 -PackageDir dist -OutputDirectory dist
+  .\scripts\build-windows.ps1 -Version 0.9.1 -Output dist/Linzhuo.exe
+  .\scripts\build-installer.ps1 -Version 0.9.1 -PackageDir dist -OutputDirectory dist
   ```
 - **构建 macOS 通用版（`.app` / `.dmg`）**：
   ```bash
-  ./scripts/build-macos.sh --version 0.8.8
+  VERSION=0.9.1 bash scripts/build-macos.sh
   ```
 - **构建 Linux 开发包**（Bash、Go、GNU tar 与 gzip）。在仓库根目录运行；默认构建宿主机架构的便携包。安装 nFPM 后加 `--native` 可同时生成带应用菜单入口的 DEB 和 RPM。产物写入 `dist/`，可用 `OUT_DIR` 指定目录。
   ```bash

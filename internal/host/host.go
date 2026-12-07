@@ -40,19 +40,20 @@ type Options struct {
 	FFmpeg  string
 	Encoder string
 
-	approvals     bool
-	serviceMode   bool
-	requireInvite bool
-	manualOnly    bool
-	downloads     string
-	deviceName    string
-	peers         func() []diag.PeerInfo
-	updater       func() UpdateController
-	audio         audioCaptureFunc
-	mic           micStartFunc
-	routing       func() func()
-	onSession     func(connected bool, problem string)
-	onRename      func(custom string) string
+	approvals       bool
+	confirmRequests bool // Require local consent for each discovery grant on a Linux desktop.
+	serviceMode     bool
+	requireInvite   bool
+	restrictedHost  bool // Linux exposes screen sharing without LAN management or file endpoints.
+	downloads       string
+	deviceName      string
+	peers           func() []diag.PeerInfo
+	updater         func() UpdateController
+	audio           audioCaptureFunc
+	mic             micStartFunc
+	routing         func() func()
+	onSession       func(connected bool, problem string)
+	onRename        func(custom string) string
 }
 
 type inputDevice interface {
@@ -98,7 +99,7 @@ func Serve(ctx context.Context, options Options, output io.Writer, logger *log.L
 		return err
 	}
 	defer device.Close()
-	options.manualOnly = runtime.GOOS == "linux"
+	options.restrictedHost = runtime.GOOS == "linux"
 	return serve(ctx, options, device, stream, logger, func(invite pairing.Invite, _ *host) {
 		fmt.Fprintf(output, "被控端已启动 %s（TCP 和 UDP）\n把下面的配对链接发给自己的主控设备。关闭被控端会使链接失效。\n\n%s\n\n按 Ctrl+C 停止远控。\n", invite.Address, invite)
 	})
@@ -136,7 +137,11 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 		addr = addr.Unmap()
 		return ok && pairing.IsLocal(addr) && addr.IsLoopback() == address.Addr().IsLoopback()
 	})
-	settings.SetICETimeouts(8*time.Second, 8*time.Second, 2*time.Second)
+	// Pion uses disconnected + failed as the initial connectivity-check
+	// deadline, starting during answer generation. Allow gathering time as
+	// well as the viewer's 25-second ICE stage. Established sessions still
+	// report a disconnected path after eight seconds.
+	settings.SetICETimeouts(8*time.Second, initialConnectionTimeout, 2*time.Second)
 	settings.SetSCTPMaxMessageSize(64 << 10)
 	mediaEngine := &webrtc.MediaEngine{}
 	if err := mediaEngine.RegisterDefaultCodecs(); err != nil {
@@ -191,7 +196,7 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 	}
 	h.audio = options.audio
 	h.routeAudio = options.routing
-	if h.audio == nil && (!options.manualOnly || options.FFmpeg != "") && capture.AudioAvailable() {
+	if h.audio == nil && (!options.restrictedHost || options.FFmpeg != "") && capture.AudioAvailable() {
 		h.audio = capture.StreamAudio
 		if h.routeAudio == nil {
 			h.routeAudio = capture.PrepareSessionAudio
@@ -200,15 +205,15 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 	routes := http.NewServeMux()
 	routes.HandleFunc("POST /connect", h.connect)
 	routes.HandleFunc("POST /disconnect", h.disconnect)
-	if !options.manualOnly {
+	if !options.restrictedHost {
 		routes.HandleFunc("GET /logs", h.logs)
 		routes.HandleFunc("GET /update", h.getUpdate)
 		routes.HandleFunc("POST /update", h.postUpdate)
 	}
-	if options.approvals && !options.manualOnly {
-		if !options.requireInvite {
-			routes.HandleFunc("POST /request", h.requestApproval)
-		}
+	if !options.requireInvite && (options.confirmRequests || (options.approvals && !options.restrictedHost)) {
+		routes.HandleFunc("POST /request", h.requestApproval)
+	}
+	if options.approvals && !options.restrictedHost {
 		routes.HandleFunc("POST /rename", h.rename)
 		routes.HandleFunc("POST "+transfer.UploadPath, h.upload)
 		routes.HandleFunc("GET "+FileInboxPath, h.fileInbox)
@@ -217,7 +222,7 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 		routes.HandleFunc("GET "+ClipboardDownloadPath, h.clipboardDownload)
 	}
 	server := signaling.Server(routes)
-	if options.approvals {
+	if options.approvals || options.confirmRequests {
 		server.WriteTimeout = 30 * time.Second
 	}
 	server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}
@@ -364,18 +369,17 @@ func (h *host) connect(w http.ResponseWriter, r *http.Request) {
 		signaling.Error(w, http.StatusConflict, "被控端已有连接，请先断开该连接")
 		return
 	}
-	if !manual {
-		if !h.validGrant(source, token) {
-			h.mu.Unlock()
-			cancel()
-			if h.logger != nil {
-				h.logger.Printf("[host] /connect 拒绝 (%s): 授权在加锁后失效", source)
-			}
-			pairingExpired(w)
-			return
+	if !manual && !h.validGrant(source, token) {
+		h.mu.Unlock()
+		cancel()
+		if h.logger != nil {
+			h.logger.Printf("[host] /connect 拒绝 (%s): 授权在加锁后失效", source)
 		}
-		h.grant = nil
+		pairingExpired(w)
+		return
 	}
+	// A manual connection can win the slot just after local approval.
+	h.grant = nil
 	if h.pending != nil {
 		h.pending.result <- approvalResult{occupied: true}
 		h.pending = nil

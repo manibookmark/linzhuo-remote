@@ -34,7 +34,7 @@ func StartDesktopWithOptions(ctx context.Context, opts DesktopOptions) (launchUR
 	if opts.ServiceBridge != nil {
 		dHost.SetServiceBridge(opts.ServiceBridge)
 	}
-	desktop := &desktopEndpoints{key: rand.Text(), host: dHost, manualOnly: runtime.GOOS == "linux"}
+	desktop := &desktopEndpoints{key: rand.Text(), host: dHost, linuxDesktop: runtime.GOOS == "linux"}
 	const preferredDesktopPort = 48733
 	server, listener, origin, err := localServer(preferredDesktopPort, desktop)
 	if err != nil {
@@ -56,7 +56,7 @@ func StartDesktopWithOptions(ctx context.Context, opts DesktopOptions) (launchUR
 		}
 	}()
 	fragment := "#desktop="
-	if desktop.manualOnly {
+	if desktop.linuxDesktop {
 		fragment = "#share="
 	}
 	return origin + "/" + fragment + desktop.key, desktop.host, func() {
@@ -66,25 +66,26 @@ func StartDesktopWithOptions(ctx context.Context, opts DesktopOptions) (launchUR
 }
 
 type desktopEndpoints struct {
-	key        string
-	host       *host.Desktop
-	manualOnly bool
+	key          string
+	host         *host.Desktop
+	linuxDesktop bool
 }
 
 func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
 	routes.HandleFunc("GET /api/host/status", d.authorized(origin, func(w http.ResponseWriter, r *http.Request) {
 		writeDesktopStatus(w, d.host.Status())
 	}))
-	routes.HandleFunc("POST /api/host/start", d.authorized(origin, desktopAction(d.host.Start)))
 	routes.HandleFunc("POST /api/host/stop", d.authorized(origin, desktopAction(d.host.Stop)))
-	if d.manualOnly {
+	routes.HandleFunc("POST /api/host/request", d.authorized(origin, d.request))
+	routes.HandleFunc("POST /api/host/approve", d.authorized(origin, d.approve))
+	if d.linuxDesktop {
+		routes.HandleFunc("POST /api/host/start", d.authorized(origin, d.startSharing))
 		routes.Handle("POST /api/host/", http.NotFoundHandler())
 		return
 	}
+	routes.HandleFunc("POST /api/host/start", d.authorized(origin, desktopAction(d.host.Start)))
 	routes.HandleFunc("POST /api/host/name", d.authorized(origin, d.rename))
-	routes.HandleFunc("POST /api/host/request", d.authorized(origin, d.request))
 	routes.HandleFunc("POST /api/host/owner-link", d.authorized(origin, d.rememberOwnerLink))
-	routes.HandleFunc("POST /api/host/approve", d.authorized(origin, d.approve))
 	routes.HandleFunc("POST /api/host/wake", d.authorized(origin, d.wake))
 	routes.HandleFunc("POST /api/host/files/share", d.authorized(origin, d.host.ShareFile))
 	routes.HandleFunc("POST /api/host/clipboard/paste-files", d.authorized(origin, d.clipboardPasteFiles))
@@ -96,6 +97,26 @@ func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
 	routes.HandleFunc("POST /api/host/vdd/install", d.authorized(origin, d.installVirtualDisplay))
 	routes.HandleFunc("POST /api/host/headless/setup", d.authorized(origin, d.setupHeadless))
 	routes.HandleFunc("POST /api/host/headless/uninstall", d.authorized(origin, d.uninstallService))
+}
+
+func (d *desktopEndpoints) startSharing(w http.ResponseWriter, r *http.Request) {
+	var request *struct {
+		Port *uint16 `json:"port"`
+	}
+	if err := signaling.ReadJSON(w, r, &request); err != nil || request == nil || (request.Port != nil && *request.Port == 0) {
+		signaling.Error(w, http.StatusBadRequest, "被控端口必须是 1 到 65535 之间的整数")
+		return
+	}
+	if request.Port == nil {
+		writeDesktopStatus(w, d.host.Start())
+		return
+	}
+	status, err := d.host.StartOnPort(*request.Port)
+	if err != nil {
+		signaling.Error(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeDesktopStatus(w, status)
 }
 
 func (d *desktopEndpoints) rememberOwnerLink(w http.ResponseWriter, r *http.Request) {

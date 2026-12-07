@@ -674,9 +674,13 @@ func (s *session) applyPositioned(event positionedEvent) {
 	}
 }
 
+// The host starts waiting before the HTTP answer reaches the viewer, which
+// then allows 25 seconds for ICE and DTLS to establish the media transport.
+const initialConnectionTimeout = 30 * time.Second
+
 func (s *session) run(config capture.Config) {
 	defer s.close()
-	timer := time.NewTimer(15 * time.Second)
+	timer := time.NewTimer(initialConnectionTimeout)
 	select {
 	case <-s.connected:
 		timer.Stop()
@@ -684,7 +688,7 @@ func (s *session) run(config capture.Config) {
 		timer.Stop()
 		return
 	case <-timer.C:
-		s.problem = "画面连接超时。请确认两台设备在同一局域网，并允许 LanRemote 通过专用网络防火墙。"
+		s.problem = "等待 WebRTC 连接超时。请确认两台设备的局域网可互通，并检查被控端配对端口的 UDP 入站规则。"
 		s.host.logger.Print(s.problem)
 		return
 	}

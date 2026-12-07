@@ -142,6 +142,7 @@
       <div class="stage-body">
         <p id="error" class="alert-banner alert-error" role="alert" hidden></p>
         <p id="discovery-error" class="alert-banner alert-warn" role="status" hidden></p>
+        <p id="request-feedback" class="alert-banner" role="status" hidden></p>
 
         <!-- macOS 被控权限一键引导（仅 macOS 且存在未授权项时显示） -->
         <section id="mac-perm-banner" class="mac-perm-banner" aria-label="macOS 权限引导" hidden>
@@ -337,6 +338,10 @@
             <h3>本机配对链接</h3>
           </div>
           <p class="section-desc">将本机链接复制给信任的设备即可连接。Windows 无人值守服务需要使用机主配对链接。</p>
+          <label id="host-port-row" for="host-port" hidden>被控端口（TCP / UDP）
+            <input id="host-port" type="number" min="1" max="65535" required inputmode="numeric" autocomplete="off">
+          </label>
+          <p id="host-listen-address" class="section-desc" hidden></p>
           <div id="host-link" hidden>
             <label class="sr-only" for="host-invite">本机配对链接</label>
             <div class="link-row">

@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"os"
@@ -33,12 +34,19 @@ import (
 // This exercises the encrypted offer, fixed UDP listener, media, control and
 // release lifecycle without requiring a display or sending system input.
 func TestLoopbackSession(t *testing.T) {
-	t.Run("manual", func(t *testing.T) { testLoopbackSession(t, false, false) })
-	t.Run("approved", func(t *testing.T) { testLoopbackSession(t, true, false) })
-	t.Run("owner-only service", func(t *testing.T) { testLoopbackSession(t, true, true) })
+	t.Run("manual", func(t *testing.T) { testLoopbackSession(t, Options{restrictedHost: true}) })
+	t.Run("approved", func(t *testing.T) { testLoopbackSession(t, Options{approvals: true}) })
+	t.Run("owner-only service", func(t *testing.T) { testLoopbackSession(t, Options{approvals: true, requireInvite: true}) })
+	t.Run("Linux desktop consent", func(t *testing.T) {
+		testLoopbackSession(t, Options{restrictedHost: true, confirmRequests: true})
+	})
+	t.Run("elevated Linux desktop", func(t *testing.T) {
+		testLoopbackSession(t, Options{restrictedHost: true, confirmRequests: true, requireInvite: true})
+	})
 }
 
-func testLoopbackSession(t *testing.T, approvals, requireInvite bool) {
+func testLoopbackSession(t *testing.T, options Options) {
+	approvals, requireInvite := options.approvals, options.requireInvite
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	ready := make(chan pairing.Invite, 1)
@@ -53,14 +61,9 @@ func testLoopbackSession(t *testing.T, approvals, requireInvite bool) {
 		clipboard = &testClipboard{testInput: device, started: make(chan string, 1), proceed: make(chan struct{})}
 		hostDevice = clipboard
 	}
-	options := Options{
-		Listen:        netip.MustParseAddrPort("127.0.0.1:0"),
-		approvals:     approvals,
-		requireInvite: requireInvite,
-		manualOnly:    !approvals,
-		routing:       func() func() { return func() {} },
-		onSession:     func(active bool, _ string) { connected <- active },
-	}
+	options.Listen = netip.MustParseAddrPort("127.0.0.1:0")
+	options.routing = func() func() { return func() {} }
+	options.onSession = func(active bool, _ string) { connected <- active }
 	if approvals {
 		options.downloads = t.TempDir()
 		audio = &testAudio{started: make(chan struct{}, 2), stopped: make(chan struct{}, 1), fail: true}
@@ -111,15 +114,19 @@ func testLoopbackSession(t *testing.T, approvals, requireInvite bool) {
 		if _, err := requestConnection(ctx, discovered, "Test Viewer"); err == nil {
 			t.Fatal("privileged host issued a discovery grant")
 		}
-	} else if approvals {
+	} else if approvals || options.confirmRequests {
 		invite = approvedInvite(t, ctx, <-hostReady, invite)
-	} else {
+	}
+	if options.restrictedHost {
 		client := &http.Client{Transport: &http.Transport{TLSClientConfig: invite.TLSConfig()}}
 		defer client.CloseIdleConnections()
 		for _, endpoint := range []struct{ method, path string }{
 			{"POST", "/request"}, {"GET", "/logs"}, {"GET", "/update"}, {"POST", "/update"},
 			{"POST", "/rename"}, {"POST", transfer.UploadPath},
 		} {
+			if endpoint.path == "/request" && options.confirmRequests && !requireInvite {
+				continue
+			}
 			req, err := http.NewRequestWithContext(ctx, endpoint.method, "https://"+invite.Address.String()+endpoint.path, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -189,6 +196,17 @@ func testLoopbackSession(t *testing.T, approvals, requireInvite bool) {
 		t.Fatal(ctx.Err())
 	}
 	request := signaling.Offer{Preset: "wifi", Offer: *peer.LocalDescription()}
+	if !approvals {
+		// A cold browser may post its SDP before its first interface is ready.
+		// Exercise the fixed-port host's authenticated peer-reflexive ICE path.
+		var retained []string
+		for _, line := range strings.Split(request.Offer.SDP, "\r\n") {
+			if !strings.HasPrefix(line, "a=candidate:") && line != "a=end-of-candidates" {
+				retained = append(retained, line)
+			}
+		}
+		request.Offer.SDP = strings.Join(retained, "\r\n")
+	}
 	response, err := post(ctx, invite, "/connect", request)
 	if err != nil {
 		t.Fatal(err)
@@ -204,7 +222,7 @@ func testLoopbackSession(t *testing.T, approvals, requireInvite bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if approvals && !requireInvite {
+	if (approvals || options.confirmRequests) && !requireInvite {
 		// A replay must be rejected before parsing the offer. Keep the request
 		// short so the early rejection does not race with a large TLS write.
 		replay, err := post(ctx, invite, "/connect", signaling.Offer{})
@@ -514,9 +532,15 @@ func verifyClipboardSession(t *testing.T, ctx context.Context, channel *webrtc.D
 
 func approvedInvite(t *testing.T, ctx context.Context, listener *host, manual pairing.Invite) pairing.Invite {
 	t.Helper()
-	raw, err := requestConnection(ctx, manual, "Test Mac")
-	if err != nil {
-		t.Fatal(err)
+	var raw string
+	if listener.options.confirmRequests {
+		raw = confirmDesktopRequest(t, ctx, listener, manual)
+	} else {
+		var err error
+		raw, err = requestConnection(ctx, manual, "Test Mac")
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	invite, err := pairing.Parse(raw)
 	if err != nil || invite.Token == manual.Token {
@@ -529,6 +553,95 @@ func approvedInvite(t *testing.T, ctx context.Context, listener *host, manual pa
 		t.Fatal("grant was not bound to the requester IP")
 	}
 	return invite
+}
+
+func confirmDesktopRequest(t *testing.T, ctx context.Context, listener *host, peer pairing.Invite) string {
+	t.Helper()
+	type response struct {
+		invite string
+		err    error
+	}
+	peer.Token = ""
+	for _, allow := range []bool{false, true} {
+		reply := make(chan response, 1)
+		go func() {
+			invite, err := requestConnection(ctx, peer, "Test Mac")
+			reply <- response{invite, err}
+		}()
+		request := listener.pendingRequest()
+		for request == nil {
+			select {
+			case result := <-reply:
+				t.Fatalf("discovery request finished before local consent: %v", result.err)
+			case <-ctx.Done():
+				t.Fatal("discovery request did not reach the host")
+			case <-time.After(5 * time.Millisecond):
+				request = listener.pendingRequest()
+			}
+		}
+		if request.Name != "Test Mac" || request.Address != "127.0.0.1" {
+			t.Fatalf("unexpected local approval prompt: %+v", request)
+		}
+		if !allow {
+			response, err := post(ctx, peer, "/request", map[string]string{"name": "Other Viewer"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Body.Close()
+			if response.StatusCode != http.StatusConflict {
+				t.Fatalf("overlapping discovery request returned %s", response.Status)
+			}
+		}
+		if err := listener.approve("wrong-request-id", true); err == nil {
+			t.Fatal("unrelated local approval accepted")
+		}
+		if err := listener.approve(request.ID, allow); err != nil {
+			t.Fatal(err)
+		}
+		result := <-reply
+		if allow {
+			if result.err != nil {
+				t.Fatal(result.err)
+			}
+			return result.invite
+		}
+		if result.err == nil || result.invite != "" || listener.pendingRequest() != nil {
+			t.Fatal("declined discovery request still active or authorized")
+		}
+	}
+	t.Fatal("missing discovery grant")
+	return ""
+}
+
+func TestPendingApprovalEndsWithoutGrant(t *testing.T) {
+	for _, end := range []string{"timeout", "viewer canceled", "host stopped"} {
+		t.Run(end, func(t *testing.T) {
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			viewer, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			p := &pendingApproval{info: ApprovalRequest{ID: "pending"}, canceled: viewer.Done(), deadline: time.Now().Add(approvalWait)}
+			listener := &host{ctx: ctx, pending: p}
+			response := httptest.NewRecorder()
+			switch end {
+			case "timeout":
+				p.deadline = time.Now()
+			case "viewer canceled":
+				cancel()
+			case "host stopped":
+				stop()
+			}
+			if token := listener.awaitApproval(response, p); token != "" || listener.pending != nil || listener.grant != nil {
+				t.Fatal("ended request remained pending or received a grant")
+			}
+			if err := listener.approve(p.info.ID, true); err == nil {
+				t.Fatal("accepted consent after the request ended")
+			}
+			if end == "timeout" && response.Code != http.StatusRequestTimeout {
+				t.Fatalf("timeout returned %d", response.Code)
+			}
+		})
+	}
 }
 
 func post(ctx context.Context, invite pairing.Invite, path string, data any) (*http.Response, error) {

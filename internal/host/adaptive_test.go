@@ -138,6 +138,36 @@ func TestBitrateControllerRespondsToHighRTT(t *testing.T) {
 	}
 }
 
+func TestBitrateControllerUsesActiveTrafficForCaptureFPS(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		targetFPS int
+		actualFPS float64
+		kbps      float64
+		packets   uint64
+		wantPerf  int
+	}{
+		{"static damage-driven desktop", 60, 4, 75, 114, 0},
+		{"busy 1080p30 software encoder", 30, 14, 3200, 650, 1},
+		{"healthy 1080p30 software encoder", 30, 29, 3200, 650, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			c := newBitrateController(0, start)
+			for _, elapsed := range []time.Duration{6, 8, 10} {
+				c.observeSample(adaptSample{
+					now: start.Add(elapsed * time.Second), winPkts: tc.packets,
+					actualKbps: tc.kbps, capKbps: 5000, actualFPS: tc.actualFPS,
+					targetFPS: tc.targetFPS, rttMs: 4, decMs: 4, allowPerf: true, maxPerf: 1,
+				})
+			}
+			if c.perfLevel != tc.wantPerf || c.level != 0 {
+				t.Fatalf("perf=%d, bitrate=%d; want perf=%d and unchanged bitrate", c.perfLevel, c.level, tc.wantPerf)
+			}
+		})
+	}
+}
+
 func TestBitrateControllerScalesPerfOnHostAndViewerOverload(t *testing.T) {
 	start := time.Now()
 	c := newBitrateController(0, start)

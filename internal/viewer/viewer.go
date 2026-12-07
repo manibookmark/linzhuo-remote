@@ -12,8 +12,10 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	brand "lanremote/assets"
@@ -158,14 +160,35 @@ func forwardWithHeaders(w http.ResponseWriter, r *http.Request, rawInvite string
 	for k, v := range extraHeaders {
 		request.Header.Set(k, v)
 	}
-	response, err := peerClient(invite, 14*time.Second).Do(request)
+	// Trace the outbound connection so a TLS timeout is distinguishable from
+	// a blocked TCP port, including when http.Client wraps the underlying error.
+	var tcpConnected, tlsConnected atomic.Bool
+	trace := &httptrace.ClientTrace{
+		TLSHandshakeStart: func() { tcpConnected.Store(true) },
+		GotConn:           func(httptrace.GotConnInfo) { tlsConnected.Store(true) },
+	}
+	request = request.WithContext(httptrace.WithClientTrace(request.Context(), trace))
+	timeout := 14 * time.Second
+	if path == "/connect" {
+		// TCP and TLS may each take four seconds on a cold connection.
+		// Leave the host its eight-second ICE gathering window as well.
+		timeout = 18 * time.Second
+	}
+	response, err := peerClient(invite, timeout).Do(request)
 	if err != nil {
 		log.Printf("[viewer] POST https://%s%s 网络错误: %v", invite.Address, path, err)
-		if errors.Is(err, pairing.ErrFingerprint) {
-			signaling.Error(w, http.StatusBadGateway, pairing.ErrFingerprint.Error())
-			return
+		var message string
+		switch {
+		case errors.Is(err, pairing.ErrFingerprint):
+			message = pairing.ErrFingerprint.Error()
+		case tlsConnected.Load():
+			message = fmt.Sprintf("已与 %s 完成 TLS 握手，未收到信令响应。请确认被控服务仍在运行。", invite.Address)
+		case tcpConnected.Load():
+			message = fmt.Sprintf("已连接 %s 的 TCP 端口，TLS 握手未完成。请确认该端口运行的是当前配对的邻桌服务。", invite.Address)
+		default:
+			message = fmt.Sprintf("无法连接被控端 %s 的 TCP 端口。请确认已开启被控、地址可达，并检查该端口的入站规则。", invite.Address)
 		}
-		signaling.Error(w, http.StatusBadGateway, "无法连接被控端，请检查配对链接、局域网互通及防火墙")
+		signaling.Error(w, http.StatusBadGateway, message)
 		return
 	}
 	writePeerResponse(w, response)

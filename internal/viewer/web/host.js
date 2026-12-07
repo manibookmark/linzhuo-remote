@@ -17,6 +17,8 @@ import {
 const launchParams = new URLSearchParams(location.hash.slice(1));
 export const desktopKey = launchParams.get("desktop");
 const shareKey = launchParams.get("share");
+// The peer may take up to 22 seconds to approve a nearby connection.
+const discoveryRequestTimeout = 28000;
 const localBar = document.querySelector("#local-bar");
 const workspaceFooter = document.querySelector("#workspace-footer");
 const cliManualHost = document.querySelector("#cli-manual-host");
@@ -44,8 +46,12 @@ const outgoingState = document.querySelector("#outgoing-state");
 const cancelButton = document.querySelector("#cancel-request");
 const connectError = document.querySelector("#error");
 const discoveryError = document.querySelector("#discovery-error");
+const requestFeedback = document.querySelector("#request-feedback");
 const connectButton = document.querySelector("#connect");
 const hostSettings = document.querySelector("#host-settings");
+const hostPortRow = document.querySelector("#host-port-row");
+const hostPort = document.querySelector("#host-port");
+const hostListenAddress = document.querySelector("#host-listen-address");
 const startButton = document.querySelector("#host-start");
 const stopButton = document.querySelector("#host-stop");
 const hostCopyQuick = document.querySelector("#host-copy-quick");
@@ -161,6 +167,7 @@ let viewerActive = false;
 let connectionRequest = null;
 let approval = null;
 let observedRequest = "";
+let requestFeedbackTimer = 0;
 let hostAction = "";
 let hostActionError = "";
 let micInstalling = false;
@@ -513,15 +520,28 @@ function updateDevices(next, forceRender = false) {
   onDevicesChange?.(devices);
 }
 
+function showRequestFeedback(message = "", warn = false) {
+  clearTimeout(requestFeedbackTimer);
+  requestFeedback.classList.toggle("alert-warn", warn);
+  showMessage(requestFeedback, message);
+  if (message) {
+    requestFeedbackTimer = setTimeout(() => showMessage(requestFeedback), 8000);
+  }
+}
+
 function renderIncoming(request) {
   incoming.hidden = !request;
   if (!request) {
+    if (observedRequest && !approval) {
+      showRequestFeedback(approvalError.textContent || `来自 ${requesterName.textContent} 的请求已结束，如需连接请对方重试。`, true);
+    }
     observedRequest = "";
   } else {
     if (request.id !== observedRequest) {
       requesterName.textContent = request.name;
       requesterAddress.textContent = request.address;
       observedRequest = request.id;
+      showRequestFeedback();
       showMessage(approvalError);
       windowAction("attention");
     }
@@ -585,6 +605,14 @@ function render() {
   showMessage(hostError, hostActionError || status.error);
 
   if (shareKey) {
+    hostPortRow.hidden = !status.listenPort || accepting;
+    hostPort.disabled = phase !== "idle";
+    if (status.listenPort && hostPort.defaultValue !== String(status.listenPort)) {
+      hostPort.defaultValue = String(status.listenPort);
+      hostPort.value = hostPort.defaultValue;
+    }
+    hostListenAddress.hidden = !accepting || !status.address;
+    hostListenAddress.textContent = hostListenAddress.hidden ? "" : `当前监听 ${status.address}（TCP / UDP）`;
     if (phase === "starting") {
       startButton.hidden = true;
       stopButton.hidden = false;
@@ -593,8 +621,6 @@ function render() {
     hostLinkEmpty.textContent = phase === "starting"
       ? status.detail || "正在准备本机桌面共享…"
       : "开启本机被控后将自动生成配对链接。";
-    showMessage(discoveryError);
-    return;
   }
   updateDevices(status.devices);
   updateButtons();
@@ -608,7 +634,9 @@ function render() {
   const title = rt
     ? (rt.phase === "extracting" ? "正在解压视频组件…" : "正在下载 FFmpeg 视频组件…")
     : (phase === "starting" ? "正在查找附近设备…" : "暂未发现附近设备");
-  const detail = status.error || (phase === "starting" ? status.detail : "") || (phase === "idle"
+  const detail = status.error || (phase === "starting" ? status.detail : "") || (shareKey
+    ? "请确认对方在同一局域网打开邻桌并开启被控。也可以使用对方的配对链接连接。"
+    : phase === "idle"
     ? "点击「开启被控」后，当前直连局域网的设备可控制本机，无需逐次确认。也可用配对链接连接其他电脑。"
     : "在同一局域网的另一台电脑打开邻桌 Linzhuo 即可自动发现。");
   if (emptyTitle.textContent !== title) {
@@ -638,6 +666,10 @@ function render() {
     }
   }
   showMessage(discoveryError, status.discoveryError);
+  renderIncoming(status.request);
+  if (!desktopKey) {
+    return;
+  }
   if (micBadge && micStatus && micActions) {
     const mac = isMacPlatform();
     if (status.micDevice && status.micProblem) {
@@ -822,7 +854,6 @@ function render() {
       }
     }
   }
-  renderIncoming(status.request);
   updateWake(status);
   updateTargetShare(status, desktopKey);
 }
@@ -885,12 +916,19 @@ async function changeHost(action) {
   if (hostAction) {
     return;
   }
+  const payload = {};
+  if (action === "start" && shareKey && status.listenPort) {
+    if (!hostPort.reportValidity()) {
+      return;
+    }
+    payload.port = hostPort.valueAsNumber;
+  }
   hostAction = action;
   hostActionError = "";
   render();
   const version = ++statusVersion;
   try {
-    const next = await hostRequest(action, {}, timeoutSignal(10000));
+    const next = await hostRequest(action, payload, timeoutSignal(10000));
     if (version === statusVersion) {
       statusVersion++;
       updateStatus(next);
@@ -918,9 +956,15 @@ async function approve(allow) {
       statusVersion++;
       updateStatus(next);
     }
+    if (!status.request) {
+      showRequestFeedback(allow ? `已允许 ${approval.name} 本次连接。` : `已拒绝 ${approval.name} 的连接请求。`);
+    }
   } catch (error) {
+    const message = errorText(error, "无法处理此请求，请重试。");
     if (status.request?.id === approval.id) {
-      showMessage(approvalError, errorText(error, "无法处理此请求，请重试。"));
+      showMessage(approvalError, message);
+    } else if (!status.request) {
+      showRequestFeedback(message, true);
     }
   } finally {
     approval = null;
@@ -949,11 +993,11 @@ async function requestDevice(device, connect) {
   connectionRequest = current;
   showMessage(connectError);
   const label = displayDeviceName(device);
-  outgoingState.textContent = "正在连接 " + label + "…";
+  outgoingState.textContent = "正在请求连接 " + label + "，请留意对方的确认提示…";
   outgoing.hidden = false;
   updateButtons();
   logClient("request", `requestDevice start address=${device.address}`, label);
-  const timeout = setTimeout(() => current.abort.abort(new Error("连接对方设备超时。")), 15000);
+  const timeout = setTimeout(() => current.abort.abort(new Error("连接对方设备超时。")), discoveryRequestTimeout);
   let invite;
   try {
     const result = await hostRequest("request", { id: device.id }, current.abort.signal);
@@ -992,7 +1036,7 @@ export async function connectDiscoveredDevice(device, presetOverride = "") {
     return false;
   }
   try {
-    const result = await hostRequest("request", { id: device.id }, timeoutSignal(12000));
+    const result = await hostRequest("request", { id: device.id }, timeoutSignal(discoveryRequestTimeout));
     if (typeof result?.invite !== "string" || !result.invite.startsWith("lanremote://")) {
       return false;
     }
@@ -1125,27 +1169,23 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
   onDevicesChange = typeof options.onDevicesUpdated === "function" ? options.onDevicesUpdated : null;
   initializeViewerSettings();
   if (!desktopKey) {
-    // Browser clients use the inline pairing form. The Linux launcher also
-    // provides local controls for sharing the screen.
     cliManualHost.hidden = false;
     cliManualHost.append(...manualContent.children);
-    if (shareKey) {
-      localBar.hidden = false;
-      localNameEditBtn.hidden = true;
-      hostSettings.querySelector(".section-desc").textContent =
-        "点击「开启被控」后，只将本机配对链接发给你允许控制这台电脑的人。关闭页面后共享会继续，点击「暂停被控」或在启动终端按 Ctrl+C 即可结束。";
-      startButton.addEventListener("click", () => void changeHost("start"));
-      stopButton.addEventListener("click", () => void changeHost("stop"));
-      copyButton.addEventListener("click", () => void copyInvite());
-      window.addEventListener("pagehide", () => { pageAvailable = false; clearTimeout(timer); });
-      window.addEventListener("pageshow", () => { pageAvailable = true; void refresh(); });
-      void refresh();
+    if (!shareKey) {
+      return;
     }
-    return;
+    localNameEditBtn.hidden = true;
+    openManualEmptyBtn.hidden = true;
+    hostSettings.querySelector(".section-desc").textContent =
+      "开启被控后，同一局域网的设备可以发现本机。请保持此页打开以确认附近设备的请求。持有本机配对链接的人可直接连接，关闭页面后共享仍会继续。";
   }
 
   localBar.hidden = false;
   nearby.hidden = false;
+  initializeNearby(connect);
+  if (!desktopKey) {
+    return;
+  }
   workspaceFooter.hidden = false;
 
   openManualBtn?.addEventListener("click", () => setManualOpen(true));
@@ -1172,43 +1212,6 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
     void saveLocalDeviceName("", settingsNameMsg);
   });
 
-  closeAliasBtn?.addEventListener("click", closeAliasModal);
-  aliasBackdrop?.addEventListener("click", (event) => {
-    if (event.target === aliasBackdrop) {
-      closeAliasModal();
-    }
-  });
-  aliasForm?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    if (aliasTarget) {
-      setDeviceAlias(aliasTarget, aliasInput?.value || "");
-    }
-    closeAliasModal();
-  });
-  aliasResetBtn?.addEventListener("click", () => {
-    if (aliasTarget) {
-      setDeviceAlias(aliasTarget, "");
-    }
-    closeAliasModal();
-  });
-  onAliasesChange(() => {
-    updateDevices(status.devices || [], true);
-    updateButtons();
-  });
-
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      if (localNameEditing) {
-        setLocalNameEditing(false);
-      }
-      if (aliasBackdrop && !aliasBackdrop.hidden) {
-        closeAliasModal();
-      }
-      if (manualBackdrop && !manualBackdrop.hidden) {
-        setManualOpen(false);
-      }
-    }
-  }, true);
   quitAppBtn?.addEventListener("click", () => windowAction("quit"));
   openLogsBtn?.addEventListener("click", () => windowAction("open-logs"));
   installVBCableBtn?.addEventListener("click", async () => {
@@ -1381,6 +1384,47 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
   initializeLanLogs(desktopKey);
   installWindowControls();
   window.addEventListener("load", installWindowControls, { once: true });
+  initializeWake((payload) => hostRequest("wake", payload, timeoutSignal(5000)), openAliasModal);
+}
+
+function initializeNearby(connect) {
+  closeAliasBtn?.addEventListener("click", closeAliasModal);
+  aliasBackdrop?.addEventListener("click", (event) => {
+    if (event.target === aliasBackdrop) {
+      closeAliasModal();
+    }
+  });
+  aliasForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (aliasTarget) {
+      setDeviceAlias(aliasTarget, aliasInput?.value || "");
+    }
+    closeAliasModal();
+  });
+  aliasResetBtn?.addEventListener("click", () => {
+    if (aliasTarget) {
+      setDeviceAlias(aliasTarget, "");
+    }
+    closeAliasModal();
+  });
+  onAliasesChange(() => {
+    updateDevices(status.devices || [], true);
+    updateButtons();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      if (localNameEditing) {
+        setLocalNameEditing(false);
+      }
+      if (aliasBackdrop && !aliasBackdrop.hidden) {
+        closeAliasModal();
+      }
+      if (manualBackdrop && !manualBackdrop.hidden) {
+        setManualOpen(false);
+      }
+    }
+  }, true);
   deviceList.addEventListener("click", (event) => {
     const renameBtn = event.target.closest(".device-rename");
     if (renameBtn) {
@@ -1402,12 +1446,11 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
   stopButton.addEventListener("click", () => void changeHost("stop"));
   copyButton.addEventListener("click", () => void copyInvite(copyFeedback));
   hostCopyQuick?.addEventListener("click", () => void copyInvite(hostQuickFeedback));
-  initializeWake((payload) => hostRequest("wake", payload, timeoutSignal(5000)), openAliasModal);
   allowButton.addEventListener("click", () => void approve(true));
   rejectButton.addEventListener("click", () => void approve(false));
   window.addEventListener("focus", () => {
     void refresh();
-    if (isMacPlatform() && (status.screenPermission !== true || status.accessibilityPermission !== true)) {
+    if (desktopKey && isMacPlatform() && (status.screenPermission !== true || status.accessibilityPermission !== true)) {
       setTimeout(() => void refresh(), 650);
     }
   });

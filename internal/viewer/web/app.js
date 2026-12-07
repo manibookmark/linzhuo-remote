@@ -1,4 +1,5 @@
 import { timeoutSignal } from "./compat.js";
+import { connectionProblem, pairingEndpoint, waitForIce } from "./connection-status.js";
 import { displayDeviceName, onAliasesChange } from "./aliases.js";
 import { connectDiscoveredDevice, desktopKey, initializeDesktop, rememberOwnerLink, setViewerActive } from "./host.js";
 import { logClient } from "./logs.js";
@@ -716,43 +717,6 @@ function activateSession(session) {
   }
 }
 
-function waitForIce(peer, signal) {
-  if (signal.aborted) {
-    return Promise.reject(signal.reason);
-  }
-  if (peer.iceGatheringState === "complete") {
-    return Promise.resolve();
-  }
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => settle(new Error("收集局域网连接地址超时")), 6000);
-
-    function settle(error) {
-      clearTimeout(timeout);
-      peer.removeEventListener("icegatheringstatechange", check);
-      signal.removeEventListener("abort", abort);
-      if (error) {
-        reject(error);
-      } else {
-        resolve();
-      }
-    }
-
-    function check() {
-      if (peer.iceGatheringState === "complete") {
-        settle();
-      }
-    }
-
-    function abort() {
-      settle(signal.reason);
-    }
-
-    peer.addEventListener("icegatheringstatechange", check);
-    signal.addEventListener("abort", abort, { once: true });
-    check();
-  });
-}
-
 function postDisconnect(session) {
   if (session.id) {
     void fetch("/api/disconnect", {
@@ -765,7 +729,7 @@ function postDisconnect(session) {
 }
 
 function endSession(session, message = "", focus = true, notifyHost = true) {
-  if (!session || !sessions.has(session.key)) {
+  if (!session || sessions.get(session.key) !== session) {
     return;
   }
   const wasActive = active === session;
@@ -823,10 +787,11 @@ function endSession(session, message = "", focus = true, notifyHost = true) {
 }
 
 function enableInputWhenReady(session) {
-  if (!sessions.has(session.key) || !session.hasFrame || session.control.readyState !== "open") {
+  if (sessions.get(session.key) !== session || !session.hasFrame || session.control.readyState !== "open") {
     return;
   }
   clearTimeout(session.setupTimer);
+  session.setupStage = "ready";
   session.statusLabel = isMicActive(session) ? "已连接 · 语音已通" : "已连接";
   session.statusLive = true;
   readyClipboard(session.control);
@@ -1004,9 +969,22 @@ async function updateStats(session) {
   }
 }
 
+function enterSetupStage(session, stage, label) {
+  if (sessions.get(session.key) !== session || session.setupStage === stage || session.setupStage === "ready") {
+    return;
+  }
+  clearTimeout(session.setupTimer);
+  session.setupStage = stage;
+  session.statusLabel = label;
+  if (active === session) {
+    showStatus(label);
+  }
+  session.setupTimer = setTimeout(() => endSession(session, `${session.name}：${connectionProblem(session)}`), 25000);
+}
+
 function monitorSession(session) {
   session.peer.addEventListener("iceconnectionstatechange", () => {
-    if (!sessions.has(session.key)) {
+    if (sessions.get(session.key) !== session) {
       return;
     }
     const state = session.peer.iceConnectionState;
@@ -1015,14 +993,17 @@ function monitorSession(session) {
     }
   });
   session.peer.addEventListener("connectionstatechange", () => {
-    if (!sessions.has(session.key)) {
+    if (sessions.get(session.key) !== session) {
       return;
     }
     logClient("webrtc", `connectionState=${session.peer.connectionState} ice=${session.peer.iceConnectionState}`, session.name);
     clearTimeout(session.recoveryTimer);
     switch (session.peer.connectionState) {
       case "connected":
-        session.statusLabel = session.hasFrame ? (isMicActive(session) ? "已连接 · 语音已通" : "已连接") : "等待画面";
+        enterSetupStage(session, "media", "WebRTC 已连通，等待远程画面");
+        if (session.hasFrame) {
+          session.statusLabel = isMicActive(session) ? "已连接 · 语音已通" : "已连接";
+        }
         session.statusLive = session.hasFrame;
         if (!session.statsTimer) {
           session.statsTimer = setInterval(() => void updateStats(session), 1200);
@@ -1051,7 +1032,7 @@ function monitorSession(session) {
         session.recoveryTimer = setTimeout(() => endSession(session, `${session.name} 连接已中断`), 5000);
         break;
       case "failed":
-        endSession(session, session.updating ? (session.updatingNotice || `${session.name} 正在重启更新，等待自动重连…`) : `${session.name} 远程连接未建立，请确认同一局域网并检查防火墙`);
+        endSession(session, session.updating ? (session.updatingNotice || `${session.name} 正在重启更新，等待自动重连…`) : `${session.name}：${connectionProblem(session)}`);
         break;
       case "closed":
         endSession(session, session.updating ? (session.updatingNotice || `${session.name} 正在重启更新，等待自动重连…`) : `${session.name} 远程连接已关闭`);
@@ -1092,7 +1073,8 @@ function monitorSession(session) {
   });
   session.control.addEventListener("close", () => {
     logClient("webrtc", `control DataChannel closed updating=${Boolean(session.updating)}`, session.name, session.updating ? "info" : "warn");
-    endSession(session, session.updating ? (session.updatingNotice || `${session.name} 正在重启更新，等待自动重连…`) : `${session.name} 已断开连接`);
+    const problem = session.setupStage === "media" ? "WebRTC 控制通道在会话就绪前关闭。" : connectionProblem(session);
+    endSession(session, session.updating ? (session.updatingNotice || `${session.name} 正在重启更新，等待自动重连…`) : `${session.name}：${problem}`);
   });
   session.control.addEventListener("message", (event) => {
     if (!sessions.has(session.key) || typeof event.data !== "string" || event.data.length > 60 * 1024) {
@@ -1268,6 +1250,7 @@ async function connect(invite, preset, meta = {}) {
     name: deriveName(invite, meta.name),
     peer,
     invite,
+    endpoint: pairingEndpoint(invite),
     picture,
     video,
     abort: new AbortController(),
@@ -1299,7 +1282,7 @@ async function connect(invite, preset, meta = {}) {
   syncHostViewerState();
   monitorSession(session);
   activateSession(session);
-  session.setupTimer = setTimeout(() => endSession(session, `${session.name} 建立连接或等待远程画面超时`), 25000);
+  enterSetupStage(session, "local", "正在准备本机 WebRTC 连接");
   showError();
 
   try {
@@ -1342,11 +1325,12 @@ async function connect(invite, preset, meta = {}) {
       }
     }
 
+    const linkProbe = preset === "auto" ? detectViewerLink(session) : null;
     await peer.setLocalDescription(await peer.createOffer());
     await waitForIce(peer, session.abort.signal);
     let requestedPreset = preset;
     if (preset === "auto") {
-      await detectViewerLink(session);
+      await linkProbe;
       requestedPreset = session.viewerLink === "wifi" ? "auto-wifi" : "auto";
     }
     const dpr = Math.max(1, Number(window.devicePixelRatio) || 1);
@@ -1364,6 +1348,7 @@ async function connect(invite, preset, meta = {}) {
         viewerHeight,
       }),
     });
+    enterSetupStage(session, "signaling", `正在交换配对信令（${session.endpoint || "被控端"}）`);
     let response = await postOffer(requestedPreset);
     let result = await response.json();
     if (response.status === 400 && (requestedPreset === "auto" || requestedPreset === "auto-wifi")) {
@@ -1381,10 +1366,11 @@ async function connect(invite, preset, meta = {}) {
     if (!session.viewerLink) {
       void detectViewerLink(session);
     }
-    if (!sessions.has(session.key)) {
+    if (sessions.get(session.key) !== session) {
       postDisconnect(session);
       return;
     }
+    enterSetupStage(session, "ice", "配对信令已完成，正在建立 UDP 连接");
     await peer.setRemoteDescription(result.answer);
     if (meta.ownerLink) {
       void rememberOwnerLink(invite).catch((error) => showError(error.message));
@@ -1409,11 +1395,22 @@ function send(channel, message) {
 }
 
 function releaseInput() {
+  if (captured) {
+    releaseChannelInput(active?.control, pressedKeys.size > 0 || pressedButtons.size > 0);
+  }
+  clearInputCapture();
+}
+
+function releaseChannelInput(channel, heldInput) {
+  if (!send(channel, { type: "release" }) && heldInput) {
+    // Closing the control channel ends this session and releases input on the host.
+    channel?.close();
+  }
+}
+
+function clearInputCapture() {
   discardMove();
   releasePointer();
-  if (captured) {
-    send(active?.control, { type: "release" });
-  }
   captured = false;
   clipboardFocusLost();
   setNativeKeyboardHook(false);
@@ -1534,10 +1531,10 @@ function sendRemotePasteChord(channel) {
     return false;
   }
   const mod = active?.hostOS === "darwin" ? "MetaLeft" : "ControlLeft";
-  return send(channel, { type: "key", code: mod, down: true }) &&
-    send(channel, { type: "key", code: "KeyV", down: true }) &&
-    send(channel, { type: "key", code: "KeyV", down: false }) &&
-    send(channel, { type: "key", code: mod, down: false });
+  return sendRemoteKey(channel, mod, true) &&
+    sendRemoteKey(channel, "KeyV", true) &&
+    sendRemoteKey(channel, "KeyV", false) &&
+    sendRemoteKey(channel, mod, false);
 }
 
 function mapKeyForActiveHost(code) {
@@ -1563,8 +1560,8 @@ function pressPhysicalKey(code, allowRepeat = false) {
     for (const heldCode of [...physicalControls, ...physicalMetas]) {
       const target = mappedKeys.get(heldCode) || mapKeyForActiveHost(heldCode);
       mappedKeys.set(heldCode, target);
-      if (!pressedKeys.has(target)) {
-        changeKey(target, true);
+      if (!pressedKeys.has(target) && !changeKey(target, true)) {
+        return;
       }
     }
   }
@@ -1575,12 +1572,12 @@ function pressPhysicalKey(code, allowRepeat = false) {
     if (!altTabSwitched) {
       for (const altCode of physicalAlts) {
         const sentAlt = mappedKeys.get(altCode) || altCode;
-        if (pressedKeys.has(sentAlt)) {
-          changeKey(sentAlt, false);
+        if (pressedKeys.has(sentAlt) && !changeKey(sentAlt, false)) {
+          return;
         }
       }
-      if (!pressedKeys.has("MetaLeft")) {
-        changeKey("MetaLeft", true);
+      if (!pressedKeys.has("MetaLeft") && !changeKey("MetaLeft", true)) {
+        return;
       }
       altTabSwitched = true;
     }
@@ -1622,13 +1619,26 @@ function releasePhysicalKey(code) {
 }
 
 function changeKey(code, down) {
-  if (send(active?.control, { type: "key", code, down })) {
-    if (down) {
-      pressedKeys.add(code);
-    } else {
-      pressedKeys.delete(code);
-    }
+  if (!sendRemoteKey(active?.control, code, down)) {
+    return false;
   }
+  if (down) {
+    pressedKeys.add(code);
+  } else {
+    pressedKeys.delete(code);
+  }
+  return true;
+}
+
+function sendRemoteKey(channel, code, down) {
+  if (send(channel, { type: "key", code, down })) {
+    return true;
+  }
+  releaseChannelInput(channel, true);
+  if (channel && channel === active?.control) {
+    clearInputCapture();
+  }
+  return false;
 }
 
 form.addEventListener("submit", (event) => {
@@ -1941,8 +1951,8 @@ window.addEventListener("keydown", (event) => {
   if (shortcut) {
     if (!event.repeat) {
       for (const modCode of remoteModifierCodes) {
-        if (pressedKeys.has(modCode)) {
-          changeKey(modCode, false);
+        if (pressedKeys.has(modCode) && !changeKey(modCode, false)) {
+          return;
         }
       }
       void performClipboard(shortcut, sendRemotePasteChord);

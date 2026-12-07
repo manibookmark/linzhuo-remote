@@ -150,7 +150,10 @@ func (c *bitrateController) observeSample(s adaptSample) (bitrateLevel, perfLeve
 	// Compute / decode dimension (auto mode only).
 	var hostOverload, viewerOverload bool
 	if s.allowPerf && s.maxPerf > 0 {
-		hostOverload = s.targetFPS >= 45 && s.actualFPS > 0 && s.actualFPS < float64(s.targetFPS)*0.62 && s.winPkts >= 40
+		// Damage-driven desktops send only a few frames per second when idle.
+		// Use FPS as a load signal only while the screen generates active traffic.
+		activeCapture := !lowTraffic && s.targetFPS >= 30 && s.actualFPS > 0
+		hostOverload = activeCapture && s.actualFPS < float64(s.targetFPS)*0.62
 		viewerOverload = (s.targetFPS >= 45 && s.decMs >= 25) ||
 			(s.targetFPS > 0 && s.targetFPS < 45 && s.decMs >= 38) ||
 			(s.viewerDropped && s.loss < 0.01)
@@ -159,7 +162,7 @@ func (c *bitrateController) observeSample(s adaptSample) (bitrateLevel, perfLeve
 			c.perfCleanSince = s.now
 		} else {
 			c.perfBadWindows = 0
-			if (s.targetFPS >= 45 && s.actualFPS > 0 && s.actualFPS < float64(s.targetFPS)*0.85) ||
+			if lowTraffic || (activeCapture && s.actualFPS < float64(s.targetFPS)*0.85) ||
 				s.decMs >= 16 || s.viewerDropped {
 				c.perfCleanSince = s.now
 			}
