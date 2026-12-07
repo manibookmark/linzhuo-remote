@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -186,5 +188,113 @@ func TestWebStylesMacOSWebKitParity(t *testing.T) {
 		if hasUnprefixedSelect && !strings.Contains(body, "-webkit-user-select:") {
 			t.Errorf("styles.css block uses user-select without -webkit-user-select: %q", strings.TrimSpace(block))
 		}
+	}
+}
+
+// Guard against ReferenceError and cross-OS keymap regressions in clipboard.js + keymap.js.
+func TestWebClipboardShortcutAllPairs(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; skipping JS clipboard shortcut runtime check")
+	}
+	webDir, err := filepath.Abs("web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clipboardURL := (&url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(filepath.Join(webDir, "clipboard.js"))}).String()
+	keymapURL := (&url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(filepath.Join(webDir, "keymap.js"))}).String()
+	// Stub browser globals before dynamically importing clipboard.js + keymap.js.
+	script := `
+const store = new Map();
+globalThis.localStorage = {
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, String(v)),
+};
+const navStub = { platform: "Win32", clipboard: { writeText: async () => {}, readText: async () => "" } };
+Object.defineProperty(globalThis, "navigator", { value: navStub, configurable: true, writable: true });
+const fakeEl = () => ({
+  textContent: "",
+  value: "",
+  dataset: {},
+  hidden: true,
+  disabled: false,
+  checked: false,
+  classList: { add: () => {}, remove: () => {}, toggle: () => {}, contains: () => false },
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  setAttribute: () => {},
+  removeAttribute: () => {},
+  querySelector: () => fakeEl(),
+  querySelectorAll: () => [],
+  replaceChildren: () => {},
+  focus: () => {},
+  blur: () => {},
+  click: () => {},
+});
+globalThis.document = {
+  documentElement: fakeEl(),
+  body: fakeEl(),
+  querySelector: () => fakeEl(),
+  querySelectorAll: () => [],
+  addEventListener: () => {},
+  createElement: () => fakeEl(),
+};
+globalThis.window = {
+  __linzhuoPlatform: "windows",
+  location: { origin: "http://127.0.0.1", hash: "", pathname: "/", search: "" },
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+  lanremoteClipboard: null,
+};
+globalThis.location = globalThis.window.location;
+globalThis.history = { replaceState: () => {} };
+const { saveCrossOSKeymap } = await import(` + "`" + keymapURL + "`" + `);
+const {
+  attachClipboard, readyClipboard, clipboardMessage, clipboardShortcut, noteRemoteClipboardWrite,
+} = await import(` + "`" + clipboardURL + "`" + `);
+
+function assertEq(label, got, want) {
+  if (got !== want) {
+    console.error("FAIL", label, "got=" + JSON.stringify(got), "want=" + JSON.stringify(want));
+    process.exit(1);
+  }
+}
+
+const cases = [
+  { name: "win->win", local: "windows", host: "windows", mode: "habit", copyEv: { code: "KeyC", ctrlKey: true, metaKey: false }, pasteEv: { code: "KeyV", ctrlKey: true, metaKey: false }, wantAfterCopyPaste: "" },
+  { name: "mac->mac", local: "darwin", host: "darwin", mode: "habit", copyEv: { code: "KeyC", ctrlKey: false, metaKey: true }, pasteEv: { code: "KeyV", ctrlKey: false, metaKey: true }, wantAfterCopyPaste: "" },
+  { name: "win->mac habit", local: "windows", host: "darwin", mode: "habit", copyEv: { code: "KeyC", ctrlKey: true, metaKey: false }, pasteEv: { code: "KeyV", ctrlKey: true, metaKey: false }, wantAfterCopyPaste: "paste-remote" },
+  { name: "win->mac physical", local: "windows", host: "darwin", mode: "physical", copyEv: { code: "KeyC", ctrlKey: false, metaKey: true }, pasteEv: { code: "KeyV", ctrlKey: false, metaKey: true }, wantAfterCopyPaste: "" },
+  { name: "mac->win habit", local: "darwin", host: "windows", mode: "habit", copyEv: { code: "KeyC", ctrlKey: false, metaKey: true }, pasteEv: { code: "KeyV", ctrlKey: false, metaKey: true }, wantAfterCopyPaste: "paste-remote" },
+  { name: "mac->win physical", local: "darwin", host: "windows", mode: "physical", copyEv: { code: "KeyC", ctrlKey: true, metaKey: false }, pasteEv: { code: "KeyV", ctrlKey: true, metaKey: false }, wantAfterCopyPaste: "" },
+];
+
+for (const tc of cases) {
+  window.__linzhuoPlatform = tc.local;
+  navigator.platform = tc.local === "darwin" ? "MacIntel" : "Win32";
+  saveCrossOSKeymap(tc.mode);
+  const ch = { readyState: "open", send: () => {} };
+  attachClipboard(ch, { name: tc.name });
+  readyClipboard(ch, true);
+  const cap = { type: "capabilities", clipboard: true, clipboardFiles: true, clipboardAnchor: true, hostOS: tc.host };
+  clipboardMessage(ch, cap, JSON.stringify(cap));
+
+  assertEq(tc.name + " copy", clipboardShortcut({ altKey: false, shiftKey: false, ...tc.copyEv }), "copy");
+  assertEq(tc.name + " first paste", clipboardShortcut({ altKey: false, shiftKey: false, ...tc.pasteEv }), "paste");
+
+  // Simulate post-remote-copy state (needsLocalCheck=false, hasPendingLocalPaste=false).
+  noteRemoteClipboardWrite();
+  assertEq(tc.name + " post-copy paste", clipboardShortcut({ altKey: false, shiftKey: false, ...tc.pasteEv }), tc.wantAfterCopyPaste);
+}
+console.log("ALL_CLIPBOARD_CASES_PASSED");
+`
+	cmd := exec.Command(nodeBin, "--input-type=module", "-e", script)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("clipboard.js shortcut check failed: %v\n%s", err, string(out))
+	}
+	if !strings.Contains(string(out), "ALL_CLIPBOARD_CASES_PASSED") {
+		t.Fatalf("unexpected node test output: %s", string(out))
 	}
 }

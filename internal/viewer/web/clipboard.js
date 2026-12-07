@@ -482,6 +482,7 @@ export function clipboardShortcut(event) {
     // (or unchecked) local copy. Once consumed, pass native host paste directly through;
     // for cross-OS translated modifier (e.g. Cmd+V on Mac -> Windows), emit remote paste chord.
     if (!clipboard.needsLocalCheck && !clipboard.hasPendingLocalPaste && !clipboard.pasteJob) {
+      const macHost = clipboard.hostOS === "darwin";
       const nativeHostMod = macHost ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey);
       return nativeHostMod ? "" : "paste-remote";
     }

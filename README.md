@@ -88,12 +88,12 @@ go build ./cmd/lanremote
 
 - **构建 Windows 桌面版与安装包**（需 PowerShell 与 [Inno Setup](https://jrsoftware.org/inno-setup/downloads)）：
   ```powershell
-  .\scripts\build-windows.ps1 -Version 0.8.7 -Output dist/Linzhuo.exe
-  .\scripts\build-installer.ps1 -Version 0.8.7 -PackageDir dist -OutputDirectory dist
+  .\scripts\build-windows.ps1 -Version 0.8.8 -Output dist/Linzhuo.exe
+  .\scripts\build-installer.ps1 -Version 0.8.8 -PackageDir dist -OutputDirectory dist
   ```
 - **构建 macOS 通用版（`.app` / `.dmg`）**：
   ```bash
-  ./scripts/build-macos.sh --version 0.8.7
+  ./scripts/build-macos.sh --version 0.8.8
   ```
 - **构建官网静态站点**（位于 `website/`，需 Python `fonttools`、`brotli`、`Pillow`）：
   ```powershell
