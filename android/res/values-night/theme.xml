@@ -1,0 +1,5 @@
+<resources>
+    <style name="LinzhuoThemeBase" parent="@android:style/Theme.Material.NoActionBar" />
+    <color name="system_bar_background">#11161F</color>
+    <bool name="system_bar_dark_icons">false</bool>
+</resources>

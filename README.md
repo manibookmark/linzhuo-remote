@@ -116,6 +116,10 @@ Ubuntu 26.04.1 LTS x86-64 虚拟机已验证 DEB 安装和双向使用。作为�
 
 两套环境首次发送按键时均出现过重复输入，后续复测未再出现。物理机局域网直连及其他 CPU 架构仍待实机验证。
 
+### Android 手机
+
+在 Android 10 及以上手机上，从[邻桌官网](https://lz.zj-ai.cn/)下载并安装 APK，即可在「附近设备」中连接局域网电脑。连接意外中断后，手机会尝试连回同一台电脑。手机开启屏幕共享后，电脑也能从附近设备选择手机，由机主确认观看或操作。详见 [Android 使用说明](android/README.md)。
+
 ### 鸿蒙兼容性
 
 HarmonyOS 原生应用需要单独适配。主控端可以复用邻桌的 WebRTC 会话界面，另需在鸿蒙端实现本地配对信令、证书指纹校验，并验证 ArkWeb 对 H.264 与数据通道的支持。当前页面依赖本机服务，直接在鸿蒙浏览器中打开另一台电脑的本机地址无法使用。[华为 ArkWeb 文档](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/web-component-overview/)

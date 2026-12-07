@@ -17,6 +17,7 @@ import {
 const launchParams = new URLSearchParams(location.hash.slice(1));
 export const desktopKey = launchParams.get("desktop");
 const shareKey = launchParams.get("share");
+const nearbyOnly = !desktopKey && !shareKey && window.linzhuoPhoneHost?.nearby === true;
 // The peer may take up to 22 seconds to approve a nearby connection.
 const discoveryRequestTimeout = 28000;
 const localBar = document.querySelector("#local-bar");
@@ -550,7 +551,31 @@ function renderIncoming(request) {
   }
 }
 
+function renderNearby(title, detail) {
+  updateDevices(status.devices);
+  window.linzhuoPhoneHost?.resume?.seen(devices);
+  updateButtons();
+  if (deviceCount) {
+    deviceCount.textContent = String(devices.length);
+    deviceCount.hidden = devices.length === 0;
+  }
+  deviceList.hidden = !devices.length;
+  emptyDevices.hidden = Boolean(devices.length);
+  if (emptyTitle.textContent !== title) {
+    emptyTitle.textContent = title;
+  }
+  if (emptyDetail.textContent !== detail) {
+    emptyDetail.textContent = detail;
+  }
+  showMessage(discoveryError, status.discoveryError);
+}
+
 function render() {
+  if (nearbyOnly) {
+    const title = status.state === "starting" ? "正在查找附近设备…" : "暂未发现附近设备";
+    renderNearby(title, "请在同一局域网的电脑上打开邻桌并开启被控。也可以粘贴配对链接连接。");
+    return;
+  }
   setPairedPeerCount(status.pairedPeerCount);
   const phase = hostAction === "start" ? "starting" : hostAction === "stop" ? "stopping" : status.state;
   const accepting = phase === "waiting" || phase === "connected";
@@ -622,14 +647,6 @@ function render() {
       ? status.detail || "正在准备本机桌面共享…"
       : "开启本机被控后将自动生成配对链接。";
   }
-  updateDevices(status.devices);
-  updateButtons();
-  if (deviceCount) {
-    deviceCount.textContent = String(devices.length);
-    deviceCount.hidden = devices.length === 0;
-  }
-  deviceList.hidden = !devices.length;
-  emptyDevices.hidden = Boolean(devices.length);
   const rt = phase === "starting" ? status.runtimeProgress : null;
   const title = rt
     ? (rt.phase === "extracting" ? "正在解压视频组件…" : "正在下载 FFmpeg 视频组件…")
@@ -639,12 +656,7 @@ function render() {
     : phase === "idle"
     ? "点击「开启被控」后，当前直连局域网的设备可控制本机，无需逐次确认。也可用配对链接连接其他电脑。"
     : "在同一局域网的另一台电脑打开邻桌 Linzhuo 即可自动发现。");
-  if (emptyTitle.textContent !== title) {
-    emptyTitle.textContent = title;
-  }
-  if (emptyDetail.textContent !== detail) {
-    emptyDetail.textContent = detail;
-  }
+  renderNearby(title, detail);
   if (ffmpegProgressBox) {
     ffmpegProgressBox.hidden = !rt;
     if (rt) {
@@ -665,7 +677,6 @@ function render() {
       }
     }
   }
-  showMessage(discoveryError, status.discoveryError);
   renderIncoming(status.request);
   if (!desktopKey) {
     return;
@@ -866,7 +877,8 @@ export async function rememberOwnerLink(invite) {
 }
 
 async function hostRequest(path, payload, signal) {
-  const headers = { "X-LanRemote-Desktop": desktopKey || shareKey };
+  const key = desktopKey || shareKey;
+  const headers = key ? { "X-LanRemote-Desktop": key } : {};
   if (payload) {
     headers["Content-Type"] = "application/json";
   }
@@ -875,7 +887,9 @@ async function hostRequest(path, payload, signal) {
     : { headers, signal });
   const result = await response.json();
   if (!response.ok) {
-    throw new Error(result?.error || "本机远控服务请求失败。");
+    const error = new Error(result?.error || "本机远控服务请求失败。");
+    error.status = response.status;
+    throw error;
   }
   return result;
 }
@@ -981,7 +995,14 @@ function endOutgoing() {
   updateButtons();
 }
 
-async function requestDevice(device, connect) {
+export function reconnectNearby(id) {
+  const device = devices.find(d => d.id === id);
+  if (!device || !connectHandler || connectionRequest || viewerActive) return false;
+  void requestDevice(device, connectHandler, true);
+  return true;
+}
+
+async function requestDevice(device, connect, reconnect = false) {
   if (connectedDeviceIds.has(device.id) && onSelectConnected) {
     onSelectConnected(device.id);
     return;
@@ -989,11 +1010,13 @@ async function requestDevice(device, connect) {
   if (connectionRequest) {
     return;
   }
+  if (!reconnect) window.linzhuoPhoneHost?.resume?.forget();
   const current = { deviceId: device.id, abort: new AbortController() };
   connectionRequest = current;
   showMessage(connectError);
   const label = displayDeviceName(device);
-  outgoingState.textContent = "正在请求连接 " + label + "，请留意对方的确认提示…";
+  outgoingState.textContent = reconnect ? `正在重新连接 ${label}…` :
+    `正在请求连接 ${label}，请留意对方的确认提示…`;
   outgoing.hidden = false;
   updateButtons();
   logClient("request", `requestDevice start address=${device.address}`, label);
@@ -1013,6 +1036,7 @@ async function requestDevice(device, connect) {
     logClient("request", `requestDevice failed: ${msg}`, label, "error");
     if (connectionRequest === current) {
       showMessage(connectError, msg);
+      window.linzhuoPhoneHost?.resume?.lost(device.id, error.status);
     }
   } finally {
     clearTimeout(timeout);
@@ -1027,6 +1051,7 @@ async function requestDevice(device, connect) {
       const msg = errorText(error, "无法开启远程桌面。");
       logClient("request", `connect threw: ${msg}`, label, "error");
       showMessage(connectError, msg);
+      window.linzhuoPhoneHost?.resume?.lost(device.id);
     }
   }
 }
@@ -1171,6 +1196,12 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
   if (!desktopKey) {
     cliManualHost.hidden = false;
     cliManualHost.append(...manualContent.children);
+    if (nearbyOnly) {
+      nearby.hidden = false;
+      openManualEmptyBtn.hidden = true;
+      initializeNearby(connect);
+      return;
+    }
     if (!shareKey) {
       return;
     }
@@ -1441,13 +1472,18 @@ function initializeNearby(connect) {
       void requestDevice(device, connect);
     }
   });
-  cancelButton.addEventListener("click", endOutgoing);
-  startButton.addEventListener("click", () => void changeHost("start"));
-  stopButton.addEventListener("click", () => void changeHost("stop"));
-  copyButton.addEventListener("click", () => void copyInvite(copyFeedback));
-  hostCopyQuick?.addEventListener("click", () => void copyInvite(hostQuickFeedback));
-  allowButton.addEventListener("click", () => void approve(true));
-  rejectButton.addEventListener("click", () => void approve(false));
+  cancelButton.addEventListener("click", () => {
+    window.linzhuoPhoneHost?.resume?.forget();
+    endOutgoing();
+  });
+  if (!nearbyOnly) {
+    startButton.addEventListener("click", () => void changeHost("start"));
+    stopButton.addEventListener("click", () => void changeHost("stop"));
+    copyButton.addEventListener("click", () => void copyInvite(copyFeedback));
+    hostCopyQuick?.addEventListener("click", () => void copyInvite(hostQuickFeedback));
+    allowButton.addEventListener("click", () => void approve(true));
+    rejectButton.addEventListener("click", () => void approve(false));
+  }
   window.addEventListener("focus", () => {
     void refresh();
     if (desktopKey && isMacPlatform() && (status.screenPermission !== true || status.accessibilityPermission !== true)) {

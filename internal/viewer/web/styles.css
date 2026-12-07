@@ -1137,7 +1137,6 @@ body[data-remote="true"] .topbar-actions { display: none; }
   place-items: center;
   overflow: hidden;
   background: #06090e;
-  touch-action: none;
 }
 .screen:focus,
 .screen:focus-visible { outline: none; }
@@ -1154,7 +1153,7 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
   min-width: 0;
   min-height: 0;
 }
-.picture { grid-area: 1 / 1; min-width: 0; min-height: 0; }
+.picture { grid-area: 1 / 1; min-width: 0; min-height: 0; touch-action: none; }
 .picture[data-waiting="true"] { width: 100%; height: 100%; opacity: 0; pointer-events: none; }
 .screen[data-captured="true"],
 .picture[data-captured="true"] { cursor: none; }

@@ -510,6 +510,28 @@ export async function performClipboard(kind, onRemotePasteFallback = null) {
   }
 }
 
+// The phone's IME edits a local field first. Only the explicitly submitted text goes to the peer.
+export function pasteTypedText(text) {
+  const context = clipboard;
+  if (!context?.supported || !context.ready || context.channel.readyState !== "open") {
+    throw new Error("远程电脑尚未准备好接收文字。");
+  }
+  if (context.pasteJob) throw new Error("正在等待上次粘贴完成。");
+  const id = randomUUID();
+  const encoded = JSON.stringify({ type: "clipboard-paste", id, text });
+  if (encoder.encode(encoded).byteLength > sizeLimit) throw new Error("单次文字上限为 60 KiB。");
+  const job = { id, posted: false, localText: null, localSeq: null };
+  context.pasteJob = job;
+  try {
+    context.channel.send(encoded);
+    job.posted = true;
+    job.timer = setTimeout(() => finishPaste(context, job, "粘贴文字超时，请重试", true), 6000);
+  } catch {
+    finishPaste(context, job);
+    throw new Error("发送失败，请重新连接电脑。");
+  }
+}
+
 function performCopy(context) {
   // Any Ctrl+C inside the remote PC supersedes an unconsumed local copy from the controller.
   context.hasPendingLocalPaste = false;

@@ -1,0 +1,15 @@
+<resources>
+    <style name="LinzhuoThemeBase" parent="@android:style/Theme.Material.Light.NoActionBar" />
+    <color name="system_bar_background">#F5F7FB</color>
+    <bool name="system_bar_dark_icons">true</bool>
+
+    <style name="LinzhuoTheme" parent="@style/LinzhuoThemeBase">
+        <item name="android:windowBackground">@color/system_bar_background</item>
+        <item name="android:statusBarColor">@color/system_bar_background</item>
+        <item name="android:navigationBarColor">@color/system_bar_background</item>
+        <item name="android:windowLightStatusBar">@bool/system_bar_dark_icons</item>
+        <item name="android:windowLightNavigationBar">@bool/system_bar_dark_icons</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+    </style>
+</resources>

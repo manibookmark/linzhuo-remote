@@ -13,21 +13,13 @@ WEB = Path(__file__).resolve().parents[1] / "web"
 ORIGIN = "http://linzhuo.test"
 
 
-def serve_viewer(route):
+def serve_viewer(route, setup):
     path = urlsplit(route.request.url).path
     asset = WEB / (path.strip("/") or "index.html")
     if asset.parent != WEB or not asset.is_file():
         route.fulfill(status=404, body="")
         return
     if asset.name == "app.js":
-        # Supply the same state that an active, captured remote desktop would have.
-        setup = """
-            window.captureTestChannel = (channel) => {
-                active = { control: channel, hostOS: "linux" };
-                captured = true;
-                updateInputHint();
-            };
-        """
         route.fulfill(content_type="text/javascript", body=asset.read_text("utf-8") + setup)
     else:
         mime = "text/javascript" if asset.suffix == ".js" else mimetypes.guess_type(asset.name)[0]
@@ -45,7 +37,13 @@ class KeyReleaseTest(unittest.TestCase):
     def setUp(self):
         self.page = self.browser.new_page()
         self.addCleanup(self.page.close)
-        self.page.route("**/*", serve_viewer)
+        self.page.route("**/*", lambda route: serve_viewer(route, """
+            window.captureTestChannel = (channel) => {
+                active = { control: channel, hostOS: "linux" };
+                captured = true;
+                updateInputHint();
+            };
+        """))
         self.page.goto(ORIGIN)
         self.page.wait_for_function("typeof window.captureTestChannel === 'function'")
 

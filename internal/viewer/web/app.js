@@ -89,6 +89,9 @@ let moveTimer = 0;
 let lastMoveSent = 0;
 let pendingMove = null;
 let dragPointer = null;
+let touchMode = "left";
+let touchButtons = 1;
+let scrollGesture = null;
 const pressedKeys = new Set();
 const mappedKeys = new Map(); // physical DOM code -> sent remote code
 const pressedButtons = new Set();
@@ -125,7 +128,7 @@ if (localOS === "darwin" && shortcutMicKeys) {
 }
 
 const fullscreen = makeFullscreen({
-  canCapture,
+  canCapture: canView,
   capture: captureInput,
   release: releaseInput,
   onError: (message) => showStatus(message, Boolean(active?.hasFrame)),
@@ -269,6 +272,7 @@ function matchPendingDevice(entry, deviceList) {
 }
 
 function processPendingReconnects(discovered) {
+  if (window.linzhuoPhoneHost?.nearby) return;
   if (pendingReconnects.length === 0) {
     return;
   }
@@ -320,20 +324,24 @@ function renderMicHint() {
 }
 
 function renderCapabilityHints(session) {
-  hudSendSas.hidden = !session.serviceMode && session.hostOS !== "windows";
+  const viewOnly = session.inputSupported === false;
+  remote.dataset.viewOnly = String(viewOnly);
+  hudSendSas.hidden = viewOnly || (!session.serviceMode && session.hostOS !== "windows");
   hudSendSas.title = session.serviceMode
     ? "向 Windows 发送 Ctrl+Alt+Del（Ctrl+Alt+End）"
     : "查看如何在被控 Windows 上开启锁屏登录";
-  const clipboard = session.clipboardSupported === true;
+  const clipboard = !viewOnly && session.clipboardSupported === true;
+  remote.dataset.textInput = String(clipboard);
   const copyModifier = clipboardModifier(localOS, session.hostOS, crossOSKeymap);
   shortcutClipKeys.textContent = (copyModifier === "ctrlKey" ? "Ctrl" : metaKeyLabel(localOS)) + "+C/V";
   document.querySelector("#shortcut-clip").hidden = !clipboard;
   document.querySelector("#shortcut-clip-dot").hidden = !clipboard;
   document.querySelector("#shortcut-clip-label").textContent =
     session.clipboardFilesSupported && desktopKey ? "剪贴板与文件" : "文本剪贴板";
-  const micUnavailable = session.hostOS === "linux" && !session.micSupported;
+  const micUnavailable = phoneViewer() || ((viewOnly || session.hostOS === "linux") && !session.micSupported);
   shortcutMic.hidden = micUnavailable;
   document.querySelector("#shortcut-mic-dot").hidden = micUnavailable;
+  updateInputHint();
 }
 
 function refreshSessionStatus(session) {
@@ -371,7 +379,9 @@ function updateInputHint() {
   if (!inputHint) {
     return;
   }
-  if (captured) {
+  if (active?.inputSupported === false) {
+    inputHint.textContent = "仅观看";
+  } else if (captured) {
     const key = document.createElement("kbd");
     key.textContent = "F8";
     inputHint.replaceChildren(key, " 释放键鼠");
@@ -485,6 +495,7 @@ function renderSessionTabs() {
     closeBtn.title = `断开 ${session.name}`;
     closeBtn.addEventListener("click", (event) => {
       event.stopPropagation();
+      window.linzhuoPhoneHost?.resume?.forget();
       endSession(session);
     });
 
@@ -562,6 +573,7 @@ function renderQualityHud(session) {
 
 function sendSas(session) {
   setQualityMenuOpen(false);
+  if (session?.inputSupported === false) return;
   if (!session || session.control.readyState !== "open") {
     showSwitchToast("正在等待连接就绪", true);
     return;
@@ -702,7 +714,7 @@ function activateSession(session) {
   renderQualityHud(session);
   syncTelemetry(session);
 
-  attachClipboard(session.control, session);
+  attachClipboard(session.inputSupported === false ? null : session.control, session);
   attachFiles(session);
   updateFiles(session, { supported: session.filesSupported, ready: session.hasFrame && session.control.readyState === "open" });
   attachInbox(session);
@@ -738,6 +750,7 @@ function endSession(session, message = "", focus = true, notifyHost = true) {
     releaseInput();
   }
   sessions.delete(session.key);
+  if (message) window.linzhuoPhoneHost?.resume?.lost(session.deviceId);
   detachClipboard(session.control);
   detachAudio(session);
   if (wasActive) {
@@ -786,11 +799,19 @@ function endSession(session, message = "", focus = true, notifyHost = true) {
   }
 }
 
+export function disconnectActiveSession() {
+  if (!active) return false;
+  window.linzhuoPhoneHost?.resume?.forget();
+  endSession(active, "", false);
+  return true;
+}
+
 function enableInputWhenReady(session) {
   if (sessions.get(session.key) !== session || !session.hasFrame || session.control.readyState !== "open") {
     return;
   }
   clearTimeout(session.setupTimer);
+  window.linzhuoPhoneHost?.resume?.connected(session.deviceId);
   session.setupStage = "ready";
   session.statusLabel = isMicActive(session) ? "已连接 · 语音已通" : "已连接";
   session.statusLive = true;
@@ -1118,6 +1139,28 @@ function monitorSession(session) {
         }
       } else if (message.type === "capabilities" || message.type === "clipboard-result") {
         if (message.type === "capabilities") {
+          // The phone shell has a signaling bridge, with no desktop clipboard or file endpoints.
+          if (phoneViewer()) {
+            message.files = false;
+            message.fileReceive = false;
+            message.clipboardAnchor = false;
+            message.clipboardFiles = false;
+            message.mic = false;
+          }
+          if (typeof message.input === "boolean") {
+            const wasViewOnly = session.inputSupported === false;
+            session.inputSupported = message.input;
+            if (!message.input) {
+              detachClipboard(session.control);
+              if (active === session && captured) {
+                if (pressedKeys.size || pressedButtons.size) releaseChannelInput(session.control, true);
+                clearInputCapture();
+              }
+            } else if (wasViewOnly && active === session) {
+              attachClipboard(session.control, session);
+              readyClipboard(session.control, session.hasFrame);
+            }
+          }
           if (typeof message.hostLink === "string") {
             session.hostLink = message.hostLink;
           }
@@ -1290,7 +1333,7 @@ async function connect(invite, preset, meta = {}) {
     // The audio m-line is sendrecv without a track: the controller microphone
     // is attached later with replaceTrack only when voice input is switched on,
     // so connecting never opens (or switches modes on) the local audio device.
-    const audioTransceiver = peer.addTransceiver("audio", { direction: "sendrecv" });
+    const audioTransceiver = peer.addTransceiver("audio", { direction: phoneViewer() ? "recvonly" : "sendrecv" });
     updateAudio(session, { micSender: audioTransceiver.sender });
     const audioCaps = globalThis.RTCRtpSender?.getCapabilities?.("audio");
     if (audioCaps && audioTransceiver.setCodecPreferences) {
@@ -1424,9 +1467,13 @@ function clearInputCapture() {
   updateInputHint();
 }
 
-function canCapture() {
+function canView() {
   return Boolean(active?.hasFrame && active.peer.connectionState === "connected"
     && active.control.readyState === "open");
+}
+
+function canCapture() {
+  return canView() && active.inputSupported !== false;
 }
 
 function getPosition(event, clamp = false) {
@@ -1494,9 +1541,20 @@ function flushDrag() {
 function releasePointer() {
   const id = dragPointer;
   dragPointer = null;
+  scrollGesture = null;
   if (id !== null && screen.hasPointerCapture(id)) {
     screen.releasePointerCapture(id);
   }
+}
+
+function phoneViewer() {
+  return document.body.dataset.platform === "android";
+}
+
+export function setTouchMode(mode) {
+  if (!["left", "right", "scroll"].includes(mode) || mode === touchMode) return;
+  if (captured) releaseInput();
+  touchMode = mode;
 }
 
 function synchronizeButtons(buttons, position) {
@@ -1527,7 +1585,7 @@ function viewerControl(target) {
 }
 
 function sendRemotePasteChord(channel) {
-  if (channel?.readyState !== "open") {
+  if (active?.inputSupported === false || channel?.readyState !== "open") {
     return false;
   }
   const mod = active?.hostOS === "darwin" ? "MetaLeft" : "ControlLeft";
@@ -1693,8 +1751,13 @@ document.addEventListener("pointerdown", (event) => {
 renderMicHint();
 
 screen.addEventListener("pointerdown", (event) => {
-  if (!canCapture() || event.pointerType !== "mouse" || !event.isPrimary || viewerControl(event.target)
-      || !mouseButtons.some(([button]) => button === event.button)) {
+  if (!canCapture() || !event.isPrimary || viewerControl(event.target)
+      || (dragPointer !== null && dragPointer !== event.pointerId)) {
+    return;
+  }
+  const touch = event.pointerType === "touch" && active.picture.contains(event.target);
+  const mouse = event.pointerType === "mouse" && mouseButtons.some(([button]) => button === event.button);
+  if (!touch && !mouse) {
     return;
   }
   const position = getPosition(event);
@@ -1706,22 +1769,36 @@ screen.addEventListener("pointerdown", (event) => {
     captureInput();
     dragPointer = event.pointerId;
     screen.setPointerCapture(event.pointerId);
-    synchronizeButtons(event.buttons, position);
+    touchButtons = touch && touchMode === "right" ? 2 : 1;
+    if (touch && touchMode === "scroll") {
+      scrollGesture = { position, x: event.clientX, y: event.clientY };
+    } else {
+      synchronizeButtons(touch ? touchButtons : event.buttons, position);
+    }
   }
 });
 
 window.addEventListener("pointermove", (event) => {
-  if (!captured || event.pointerType !== "mouse" || !event.isPrimary) {
+  if (!captured || !event.isPrimary) {
     return;
   }
   const dragging = dragPointer === event.pointerId;
-  if (!dragging && (viewerControl(event.target) || clipboardReading())) {
+  if (dragging && scrollGesture) {
+    const dx = scrollGesture.x - event.clientX;
+    const dy = scrollGesture.y - event.clientY;
+    if (dx || dy) sendWheel(scrollGesture.position, dx, dy);
+    scrollGesture.x = event.clientX;
+    scrollGesture.y = event.clientY;
+    return;
+  }
+  if (!dragging && (event.pointerType !== "mouse" || dragPointer !== null
+      || viewerControl(event.target) || clipboardReading())) {
     return;
   }
   pendingMove = getPosition(event, dragging);
   if (dragging && pendingMove) {
     const position = pendingMove;
-    synchronizeButtons(event.buttons, position);
+    synchronizeButtons(event.pointerType === "touch" ? touchButtons : event.buttons, position);
     if (!pressedButtons.size) {
       releasePointer();
     }
@@ -1746,7 +1823,9 @@ window.addEventListener("pointerup", (event) => {
   if (event.pointerId !== dragPointer) {
     return;
   }
-  synchronizeButtons(event.buttons, getPosition(event, true));
+  if (!scrollGesture) {
+    synchronizeButtons(event.pointerType === "touch" ? 0 : event.buttons, getPosition(event, true));
+  }
   if (!pressedButtons.size) {
     releasePointer();
   }
@@ -1760,7 +1839,10 @@ function cancelPointer(event) {
 }
 
 screen.addEventListener("pointercancel", cancelPointer);
-screen.addEventListener("lostpointercapture", cancelPointer);
+screen.addEventListener("lostpointercapture", (event) => {
+  // A touch target can lose its implicit capture when the screen takes over.
+  if (event.target === screen) cancelPointer(event);
+});
 for (const type of ["contextmenu", "auxclick"]) {
   screen.addEventListener(type, (event) => {
     if (!viewerControl(event.target) && getPosition(event)) {
@@ -1779,15 +1861,19 @@ screen.addEventListener("wheel", (event) => {
     return;
   }
   const scale = [1, 16, screen.clientHeight][event.deltaMode] || 1;
+  sendWheel(position, event.deltaX * scale, event.deltaY * scale);
+}, { passive: false });
+
+function sendWheel(position, deltaX, deltaY) {
   const invert = crossOSWheelInvert && isMacPCPair(localOS, active?.hostOS || "") ? -1 : 1;
-  const delta = { deltaX: event.deltaX * scale * invert, deltaY: event.deltaY * scale * invert };
+  const delta = { deltaX: deltaX * invert, deltaY: deltaY * invert };
   flushDrag();
   if (active.positionedWheel) {
     sendPosition("wheel", position, delta, true);
   } else if (sendPosition("move", position, {}, true)) {
     send(active.control, { type: "wheel", ...delta });
   }
-}, { passive: false });
+}
 
 function showSwitchToast(message, isError = false) {
   if (!switchFeedback) {
@@ -1880,7 +1966,7 @@ window.addEventListener("keydown", (event) => {
     return;
   }
   const isMacFullToggle = localOS === "darwin" && code === "KeyF" && event.ctrlKey && event.metaKey && !event.altKey && !event.shiftKey;
-  if ((code === "F11" || isMacFullToggle) && (canCapture() || fullscreen.active)) {
+  if ((code === "F11" || isMacFullToggle) && (canView() || fullscreen.active)) {
     event.preventDefault();
     if (!event.repeat) {
       void (fullscreen.active ? fullscreen.leave() : fullscreen.enter());
@@ -1906,7 +1992,7 @@ window.addEventListener("keydown", (event) => {
       return;
     }
     if (code === "End" && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey
-        && (active?.serviceMode || active?.hostOS === "windows")) {
+        && active?.inputSupported !== false && (active?.serviceMode || active?.hostOS === "windows")) {
       event.preventDefault();
       if (!event.repeat) {
         sendSas(active);
@@ -1941,7 +2027,7 @@ window.addEventListener("keydown", (event) => {
   if (altKeys.has(code)) {
     physicalAlts.add(code);
   }
-  const shortcut = clipboardShortcut({
+  const shortcut = !phoneViewer() && clipboardShortcut({
     code,
     ctrlKey: event.ctrlKey || physicalControls.size > 0,
     metaKey: event.metaKey || physicalMetas.size > 0,
