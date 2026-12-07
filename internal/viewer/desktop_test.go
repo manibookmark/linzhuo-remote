@@ -74,7 +74,7 @@ func TestDesktopHostAPI(t *testing.T) {
 			}
 			defer response.Body.Close()
 			wantStatus := tc.want
-			if runtime.GOOS == "linux" && (tc.path == "request" || tc.path == "approve") {
+			if runtime.GOOS == "linux" && (tc.path == "request" || tc.path == "approve" || tc.path == "owner-link") {
 				wantStatus = http.StatusNotFound
 			}
 			if response.StatusCode != wantStatus {
