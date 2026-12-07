@@ -4,57 +4,154 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <meta name="description" content="邻桌 Linzhuo v0.9.1 官方下载镜像。获取 Windows、macOS 和 Linux 安装包，查看银河麒麟桌面 V10、统信 UOS V20 与 Ubuntu 的实测选包说明和 SHA-256 校验清单。">
+  <meta name="description" content="邻桌 Linzhuo 官方下载。获取 Android v0.2.0 APK 和 Windows、macOS、Linux v0.9.2 软件包，查看安装方法与 Linux 架构对照。">
   <link rel="canonical" href="https://yl.zj-ai.cn/linzhuo/">
-  <title>邻桌 Linzhuo v0.9.1 · 下载镜像</title>
+  <title>邻桌 Linzhuo · 桌面与 Android 下载</title>
   <style>
     :root { font: 100%/1.6 system-ui, "Microsoft YaHei", "PingFang SC", sans-serif; color: #101e38; background: #f5f8ff; }
     * { box-sizing: border-box; }
-    body { max-width: 53rem; margin: auto; padding: 2rem 1rem; }
+    body { max-width: 59rem; margin: auto; padding: 2rem 1rem; }
     main { padding: clamp(1.15rem, 4vw, 2.7rem); border: 1px solid #dce5f3; border-radius: .9rem; background: white; }
-    h1, h2, p { margin: 0 0 .5rem; }
+    h1, h2, h3, p { margin: 0 0 .5rem; }
     h1 { font-size: clamp(1.7rem, 4vw, 2.35rem); }
-    h2 { margin-top: 1.75rem; font-size: 1.3rem; }
+    h2 { margin-top: 2rem; font-size: 1.35rem; scroll-margin-top: 1rem; }
+    h3 { margin-top: 1.25rem; font-size: 1.05rem; scroll-margin-top: 1rem; }
+    header { padding-bottom: .75rem; border-bottom: 1px solid #dce5f3; }
     ul { list-style: none; padding: 0; margin: .5rem 0; }
     li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .2rem .8rem; padding: .65rem 0; border-bottom: 1px solid #dce5f3; }
     strong, small { display: block; }
-    small, p { color: #505e75; }
+    small, p, dd { color: #505e75; }
     a { color: #064bbd; text-underline-offset: .22em; }
-    a:focus-visible { outline: 3px solid #2567e0; outline-offset: 2px; }
+    a:focus-visible, summary:focus-visible { outline: 3px solid #2567e0; outline-offset: 2px; }
     nav, .formats { display: flex; flex-wrap: wrap; gap: .25rem 1rem; align-items: center; }
     .formats a, nav a { display: inline-flex; align-items: center; min-height: 2.75rem; }
+    dl { margin: .75rem 0; }
+    dt { font-weight: 700; }
+    dd { margin: .15rem 0 0; }
+    .package-choices { display: grid; grid-template-columns: repeat(3, 1fr); gap: .65rem; }
+    .package-choices div { padding: .75rem .85rem; border: 1px solid #dce5f3; border-radius: .55rem; background: #f5f8ff; }
+    .download-table { width: 100%; border-collapse: collapse; font-size: .95rem; }
+    .download-table th, .download-table td { padding: .45rem .65rem; border-bottom: 1px solid #dce5f3; }
+    .download-table th { text-align: left; }
+    .download-table thead { background: #f5f8ff; }
+    .download-table th:not(:first-child), .download-table td { text-align: center; }
+    .download-table small { font-weight: 400; overflow-wrap: anywhere; }
+    .download-table a { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; min-width: 2.75rem; white-space: nowrap; }
+    .update-steps > div { padding: .65rem 0; border-bottom: 1px solid #dce5f3; }
+    .command { display: block; width: fit-content; max-width: 100%; margin-top: .35rem; padding: .2rem .5rem; border-radius: .25rem; color: #101e38; background: #f5f8ff; }
     code { overflow-wrap: anywhere; }
-    @media (max-width: 30rem) { li { align-items: flex-start; flex-direction: column; } }
+    details { margin-top: 1.25rem; padding: .6rem .8rem; border: 1px solid #dce5f3; border-radius: .55rem; }
+    summary { min-height: 2.75rem; padding: .45rem 0; font-weight: 700; cursor: pointer; }
+    details p:last-child { margin-bottom: 0; }
+    @media (max-width: 33rem) {
+      body { padding: 1rem .65rem; }
+      main { padding: 1rem; }
+      li { align-items: flex-start; flex-direction: column; }
+      .package-choices { grid-template-columns: 1fr; }
+      .download-table th, .download-table td { padding-inline: .25rem; }
+    }
   </style>
 </head>
 <body>
   <main>
-    <h1>邻桌 Linzhuo v0.9.1</h1>
-    <p>选择与操作系统、处理器架构对应的软件包。</p>
-    <nav aria-label="下载与校验"><a href="https://lz.zj-ai.cn/">邻桌官网</a><a href="downloads/SHA256SUMS.txt">SHA-256 校验清单</a><a href="https://github.com/manibookmark/linzhuo-remote/releases/tag/v0.9.1">GitHub 发行页</a></nav>
+    <header>
+      <h1>下载邻桌 Linzhuo</h1>
+      <p>桌面版 v0.9.2 · Android 版 v0.2.0。按操作系统和处理器架构选择软件包。</p>
+      <nav aria-label="下载与校验">
+        <a href="#linux">Linux 下载</a>
+        <a href="#android">Android 下载</a>
+        <a href="#linux-update">Linux 安装与更新</a>
+        <a href="downloads/SHA256SUMS.txt">桌面版 SHA-256 校验清单</a>
+        <a href="https://lz.zj-ai.cn/">邻桌官网</a>
+        <a href="https://github.com/manibookmark/linzhuo-remote">GitHub 源码</a>
+      </nav>
+    </header>
     <section aria-labelledby="desktop">
       <h2 id="desktop">Windows 与 macOS</h2>
       <ul>
-        <li><div><strong>Windows x64</strong><small>Windows 10 / 11，64 位</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.1-windows-x64-setup.exe">Windows 安装版</a><a href="downloads/Linzhuo-0.9.1-windows-x64.exe">绿色单文件版</a></div></li>
-        <li><div><strong>macOS 通用版</strong><small>macOS 12+，Apple Silicon 和 Intel</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.1-macos-universal.dmg">DMG 安装映像</a><a href="downloads/Linzhuo-0.9.1-macos-universal.zip">ZIP 压缩包</a></div></li>
+        <li><div><strong>Windows x64</strong><small>Windows 10 / 11，64 位</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.2-windows-x64-setup.exe">Windows 安装版</a><a href="downloads/Linzhuo-0.9.2-windows-x64.exe">绿色单文件版</a></div></li>
+        <li><div><strong>macOS 通用版</strong><small>macOS 12+，Apple Silicon 和 Intel</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.2-macos-universal.dmg">DMG 安装映像</a><a href="downloads/Linzhuo-0.9.2-macos-universal.zip">ZIP 压缩包</a></div></li>
       </ul>
+    </section>
+    <section aria-labelledby="android">
+      <h2 id="android">Android 手机</h2>
+      <ul><li><div><strong>邻桌 Android v0.2.0</strong><small>Android 10 及以上 · 通用 APK</small></div>
+        <div class="formats"><a href="downloads/Linzhuo-android-0.2.0.apk">下载 Android APK</a><a href="https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.2.0/Linzhuo-android-0.2.0.apk">GitHub 备用下载</a><a href="downloads/Linzhuo-android-0.2.0.apk.sha256">APK SHA-256</a><a href="https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.2.0/Linzhuo-android-0.2.0.apk.sha256">GitHub 校验文件</a><a href="https://lz.zj-ai.cn/#android">安装与连接</a></div>
+      </li></ul>
     </section>
     <section aria-labelledby="linux">
-      <h2 id="linux">Linux</h2>
-      <p>在 Ubuntu、银河麒麟或统信 UOS 中，运行 <code>dpkg --print-architecture</code> 可查看本机架构。</p>
-      <p><b>银河麒麟桌面 V10 SP1 2503</b> 的 amd64 X11 桌面已实测通过 APT 安装。v0.9.1 开启被控后，可从主控端的「附近设备」选择此机，再由 Linux 机主点「允许」。也可使用配对链接。若公共网络防火墙拦截连接，可仅对可信主控 IP 放行链接中实际端口的 TCP 和 UDP。<a href="downloads/Linzhuo-0.9.1-linux-amd64.deb">下载 amd64 DEB</a>。</p>
-      <p><b>统信 UOS V20 专业版 1070</b> 的默认签名策略会拒绝安装邻桌 0.9.0 DEB。amd64 桌面推荐使用便携版。普通用户解压后进入文件夹运行 <code>./linzhuo</code>，再点击「开启被控」。<a href="downloads/Linzhuo-0.9.1-linux-amd64.tar.gz">下载 amd64 便携包（tar.gz）</a>。</p>
-      <p>上述两套桌面的安装与远控实测均使用 v0.9.0，在虚拟机中开启被控，由 Windows 11 的 <code>lanremote view</code> 配合独立 Edge 浏览器验证 H.264 画面、键鼠操作和重连。WebView2 桌面端、局域网实机直连和自动发现仍待实测。</p>
-      <p><b>Ubuntu 26.04.1 LTS</b> 的 amd64 虚拟机已在 v0.9.0 实测 GNOME Wayland 画面共享、键鼠和浏览器主控。</p>
-      <ul>
-        <li><div><strong>amd64</strong><small>x86-64 · Intel、AMD、海光、兆芯</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.1-linux-amd64.deb" aria-label="下载 Linux amd64 DEB">DEB</a><a href="downloads/Linzhuo-0.9.1-linux-amd64.rpm" aria-label="下载 Linux amd64 RPM">RPM</a><a href="downloads/Linzhuo-0.9.1-linux-amd64.tar.gz" aria-label="下载 Linux amd64 tar.gz">tar.gz</a></div></li>
-        <li><div><strong>arm64</strong><small>AArch64 · 飞腾、鲲鹏</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.1-linux-arm64.deb" aria-label="下载 Linux arm64 DEB">DEB</a><a href="downloads/Linzhuo-0.9.1-linux-arm64.rpm" aria-label="下载 Linux arm64 RPM">RPM</a><a href="downloads/Linzhuo-0.9.1-linux-arm64.tar.gz" aria-label="下载 Linux arm64 tar.gz">tar.gz</a></div></li>
-        <li><div><strong>loong64</strong><small>上游 LoongArch Linux ABI · 龙芯 3A5000 / 6000</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.1-linux-loong64.deb" aria-label="下载 Linux loong64 DEB">DEB</a><a href="downloads/Linzhuo-0.9.1-linux-loong64.rpm" aria-label="下载 Linux loong64 RPM">RPM</a><a href="downloads/Linzhuo-0.9.1-linux-loong64.tar.gz" aria-label="下载 Linux loong64 tar.gz">tar.gz</a></div></li>
-        <li><div><strong>mips64le</strong><small>小端 MIPS64 · Debian 架构名 mips64el</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.1-linux-mips64le.deb" aria-label="下载 Linux mips64le DEB">DEB</a><a href="downloads/Linzhuo-0.9.1-linux-mips64le.rpm" aria-label="下载 Linux mips64le RPM">RPM</a><a href="downloads/Linzhuo-0.9.1-linux-mips64le.tar.gz" aria-label="下载 Linux mips64le tar.gz">tar.gz</a></div></li>
-        <li><div><strong>riscv64</strong><small>64 位 RISC-V</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.1-linux-riscv64.deb" aria-label="下载 Linux riscv64 DEB">DEB</a><a href="downloads/Linzhuo-0.9.1-linux-riscv64.rpm" aria-label="下载 Linux riscv64 RPM">RPM</a><a href="downloads/Linzhuo-0.9.1-linux-riscv64.tar.gz" aria-label="下载 Linux riscv64 tar.gz">tar.gz</a></div></li>
-      </ul>
-      <p>其他系统版本和 CPU 架构请按发行版的软件包格式及 ABI 匹配后试装。arm64、loong64、mips64le 和 riscv64 均已构建 DEB、RPM 和 tar.gz，仍待真机验证。</p>
+      <h2 id="linux">Linux 下载</h2>
+      <h3>选择软件包格式</h3>
+      <dl class="package-choices">
+        <div><dt>DEB</dt><dd>适合 Ubuntu、Debian、银河麒麟桌面 V10 等使用 APT 的发行版。</dd></div>
+        <div><dt>RPM</dt><dd>适合 Fedora、RHEL 系等使用 RPM 的发行版。更新时沿用原有包格式。</dd></div>
+        <div><dt>便携版 tar.gz</dt><dd>适合统信 UOS 默认签名策略拒绝 DEB、无系统安装权限或使用其他发行版的情况。解压后以普通用户运行。</dd></div>
+      </dl>
+
+      <h3 id="linux-architectures">按架构下载</h3>
+      <p>使用 <code>uname -m</code> 查看架构。安装 DEB 前也可运行 <code>dpkg --print-architecture</code> 核对，安装 RPM 前可运行 <code>rpm --eval '%{_arch}'</code>。</p>
+      <table class="download-table" aria-labelledby="linux-architectures">
+        <thead>
+          <tr><th scope="col">处理器架构</th><th scope="col">DEB</th><th scope="col">RPM</th><th scope="col">便携版</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">amd64<small><code>x86_64</code> · Intel、AMD、海光、兆芯</small></th>
+            <td><a href="downloads/Linzhuo-0.9.2-linux-amd64.deb" aria-label="下载 Linux amd64 DEB">DEB</a></td>
+            <td><a href="downloads/Linzhuo-0.9.2-linux-amd64.rpm" aria-label="下载 Linux amd64 RPM">RPM</a></td>
+            <td><a href="downloads/Linzhuo-0.9.2-linux-amd64.tar.gz" aria-label="下载 Linux amd64 便携版 tar.gz">tar.gz</a></td>
+          </tr>
+          <tr>
+            <th scope="row">arm64<small><code>aarch64</code> · 64 位飞腾、鲲鹏等</small></th>
+            <td><a href="downloads/Linzhuo-0.9.2-linux-arm64.deb" aria-label="下载 Linux arm64 DEB">DEB</a></td>
+            <td><a href="downloads/Linzhuo-0.9.2-linux-arm64.rpm" aria-label="下载 Linux arm64 RPM">RPM</a></td>
+            <td><a href="downloads/Linzhuo-0.9.2-linux-arm64.tar.gz" aria-label="下载 Linux arm64 便携版 tar.gz">tar.gz</a></td>
+          </tr>
+          <tr>
+            <th scope="row">loong64<small><code>loongarch64</code> · 上游 LoongArch Linux ABI，如龙芯 3A5000 / 3A6000</small></th>
+            <td><a href="downloads/Linzhuo-0.9.2-linux-loong64.deb" aria-label="下载 Linux loong64 DEB">DEB</a></td>
+            <td><a href="downloads/Linzhuo-0.9.2-linux-loong64.rpm" aria-label="下载 Linux loong64 RPM">RPM</a></td>
+            <td><a href="downloads/Linzhuo-0.9.2-linux-loong64.tar.gz" aria-label="下载 Linux loong64 便携版 tar.gz">tar.gz</a></td>
+          </tr>
+          <tr>
+            <th scope="row">mips64le<small>小端 MIPS64 · Debian 架构名 <code>mips64el</code></small></th>
+            <td><a href="downloads/Linzhuo-0.9.2-linux-mips64le.deb" aria-label="下载 Linux mips64le DEB">DEB</a></td>
+            <td><a href="downloads/Linzhuo-0.9.2-linux-mips64le.rpm" aria-label="下载 Linux mips64le RPM">RPM</a></td>
+            <td><a href="downloads/Linzhuo-0.9.2-linux-mips64le.tar.gz" aria-label="下载 Linux mips64le 便携版 tar.gz">tar.gz</a></td>
+          </tr>
+          <tr>
+            <th scope="row">riscv64<small><code>riscv64</code> · 64 位 RISC-V</small></th>
+            <td><a href="downloads/Linzhuo-0.9.2-linux-riscv64.deb" aria-label="下载 Linux riscv64 DEB">DEB</a></td>
+            <td><a href="downloads/Linzhuo-0.9.2-linux-riscv64.rpm" aria-label="下载 Linux riscv64 RPM">RPM</a></td>
+            <td><a href="downloads/Linzhuo-0.9.2-linux-riscv64.tar.gz" aria-label="下载 Linux riscv64 便携版 tar.gz">tar.gz</a></td>
+          </tr>
+        </tbody>
+      </table>
+      <p>若 <code>uname -m</code> 只显示 <code>mips64</code>，先确认系统使用小端 ABI。arm64、loong64、mips64le 和 riscv64 的软件包已构建，仍待真机验证。</p>
+
+      <h3 id="linux-update">Linux 安装与更新</h3>
+      <p>Linux 版本通过本页下载后手动更新。更新前先退出正在运行的邻桌，再下载相同架构和格式的新包。下列命令以 amd64 为例，请使用实际下载的文件名。</p>
+      <dl class="update-steps">
+        <div><dt>DEB</dt><dd>在下载目录运行 APT 安装。已安装旧版时会覆盖升级。<code class="command">sudo apt install ./Linzhuo-0.9.2-linux-amd64.deb</code></dd></div>
+        <div><dt>RPM</dt><dd>在使用 DNF 的发行版中，在下载目录运行以下命令安装或升级。<code class="command">sudo dnf install ./Linzhuo-0.9.2-linux-amd64.rpm</code></dd></div>
+        <div><dt>便携版 tar.gz</dt><dd>将新版解压到独立目录，进入新解压的文件夹后以普通用户运行 <code>./linzhuo</code>。需要被控时，在邻桌页面点击「开启被控」。</dd></div>
+      </dl>
+
+      <details>
+        <summary>银河麒麟、统信 UOS 与 Ubuntu 实测记录</summary>
+        <p><b>银河麒麟桌面 V10 SP1 2503</b> 的 amd64 X11 虚拟机已用 v0.9.0 通过 APT 安装。<b>统信 UOS V20 专业版 1070</b> 的默认签名策略拒绝 v0.9.0 DEB，amd64 桌面推荐便携版。两套桌面均通过 Windows 11 上的 <code>lanremote view</code> 和独立 Edge 浏览器验证 H.264 画面、键鼠和重连。WebView2 桌面端、局域网实机直连和自动发现仍待实测。</p>
+        <p><b>Ubuntu 26.04.1 LTS</b> 的 amd64 虚拟机已用 v0.9.0 验证 GNOME Wayland 画面共享、键鼠和浏览器主控。</p>
+        <p>从 v0.9.1 起，Linux 开启被控后，可在主控端的「附近设备」选择此机，再由 Linux 机主点击「允许」。也可使用配对链接。若防火墙拦截连接，只需对可信主控 IP 放行配对链接中实际端口的 TCP 和 UDP。</p>
+      </details>
     </section>
   </main>
+  <script>
+    if (navigator.userAgentData?.platform === "Android" || /\bAndroid\b/i.test(navigator.userAgent)) {
+      const header = document.querySelector("header");
+      const nav = header.querySelector("nav");
+      nav.prepend(nav.querySelector('a[href="#android"]'));
+      header.after(document.querySelector('section[aria-labelledby="android"]'));
+    }
+  </script>
 </body>
 </html>

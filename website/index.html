@@ -3,16 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="下载邻桌 Linzhuo v0.9.1，在 Windows、macOS 和 Linux 之间远控。查看 Ubuntu、银河麒麟桌面 V10 和统信 UOS V20 的实测版本与下载方式。">
+  <meta name="description" content="下载邻桌 Linzhuo 桌面版 v0.9.2 和 Android 版 v0.2.0。用手机通过局域网控制电脑，或在机主授权后从电脑操作手机。支持 Windows、macOS、Linux 和 Android 10 及以上版本。">
   <meta name="theme-color" content="#f5f8ff">
   <meta property="og:title" content="邻桌 Linzhuo · 开源局域网远控">
-  <meta property="og:description" content="在 Windows、macOS 和 Linux 之间通过局域网传输画面和键鼠。已实测 Ubuntu 的 Wayland 桌面，以及 Windows 主控连接银河麒麟和统信 UOS 的 X11 桌面。">
+  <meta property="og:description" content="用 Android 手机控制电脑，或从电脑查看和操作已授权的手机。下载 Android、Windows、macOS 和 Linux 版，通过局域网直连。">
   <meta property="og:image" content="https://lz.zj-ai.cn/assets/linzhuo-app-icon.png">
   <meta property="og:url" content="https://lz.zj-ai.cn/">
-  <title>邻桌 Linzhuo · 开源局域网远控（Windows / macOS / Linux）</title>
+  <title>邻桌 Linzhuo · 开源局域网远控（Android / Windows / macOS / Linux）</title>
   <link rel="canonical" href="https://lz.zj-ai.cn/">
   <link rel="icon" type="image/png" href="./assets/linzhuo-app-icon.png">
-  <link rel="stylesheet" href="./styles.css?v=0.9.1">
+  <link rel="stylesheet" href="./styles.css?v=0.9.2-android-0.2.0">
 </head>
 <body>
   <a class="skip-link" href="#main">跳到正文</a>
@@ -23,9 +23,9 @@
         <span class="brand-wordmark"><span class="brand-cn">邻桌</span><span class="brand-en" lang="en">Linzhuo</span></span>
       </a>
       <nav aria-label="主导航">
-        <a href="#features">核心特性</a>
+        <a href="#download">下载</a>
+        <a href="#updates">升级</a>
         <a href="#guide">使用方法</a>
-        <a href="#faq">常见问题</a>
         <a class="nav-source" href="https://github.com/manibookmark/linzhuo-remote">GitHub</a>
       </nav>
     </div>
@@ -36,19 +36,31 @@
       <div class="hero-copy">
         <p class="category">MIT 开源 · 免账号 · 纯局域网直连</p>
         <h1 id="hero-title">同一个局域网，<br><span>电脑就在邻桌。</span></h1>
-        <p class="hero-description">用 Windows、Mac 或 Linux 电脑查看和操作另一台桌面，画面与键鼠在局域网内直传。Windows 与 macOS 还支持 4K60 硬件编码、多机切换、双向语音和跨设备复制文件。</p>
-        <div class="hero-actions">
-          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-windows-x64-setup.exe">下载 Windows 版</a>
-          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-macos-universal.dmg">下载 macOS 版</a>
-          <a class="button button-secondary" href="#linux">下载 Linux 版</a>
+        <p class="hero-description">从 Android 手机、Windows、Mac 或 Linux 电脑操作另一台电脑。也可以在手机上开启共享，让电脑查看或操作手机屏幕。画面和输入在局域网内直传。</p>
+        <div id="download" class="hero-download" role="group" aria-label="选择邻桌下载平台">
+          <p class="download-label">下载邻桌 <span>桌面版 v0.9.2 · Android v0.2.0</span></p>
+          <ul class="system-downloads">
+            <li><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-windows-x64-setup.exe"><strong>Windows</strong><small>10 / 11 · x64</small></a></li>
+            <li><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-macos-universal.dmg"><strong>macOS</strong><small>12+ · Intel / Apple 芯片</small></a></li>
+            <li><a class="preferred-download" href="#linux"><strong>Linux</strong><small>按发行版选包</small></a></li>
+            <li id="android-download"><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-android-0.2.0.apk"><strong>Android</strong><small>10 及以上 · APK</small></a></li>
+          </ul>
+          <script>
+            if (navigator.userAgentData?.platform === "Android" || /\bAndroid\b/i.test(navigator.userAgent)) {
+              const android = document.getElementById("android-download");
+              const list = android.parentElement;
+              list.querySelector(".preferred-download").classList.remove("preferred-download");
+              android.firstElementChild.classList.add("preferred-download");
+              list.prepend(android);
+            }
+          </script>
+          <p class="release-meta">
+            <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-windows-x64.exe">Windows 绿色单文件版</a>
+            <a href="#updates">已有旧版？查看升级方法</a>
+            <a href="#android">Android 安装与连接</a>
+            <a href="https://yl.zj-ai.cn/linzhuo/downloads/SHA256SUMS.txt">桌面版 SHA-256 校验清单</a>
+          </p>
         </div>
-        <p class="release-meta">
-          v0.9.1 <span aria-hidden="true">·</span>
-          Windows 10 / 11 x64（<a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-windows-x64.exe">绿色单文件版</a>）<span aria-hidden="true">·</span>
-          macOS 12+（Apple Silicon 和 Intel）<br>
-          <a href="https://yl.zj-ai.cn/linzhuo/downloads/SHA256SUMS.txt">SHA-256 校验清单</a>
-          <span aria-hidden="true">·</span> <a href="https://github.com/manibookmark/linzhuo-remote">查看源代码</a>
-        </p>
       </div>
 
       <figure class="product-preview">
@@ -76,6 +88,11 @@
                 <div><strong>工作 MacBook</strong><small>macOS · 跨系统键位映射</small></div>
                 <span class="mock-connect">连接</span>
               </div>
+              <div class="mock-device mock-device-secondary">
+                <span class="mock-device-icon"></span>
+                <div><strong>开发工作站</strong><small>Linux · 等待机主确认</small></div>
+                <span class="mock-connect">连接</span>
+              </div>
               <div class="mock-quality">
                 <span>画质</span>
                 <span>自动（推荐）</span>
@@ -84,51 +101,130 @@
             </div>
           </div>
         </div>
-        <figcaption>Windows / macOS 原生客户端互通示意（自动发现、免账号直连）</figcaption>
+        <figcaption>在「附近设备」选择要连接的电脑</figcaption>
       </figure>
     </section>
 
-    <section class="pillars" aria-label="核心优势">
+    <section id="linux" class="linux-download" aria-labelledby="linux-title">
       <div class="wrap">
-        <ul class="pillar-grid">
-          <li>
-            <strong>免账号 · 纯内网直连</strong>
-            <p>机主开启被控，主控可从附近设备或配对链接连接。通过 TLS 证书指纹校验建立 WebRTC 直连。</p>
-          </li>
-          <li>
-            <strong>零拷贝硬件加速</strong>
-            <p>Windows 走 DXGI + NVENC / QSV / AMF，macOS 12.3+ 走 ScreenCaptureKit + VideoToolbox 直推 H.264。</p>
-          </li>
-          <li>
-            <strong>Win ↔ Mac 顺手互控</strong>
-            <p>默认按物理键位控制，支持切换到本机快捷键习惯，保留习惯使用的复制粘贴组合键。</p>
-          </li>
-          <li>
-            <strong>多机桌面级协作</strong>
-            <p>快捷键瞬切多台电脑、双向语音防啸叫、剪贴板互传文件、无头虚拟屏与一键同步升级。</p>
-          </li>
-        </ul>
+        <div class="section-heading">
+          <div>
+            <h2 id="linux-title">下载 Linux 版</h2>
+            <p>先按发行版选择软件包格式，再下载与你的 CPU 架构对应的文件。</p>
+          </div>
+          <a href="https://yl.zj-ai.cn/linzhuo/#linux">下载镜像的 Linux 完整列表</a>
+        </div>
+        <div class="linux-layout">
+          <div class="package-options" role="group" aria-label="按发行版选包">
+            <details class="package-choice" name="linux-format" open>
+              <summary><span><strong>Ubuntu、Debian、银河麒麟桌面</strong><small>使用 APT 安装本地软件包</small></span><span class="package-format">DEB</span></summary>
+              <div class="package-content">
+                <p>选择 CPU 架构下载 DEB</p>
+                <ul class="arch-links" aria-label="DEB 下载">
+                  <li><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-amd64.deb" aria-label="下载 amd64 DEB">amd64</a></li>
+                  <li><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-arm64.deb" aria-label="下载 arm64 DEB">arm64</a></li>
+                  <li><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-loong64.deb" aria-label="下载 loong64 DEB">loong64</a></li>
+                  <li><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-mips64le.deb" aria-label="下载 mips64le DEB">mips64le</a></li>
+                  <li><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-riscv64.deb" aria-label="下载 riscv64 DEB">riscv64</a></li>
+                </ul>
+                <p>在下载目录安装。以下以 amd64 为例，其他架构换成实际下载的文件名。</p>
+                <pre><code>sudo apt install ./Linzhuo-0.9.2-linux-amd64.deb</code></pre>
+              </div>
+            </details>
+            <details class="package-choice" name="linux-format">
+              <summary><span><strong>Fedora、使用 RPM 的发行版</strong><small>使用系统包管理器安装</small></span><span class="package-format">RPM</span></summary>
+              <div class="package-content">
+                <p>选择 CPU 架构下载 RPM</p>
+                <ul class="arch-links" aria-label="RPM 下载">
+                  <li><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-amd64.rpm" aria-label="下载 amd64 RPM">amd64</a></li>
+                  <li><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-arm64.rpm" aria-label="下载 arm64 RPM">arm64</a></li>
+                  <li><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-loong64.rpm" aria-label="下载 loong64 RPM">loong64</a></li>
+                  <li><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-mips64le.rpm" aria-label="下载 mips64le RPM">mips64le</a></li>
+                  <li><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-riscv64.rpm" aria-label="下载 riscv64 RPM">riscv64</a></li>
+                </ul>
+                <p>在使用 DNF 的系统上打开下载目录。以下以 amd64 为例。</p>
+                <pre><code>sudo dnf install ./Linzhuo-0.9.2-linux-amd64.rpm</code></pre>
+              </div>
+            </details>
+            <details class="package-choice" name="linux-format">
+              <summary><span><strong>统信 UOS、无需系统安装</strong><small>解压后直接运行，保留现有应用安全设置</small></span><span class="package-format">tar.gz</span></summary>
+              <div class="package-content">
+                <p>选择 CPU 架构下载便携包</p>
+                <ul class="arch-links" aria-label="便携包下载">
+                  <li><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-amd64.tar.gz" aria-label="下载 amd64 便携包">amd64</a></li>
+                  <li><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-arm64.tar.gz" aria-label="下载 arm64 便携包">arm64</a></li>
+                  <li><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-loong64.tar.gz" aria-label="下载 loong64 便携包">loong64</a></li>
+                  <li><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-mips64le.tar.gz" aria-label="下载 mips64le 便携包">mips64le</a></li>
+                  <li><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-riscv64.tar.gz" aria-label="下载 riscv64 便携包">riscv64</a></li>
+                </ul>
+                <p>解压后进入新版目录运行 <code>./linzhuo</code>。以下以 amd64 为例。</p>
+                <pre><code>tar -xzf Linzhuo-0.9.2-linux-amd64.tar.gz
+cd Linzhuo-0.9.2-linux-amd64
+./linzhuo</code></pre>
+              </div>
+            </details>
+          </div>
+          <aside class="architecture-guide" aria-labelledby="architecture-title">
+            <h3 id="architecture-title">怎样确认 CPU 架构？</h3>
+            <p>在终端运行 <code>cat /etc/os-release</code> 确认发行版，用 <code>uname -m</code> 查看 CPU。APT 系统也可用 <code>dpkg --print-architecture</code> 查看包架构。</p>
+            <dl class="architecture-list">
+              <div><dt>amd64</dt><dd>x86_64，常见 Intel、AMD 电脑</dd></div>
+              <div><dt>arm64</dt><dd>AArch64，常见飞腾、鲲鹏电脑</dd></div>
+              <div><dt>loong64</dt><dd>LoongArch 64 位，匹配上游 Linux ABI</dd></div>
+              <div><dt>mips64le</dt><dd>小端 MIPS64，Debian 显示 mips64el</dd></div>
+              <div><dt>riscv64</dt><dd>64 位 RISC-V</dd></div>
+            </dl>
+            <p>不同代龙芯的指令集和 ABI 有差异。请以本机系统报告的架构和发行版支持的 ABI 为准。</p>
+          </aside>
+        </div>
+        <details class="compatibility">
+          <summary>查看 Ubuntu、银河麒麟和统信 UOS 的实测记录</summary>
+          <div class="compatibility-content">
+            <ul>
+              <li><strong>Ubuntu 26.04.1 LTS · GNOME 50 / Wayland</strong><br>在 amd64 虚拟机上验证了系统授权、画面共享、键鼠和三档显示缩放。Firefox Snap 启用 OpenH264 后可作为主控端。</li>
+              <li><strong>银河麒麟桌面 V10 SP1 2503 · X11</strong><br>amd64 虚拟机通过 APT 安装 DEB。Windows 主控收到 1152×720 的 H.264 画面。</li>
+              <li><strong>统信 UOS V20 专业版 1070 · X11</strong><br>默认应用安全验证拦截 v0.9.0 DEB。使用 amd64 便携包后，Windows 主控收到 960×720 的 H.264 画面。</li>
+            </ul>
+            <p>上述记录基于 v0.9.0。麒麟和统信通过虚拟机端口转发，使用 Windows 11 上的 <code>lanremote view</code> 与独立 Edge 浏览器验证键鼠和断开重连。两套桌面的 Win 原生客户端、实机直连和自动发现仍待实测。其他架构已提供构建，实机兼容性以实际环境为准。</p>
+          </div>
+        </details>
       </div>
     </section>
 
-    <section id="linux" class="wrap linux-download" aria-labelledby="linux-title">
-      <div>
-        <h2 id="linux-title">下载 Linux 版</h2>
-        <p>在使用 APT 的系统中，运行 <code>dpkg --print-architecture</code> 可查看架构。Ubuntu 和银河麒麟桌面 V10 SP1 2503 可选对应架构的 DEB。统信 UOS V20 专业版 1070 的 amd64 桌面推荐使用便携包。</p>
-        <div class="hero-actions">
-          <a class="button button-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-linux-amd64.deb">Linux amd64 · DEB</a>
-          <a class="button button-secondary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-linux-arm64.deb">Linux arm64 · DEB</a>
-          <a class="button button-secondary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.1-linux-amd64.tar.gz">Linux amd64 · 便携包</a>
+    <section id="updates" class="wrap updates" aria-labelledby="updates-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="updates-title">已有旧版，怎么升级？</h2>
+          <p>v0.9.2 改进了 Mac 被控时的自动调码率和断开清理，Linux 新增本机日志查看与导出。</p>
         </div>
-        <p class="release-meta"><a href="https://yl.zj-ai.cn/linzhuo/#linux">更多架构、RPM 与 tar.gz 便携包</a></p>
-        <p>amd64 对应 x86-64，arm64 对应 AArch64。另有 loong64、mips64le 和 riscv64 包。其他系统版本和 CPU 架构请按发行版、架构及 ABI 匹配后试装。</p>
       </div>
-      <div>
-        <h3>v0.9.0 的 Linux 桌面实测记录</h3>
-        <p><strong>银河麒麟桌面 V10 SP1 2503 · X11</strong><br>在 amd64 虚拟机上通过 APT 安装 DEB。Windows 主控收到 1152×720 的 H.264 画面。</p>
-        <p><strong>统信 UOS V20 专业版 1070 · X11</strong><br>默认应用安全验证会拦截邻桌 DEB。普通用户解压 amd64 便携包，进入解压目录运行 <code>./linzhuo</code> 即可保留原安全设置。Windows 主控收到 960×720 的 H.264 画面。</p>
-        <p>两套信创桌面均由 Windows 11 上的 <code>lanremote view</code> 配合独立 Edge 浏览器主控，实测点击、拖动、滚动、按键和断开重连。测试经虚拟机端口转发，WebView2 桌面端、局域网实机直连和自动发现仍待实测。</p>
-        <p><strong>Ubuntu 26.04.1 LTS · GNOME 50 Wayland</strong><br>在 amd64 虚拟机上验证了系统授权、画面共享、键鼠控制，以及 100%、150% 和 200% 显示缩放。Firefox Snap 启用 OpenH264 后可作为主控端。</p>
+      <div class="update-grid">
+        <article>
+          <h3>Windows 和 macOS · 应用内升级</h3>
+          <p>打开邻桌，点击顶栏的新版本提示并按指引更新。也可以从官网下载新版 Windows 安装程序或 macOS DMG，覆盖原版本。</p>
+        </article>
+        <article>
+          <h3>Linux · 手动升级</h3>
+          <p>退出旧版后，<a href="#linux">下载同架构、同格式的新版</a>。DEB 或 RPM 重新安装即可覆盖。便携包解压到新目录，从新目录启动 <code>./linzhuo</code>。</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="android" class="wrap updates" aria-labelledby="android-title">
+      <div class="section-heading"><div>
+        <h2 id="android-title">Android 安装与连接</h2>
+        <p>在 Android 10 或更高版本的手机上打开<a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-android-0.2.0.apk">邻桌 v0.2.0 安装包</a>，按系统提示安装。手机连上 Wi-Fi，让手机和电脑接入同一局域网。</p>
+          <p class="release-meta"><a href="https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.2.0/Linzhuo-android-0.2.0.apk">从 GitHub 备用下载</a><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-android-0.2.0.apk.sha256">APK SHA-256</a><a href="https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.2.0/Linzhuo-android-0.2.0.apk.sha256">GitHub 校验文件</a></p>
+      </div></div>
+      <div class="update-grid">
+        <article>
+          <h3>用手机控制电脑</h3>
+          <p>在电脑上打开邻桌，点击「开启被控」。在手机的「附近设备」中点选电脑；列表为空时，可粘贴电脑提供的配对链接。轻点画面执行左键点击，按住移动可拖动，也可以切换右键或滚动模式。</p>
+        </article>
+        <article>
+          <h3>用电脑查看或操作手机</h3>
+          <p>在手机上点「开启共享」，确认系统录屏授权，再从电脑的「附近设备」选择手机。手机默认仅供观看。需要远程操作时，先在手机上勾选「允许电脑操作手机」，按提示启用「邻桌远程操作」无障碍服务，然后共享整个屏幕并确认来访请求。</p>
+        </article>
       </div>
     </section>
 
@@ -146,7 +242,7 @@
     <section id="features" class="wrap features" aria-labelledby="features-title">
       <div class="features-intro">
         <h2 id="features-title">把多台电脑当成一台来用</h2>
-        <p>所有画面、声音、键鼠和文件都在局域网内直传。围绕多机日常办公、开发和无人值守主机持续打磨。</p>
+        <p>画面、声音、键鼠和文件都在局域网内直传。机主可以通过附近设备或配对链接建立 WebRTC 连接，邻桌会校验 TLS 证书指纹。</p>
       </div>
       <dl class="feature-list">
         <div>
@@ -171,7 +267,7 @@
         </div>
         <div>
           <dt>Win / Mac 安全校验与同步升级</dt>
-          <dd>关闭窗口自动最小化到系统托盘 / 菜单栏待命。所有官方更新包均经 Ed25519 签名与 SHA-256 双重校验，主控电脑通过机主提供的配对链接连接 Windows 或 Mac 后，可为这些已配对设备同步升级，并在设置的「全网诊断日志」中汇总导出日志。更新后会自动重连。</dd>
+          <dd>关闭窗口后自动在系统托盘或菜单栏待命。Windows 和 macOS 的应用内更新使用 Ed25519 签名与 SHA-256 校验。主控电脑可为已配对的 Windows 或 Mac 同步升级，更新后自动重连。</dd>
         </div>
       </dl>
     </section>
@@ -185,9 +281,8 @@
             <p>请先确认对端已点击「开启被控」。要发现 Linux 桌面，请升级到 v0.9.1 或更高版本。「附近设备」使用同一网段的 UDP <code>48732</code> 广播。若配对链接能连而列表为空，请检查接收设备的防火墙是否允许可信局域网的广播。跨网段可粘贴配对链接。</p>
           </details>
           <details>
-            <summary>Linux 怎么安装，信创电脑如何选包？</summary>
-            <p>银河麒麟桌面 V10 SP1 2503 或 Ubuntu 的 amd64 电脑，在下载目录执行 <code>sudo apt install ./Linzhuo-0.9.1-linux-amd64.deb</code>。麒麟的公共网络防火墙可能拦截入站连接。请从本次配对链接的 <code>IP:端口</code> 读取实际端口，在被控机上仅允许可信主控 IP 访问该端口的 TCP 和 UDP。Linux 桌面 v0.9.1 默认使用 <code>48731</code>，可在开启被控前更改。</p>
-            <p>统信 UOS V20 专业版 1070 的 amd64 电脑可选 tar.gz，解压后进入文件夹运行 <code>./linzhuo</code>，在页面中点击「开启被控」。飞腾、鲲鹏常用 arm64，新旧龙芯的指令集和 ABI 各异。<a href="https://yl.zj-ai.cn/linzhuo/#linux">查看 Linux 包型与架构</a>。</p>
+            <summary>Linux 被控电脑收不到连接请求怎么办？</summary>
+            <p>让机主保持共享页面打开。若防火墙拦截入站连接，可从本次配对链接的 <code>IP:端口</code> 读取实际端口，在被控机上仅允许可信主控 IP 访问该端口的 TCP 和 UDP。Linux 桌面默认使用 <code>48731</code>，可在开启被控前更改。</p>
             <p>v0.9.0 在麒麟和统信的首轮测试各出现过一次按键重复，后续复测均为单次输入，原因尚未确认。</p>
           </details>
           <details>
@@ -201,10 +296,6 @@
           <details>
             <summary>第一次打开需要联网吗？</summary>
             <p>Windows 界面依赖系统自带的 Microsoft Edge WebView2。首次运行时，如果本机尚无 FFmpeg，邻桌会自动下载并校验轻量版视频组件（约 39 MB）；组件就绪后，即使完全断开互联网也能在纯局域网内正常远控。</p>
-          </details>
-          <details>
-            <summary>旧版本如何升级？</summary>
-            <p>运行新版 Windows <code>setup.exe</code> 或 macOS <code>.dmg</code> 可直接覆盖升级。从 v0.3.0 起已支持应用内 Ed25519 签名验证与静默覆盖升级，发现新版本时点击顶栏提示即可更新，也可为本机已通过机主配对链接连接的 Windows 或 Mac 同步升级。Linux 请从下载镜像获取新版安装包。</p>
           </details>
           <details>
             <summary>Mac 版支持哪些功能？首次打开与授权需要注意什么？</summary>
@@ -222,7 +313,7 @@
         <span class="brand-wordmark"><span class="brand-cn">邻桌</span><span class="brand-en" lang="en">Linzhuo</span></span>
       </a>
       <nav aria-label="项目链接">
-        <a href="https://github.com/manibookmark/linzhuo-remote/releases">版本记录</a>
+        <a href="https://github.com/manibookmark/linzhuo-remote/releases">GitHub 历史版本</a>
         <a href="https://yl.zj-ai.cn/linzhuo/">下载镜像</a>
         <a href="https://github.com/manibookmark/linzhuo-remote/issues">问题反馈</a>
         <a href="https://github.com/manibookmark/linzhuo-remote/blob/main/LICENSE">MIT 许可证</a>
