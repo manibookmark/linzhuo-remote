@@ -187,7 +187,7 @@ go build ./cmd/lanremote
 
   本机开发可运行 `MACOS_ADHOC_BUILD=1 bash scripts/build-macos.sh`。临时签名包默认输出到 `dist/local-macos/`，重新构建后可能需要再次授权。
 
-  项目自签渠道每个版本须沿用同一张代码签名证书和私钥。GitHub Actions 选择 `signing_mode=project`，将证书的 40 位 SHA-1 指纹设为仓库变量 `MACOS_PROJECT_CERT_SHA1`，将加密 P12 的 Base64 和密码分别存为仓库密钥 `MACOS_PROJECT_P12_BASE64`、`MACOS_PROJECT_P12_PASSWORD`。发布时传入现有 Ed25519 更新公钥 `public_key`，客户端会从官网获取签名更新。
+  官网从 v0.9.3 起沿用同一张项目代码签名证书和私钥。GitHub Actions 默认使用 `signing_mode=project`。将证书的 40 位 SHA-1 指纹设为仓库变量 `MACOS_PROJECT_CERT_SHA1`，将加密 P12 的 Base64 和密码分别存为仓库密钥 `MACOS_PROJECT_P12_BASE64`、`MACOS_PROJECT_P12_PASSWORD`。发布时传入现有 Ed25519 更新公钥 `public_key`，客户端会从官网获取签名更新。
 
   本机可用同一张证书测试两个版本。先将证书和私钥导入构建钥匙串，再运行
   ```bash

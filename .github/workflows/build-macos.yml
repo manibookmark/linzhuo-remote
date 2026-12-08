@@ -16,10 +16,10 @@ on:
         description: "macOS signing identity"
         type: choice
         required: true
-        default: developer-id
+        default: project
         options:
-          - developer-id
           - project
+          - developer-id
 
 jobs:
   build-macos:
