@@ -4,154 +4,517 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <meta name="description" content="邻桌 Linzhuo 官方下载。获取 Android v0.2.0 APK 和 Windows、macOS、Linux v0.9.2 软件包，查看安装方法与 Linux 架构对照。">
+  <meta name="theme-color" content="#f7f9fc">
+  <meta name="description" content="邻桌 Linzhuo 官方下载镜像。获取 Windows、macOS、Linux（五种 CPU 架构）和 Android 安装包，核对 SHA-256，查看鸿蒙手机、平板与电脑适配进度。">
   <link rel="canonical" href="https://yl.zj-ai.cn/linzhuo/">
-  <title>邻桌 Linzhuo · 桌面与 Android 下载</title>
+  <link rel="icon" type="image/png" href="https://lz.zj-ai.cn/assets/linzhuo-app-icon.png">
+  <title>下载中心 · 邻桌 Linzhuo</title>
   <style>
-    :root { font: 100%/1.6 system-ui, "Microsoft YaHei", "PingFang SC", sans-serif; color: #101e38; background: #f5f8ff; }
-    * { box-sizing: border-box; }
-    body { max-width: 59rem; margin: auto; padding: 2rem 1rem; }
-    main { padding: clamp(1.15rem, 4vw, 2.7rem); border: 1px solid #dce5f3; border-radius: .9rem; background: white; }
-    h1, h2, h3, p { margin: 0 0 .5rem; }
-    h1 { font-size: clamp(1.7rem, 4vw, 2.35rem); }
-    h2 { margin-top: 2rem; font-size: 1.35rem; scroll-margin-top: 1rem; }
-    h3 { margin-top: 1.25rem; font-size: 1.05rem; scroll-margin-top: 1rem; }
-    header { padding-bottom: .75rem; border-bottom: 1px solid #dce5f3; }
-    ul { list-style: none; padding: 0; margin: .5rem 0; }
-    li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .2rem .8rem; padding: .65rem 0; border-bottom: 1px solid #dce5f3; }
-    strong, small { display: block; }
-    small, p, dd { color: #505e75; }
-    a { color: #064bbd; text-underline-offset: .22em; }
-    a:focus-visible, summary:focus-visible { outline: 3px solid #2567e0; outline-offset: 2px; }
-    nav, .formats { display: flex; flex-wrap: wrap; gap: .25rem 1rem; align-items: center; }
-    .formats a, nav a { display: inline-flex; align-items: center; min-height: 2.75rem; }
-    dl { margin: .75rem 0; }
-    dt { font-weight: 700; }
-    dd { margin: .15rem 0 0; }
-    .package-choices { display: grid; grid-template-columns: repeat(3, 1fr); gap: .65rem; }
-    .package-choices div { padding: .75rem .85rem; border: 1px solid #dce5f3; border-radius: .55rem; background: #f5f8ff; }
-    .download-table { width: 100%; border-collapse: collapse; font-size: .95rem; }
-    .download-table th, .download-table td { padding: .45rem .65rem; border-bottom: 1px solid #dce5f3; }
+    :root {
+      color-scheme: light;
+      --bg: #f7f9fc;
+      --surface: #ffffff;
+      --surface-tint: #edf2fa;
+      --ink: #0f1b2d;
+      --muted: #495a72;
+      --line: #d6e0ec;
+      --accent: #2254d0;
+      --accent-hover: #173fa6;
+      --status-ok-fg: #0b6e4f;
+      --status-ok-bg: #e5f6ef;
+      --status-wip-fg: #94520c;
+      --status-wip-bg: #fef3e4;
+      --font-sans: "HarmonyOS Sans SC", "PingFang SC", "Hiragino Sans GB", "Segoe UI Variable Text", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+      --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+      --text-heading: clamp(1.45rem, 2.5vw, 1.95rem);
+      --text-body: 1rem;
+      --text-sm: 0.875rem;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      font-size: var(--text-body);
+      line-height: 1.68;
+      color: var(--ink);
+      background: var(--bg);
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
+    }
+    :where(h1, h2, h3, p, dl, dd) { margin: 0; }
+    a { color: var(--accent); text-underline-offset: 0.22em; transition: color 160ms var(--ease); }
+    a:hover { color: var(--accent-hover); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    [id] { scroll-margin-top: 1.5rem; }
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.9em;
+      padding: 0.1em 0.35em;
+      border-radius: 5px;
+      background: var(--surface-tint);
+      overflow-wrap: anywhere;
+    }
+    .wrap { width: min(74rem, calc(100% - clamp(2rem, 6vw, 5rem))); margin-inline: auto; }
+    .skip {
+      position: fixed;
+      top: 0.75rem;
+      left: 0.75rem;
+      z-index: 50;
+      transform: translateY(-200%);
+      padding: 0.6rem 1rem;
+      border-radius: 8px;
+      background: var(--ink);
+      color: #ffffff;
+      text-decoration: none;
+      font-size: var(--text-sm);
+    }
+    .skip:focus { transform: none; color: #ffffff; }
+    .masthead {
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+    }
+    .masthead .wrap, footer .wrap {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.65rem 1.5rem;
+    }
+    .masthead .wrap { min-height: 4.25rem; }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.55rem;
+      color: var(--ink);
+      text-decoration: none;
+    }
+    .brand img { border-radius: 8px; display: block; }
+    .brand b { font-size: 1.35rem; letter-spacing: -0.015em; }
+    .brand span { font-size: 0.95rem; font-weight: 600; color: var(--muted); }
+    .utility { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; }
+    .utility a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 2.5rem;
+      color: var(--ink);
+      text-decoration: none;
+      font-size: var(--text-sm);
+      font-weight: 500;
+    }
+    .utility a:hover { color: var(--accent); }
+    .intro {
+      padding: clamp(2.25rem, 4.8vw, 3.8rem) 0 clamp(1.75rem, 3.2vw, 2.5rem);
+    }
+    .intro h1 {
+      font-size: clamp(2rem, 4vw, 3rem);
+      line-height: 1.18;
+      letter-spacing: -0.02em;
+      font-weight: 700;
+    }
+    .intro p {
+      margin-top: 0.75rem;
+      color: var(--muted);
+      max-width: 44rem;
+    }
+    h2 {
+      font-size: var(--text-heading);
+      line-height: 1.25;
+      letter-spacing: -0.015em;
+      font-weight: 700;
+    }
+    h3 {
+      font-size: var(--text-body);
+      line-height: 1.45;
+      font-weight: 700;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(11rem, 13.5rem) minmax(0, 1fr);
+      gap: clamp(1.75rem, 4.5vw, 4rem);
+      padding-bottom: 4.25rem;
+      align-items: start;
+    }
+    .index {
+      position: sticky;
+      top: 1.5rem;
+      padding: 1.1rem 1.25rem;
+      border-radius: 14px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+    }
+    .index h2 {
+      font-size: var(--text-sm);
+      color: var(--muted);
+      font-weight: 600;
+      margin-bottom: 0.6rem;
+    }
+    .index a {
+      display: flex;
+      align-items: center;
+      min-height: 2.55rem;
+      border-top: 1px solid var(--line);
+      text-decoration: none;
+      color: var(--ink);
+      font-size: var(--text-sm);
+      font-weight: 500;
+    }
+    .index a:hover { color: var(--accent); }
+    .catalog {
+      display: grid;
+      gap: 1.75rem;
+    }
+    section {
+      min-width: 0;
+      padding: clamp(1.35rem, 2.8vw, 2rem);
+      border-radius: 16px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+    }
+    .section-title {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem 1.25rem;
+      margin-bottom: 1.15rem;
+    }
+    .version {
+      padding: 0.16rem 0.6rem;
+      border-radius: 6px;
+      background: var(--status-ok-bg);
+      color: var(--status-ok-fg);
+      font-size: var(--text-sm);
+      font-weight: 600;
+    }
+    .version.is-wip {
+      background: var(--status-wip-bg);
+      color: var(--status-wip-fg);
+    }
+    .platform {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.85rem 1.5rem;
+      padding-block: 1.05rem;
+      border-top: 1px solid var(--line);
+    }
+    .platform p, .note, .package-choices dd, details p, .update-steps dd {
+      margin-top: 0.3rem;
+      color: var(--muted);
+      font-size: var(--text-sm);
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.45rem 1.25rem;
+    }
+    .actions a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 2.6rem;
+      font-size: var(--text-sm);
+      font-weight: 600;
+    }
+    .actions .primary {
+      padding: 0.48rem 1.05rem;
+      border-radius: 9px;
+      background: var(--accent);
+      color: #ffffff;
+      text-decoration: none;
+      transition: background-color 160ms var(--ease);
+    }
+    .actions .primary:hover { background: var(--accent-hover); color: #ffffff; }
+    .actions.secondary {
+      border-top: 1px solid var(--line);
+      padding-top: 0.55rem;
+    }
+    .package-choices {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.85rem;
+      margin: 0.75rem 0 1.5rem;
+    }
+    .package-choices div {
+      padding: 0.9rem 1rem;
+      border-radius: 11px;
+      border: 1px solid var(--line);
+      background: var(--bg);
+    }
+    dt { font-weight: 700; font-size: var(--text-sm); }
+    .table-scroll {
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      margin: 0.9rem 0 0.75rem;
+    }
+    .download-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: var(--text-sm);
+    }
+    .download-table th, .download-table td {
+      padding: 0.58rem 0.75rem;
+      border-bottom: 1px solid var(--line);
+      vertical-align: middle;
+    }
     .download-table th { text-align: left; }
-    .download-table thead { background: #f5f8ff; }
+    .download-table thead th {
+      background: var(--surface-tint);
+      color: var(--muted);
+      font-weight: 600;
+      white-space: nowrap;
+    }
     .download-table th:not(:first-child), .download-table td { text-align: center; }
-    .download-table small { font-weight: 400; overflow-wrap: anywhere; }
-    .download-table a { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; min-width: 2.75rem; white-space: nowrap; }
-    .update-steps > div { padding: .65rem 0; border-bottom: 1px solid #dce5f3; }
-    .command { display: block; width: fit-content; max-width: 100%; margin-top: .35rem; padding: .2rem .5rem; border-radius: .25rem; color: #101e38; background: #f5f8ff; }
-    code { overflow-wrap: anywhere; }
-    details { margin-top: 1.25rem; padding: .6rem .8rem; border: 1px solid #dce5f3; border-radius: .55rem; }
-    summary { min-height: 2.75rem; padding: .45rem 0; font-weight: 700; cursor: pointer; }
-    details p:last-child { margin-bottom: 0; }
-    @media (max-width: 33rem) {
-      body { padding: 1rem .65rem; }
-      main { padding: 1rem; }
-      li { align-items: flex-start; flex-direction: column; }
+    .download-table small {
+      display: block;
+      font-weight: 400;
+      color: var(--muted);
+      margin-top: 0.15rem;
+    }
+    .download-table a {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 2.35rem;
+      min-width: 2.75rem;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .download-table a:hover { text-decoration: underline; }
+    #linux-update { margin: 1.65rem 0 0.4rem; }
+    .update-steps { margin: 0.75rem 0; }
+    .update-steps > div { padding: 0.75rem 0; border-bottom: 1px solid var(--line); }
+    .command {
+      display: inline-block;
+      margin-top: 0.4rem;
+      padding: 0.25rem 0.55rem;
+      color: var(--ink);
+      background: var(--surface-tint);
+    }
+    details { border-top: 1px solid var(--line); margin-top: 1rem; }
+    summary {
+      padding: 0.9rem 0;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: var(--text-sm);
+    }
+    details p:last-child { padding-bottom: 0.5rem; }
+    .harmony dl { display: grid; gap: 0.75rem; margin-top: 1rem; }
+    .harmony dl > div {
+      display: grid;
+      grid-template-columns: 7.5rem 1fr;
+      gap: 0.75rem;
+      padding-top: 0.85rem;
+      border-top: 1px solid var(--line);
+    }
+    .harmony dd { color: var(--muted); font-size: var(--text-sm); }
+    footer {
+      background: var(--surface);
+      border-top: 1px solid var(--line);
+    }
+    footer .wrap {
+      padding-block: 1.4rem;
+      font-size: var(--text-sm);
+      color: var(--muted);
+    }
+    @media (max-width: 52rem) {
+      .layout { grid-template-columns: 1fr; }
+      .index { position: static; }
+      .index nav { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+      .index a {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 0.3rem 0.75rem;
+        min-height: 2.3rem;
+        background: var(--bg);
+      }
       .package-choices { grid-template-columns: 1fr; }
-      .download-table th, .download-table td { padding-inline: .25rem; }
+    }
+    @media (max-width: 32rem) {
+      .wrap { width: calc(100% - 2rem); }
+      .platform { align-items: flex-start; flex-direction: column; }
+      .harmony dl > div { grid-template-columns: 1fr; gap: 0.2rem; }
     }
   </style>
 </head>
 <body>
-  <main>
-    <header>
-      <h1>下载邻桌 Linzhuo</h1>
-      <p>桌面版 v0.9.2 · Android 版 v0.2.0。按操作系统和处理器架构选择软件包。</p>
-      <nav aria-label="下载与校验">
-        <a href="#linux">Linux 下载</a>
-        <a href="#android">Android 下载</a>
-        <a href="#linux-update">Linux 安装与更新</a>
-        <a href="downloads/SHA256SUMS.txt">桌面版 SHA-256 校验清单</a>
-        <a href="https://lz.zj-ai.cn/">邻桌官网</a>
-        <a href="https://github.com/manibookmark/linzhuo-remote">GitHub 源码</a>
+  <a class="skip" href="#main">跳到下载目录</a>
+  <header class="masthead">
+    <div class="wrap">
+      <a class="brand" href="https://lz.zj-ai.cn/" aria-label="邻桌 Linzhuo 官网">
+        <img src="https://lz.zj-ai.cn/assets/linzhuo-app-icon.png" width="32" height="32" alt="">
+        <b>邻桌</b><span lang="en">Linzhuo</span>
+      </a>
+      <nav class="utility" aria-label="项目导航">
+        <a href="https://lz.zj-ai.cn/">返回官网</a>
+        <a href="https://github.com/manibookmark/linzhuo-remote">GitHub <span aria-hidden="true">↗</span></a>
       </nav>
-    </header>
-    <section aria-labelledby="desktop">
-      <h2 id="desktop">Windows 与 macOS</h2>
-      <ul>
-        <li><div><strong>Windows x64</strong><small>Windows 10 / 11，64 位</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.2-windows-x64-setup.exe">Windows 安装版</a><a href="downloads/Linzhuo-0.9.2-windows-x64.exe">绿色单文件版</a></div></li>
-        <li><div><strong>macOS 通用版</strong><small>macOS 12+，Apple Silicon 和 Intel</small></div><div class="formats"><a href="downloads/Linzhuo-0.9.2-macos-universal.dmg">DMG 安装映像</a><a href="downloads/Linzhuo-0.9.2-macos-universal.zip">ZIP 压缩包</a></div></li>
-      </ul>
-    </section>
-    <section aria-labelledby="android">
-      <h2 id="android">Android 手机</h2>
-      <ul><li><div><strong>邻桌 Android v0.2.0</strong><small>Android 10 及以上 · 通用 APK</small></div>
-        <div class="formats"><a href="downloads/Linzhuo-android-0.2.0.apk?build=a6b348180a67">下载 Android APK</a><a href="https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.2.0/Linzhuo-android-0.2.0.apk">GitHub 备用下载</a><a href="downloads/Linzhuo-android-0.2.0.apk.sha256">APK SHA-256</a><a href="https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.2.0/Linzhuo-android-0.2.0.apk.sha256">GitHub 校验文件</a><a href="https://lz.zj-ai.cn/#android">安装与连接</a></div>
-      </li></ul>
-    </section>
-    <section aria-labelledby="linux">
-      <h2 id="linux">Linux 下载</h2>
-      <h3>选择软件包格式</h3>
-      <dl class="package-choices">
-        <div><dt>DEB</dt><dd>适合 Ubuntu、Debian、银河麒麟桌面 V10 等使用 APT 的发行版。</dd></div>
-        <div><dt>RPM</dt><dd>适合 Fedora、RHEL 系等使用 RPM 的发行版。更新时沿用原有包格式。</dd></div>
-        <div><dt>便携版 tar.gz</dt><dd>适合统信 UOS 默认签名策略拒绝 DEB、无系统安装权限或使用其他发行版的情况。解压后以普通用户运行。</dd></div>
-      </dl>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <div class="intro">
+      <h1>下载邻桌</h1>
+      <p>按操作系统与处理器架构选择安装包。桌面版与 Android 版分别发布，所有安装包均提供 SHA-256 校验文件。</p>
+    </div>
+    <div class="layout">
+      <aside class="index">
+        <h2 id="platform-index">下载目录</h2>
+        <nav aria-labelledby="platform-index">
+          <a href="#desktop">Windows / macOS</a>
+          <a href="#android">Android</a>
+          <a href="#linux">Linux</a>
+          <a href="#harmony">鸿蒙适配进度</a>
+          <a href="#checksums">校验与历史版本</a>
+        </nav>
+      </aside>
+      <div class="catalog">
+        <section id="desktop" aria-labelledby="desktop-title">
+          <div class="section-title"><h2 id="desktop-title">桌面版</h2></div>
+          <div class="platform">
+            <div><h3>Windows v0.9.2</h3><p>Windows 10 / 11 · 64 位 x64</p></div>
+            <div class="actions">
+              <a class="primary" href="downloads/Linzhuo-0.9.2-windows-x64-setup.exe">下载安装程序</a>
+              <a href="downloads/Linzhuo-0.9.2-windows-x64.exe">绿色单文件版</a>
+            </div>
+          </div>
+          <div class="platform">
+            <div><h3>macOS v0.9.3</h3><p>macOS 12.0 及以上 · Apple 芯片与 Intel 通用</p></div>
+            <div class="actions">
+              <a class="primary" href="downloads/Linzhuo-0.9.3-macos-universal.dmg">下载通用 DMG</a>
+              <a href="downloads/Linzhuo-0.9.3-macos-universal.zip">ZIP 压缩包</a>
+            </div>
+          </div>
+          <p class="note">Windows 和 Mac 用户可在邻桌顶栏检查更新。从 macOS v0.9.3 起，更新时会保留录屏和辅助功能的授权记录。从旧版首次升级时，系统可能仍会要求重新授权。<a href="https://lz.zj-ai.cn/#updates">查看升级方法</a></p>
+        </section>
 
-      <h3 id="linux-architectures">按架构下载</h3>
-      <p>使用 <code>uname -m</code> 查看架构。安装 DEB 前也可运行 <code>dpkg --print-architecture</code> 核对，安装 RPM 前可运行 <code>rpm --eval '%{_arch}'</code>。</p>
-      <table class="download-table" aria-labelledby="linux-architectures">
-        <thead>
-          <tr><th scope="col">处理器架构</th><th scope="col">DEB</th><th scope="col">RPM</th><th scope="col">便携版</th></tr>
-        </thead>
-        <tbody>
-          <tr>
-            <th scope="row">amd64<small><code>x86_64</code> · Intel、AMD、海光、兆芯</small></th>
-            <td><a href="downloads/Linzhuo-0.9.2-linux-amd64.deb" aria-label="下载 Linux amd64 DEB">DEB</a></td>
-            <td><a href="downloads/Linzhuo-0.9.2-linux-amd64.rpm" aria-label="下载 Linux amd64 RPM">RPM</a></td>
-            <td><a href="downloads/Linzhuo-0.9.2-linux-amd64.tar.gz" aria-label="下载 Linux amd64 便携版 tar.gz">tar.gz</a></td>
-          </tr>
-          <tr>
-            <th scope="row">arm64<small><code>aarch64</code> · 64 位飞腾、鲲鹏等</small></th>
-            <td><a href="downloads/Linzhuo-0.9.2-linux-arm64.deb" aria-label="下载 Linux arm64 DEB">DEB</a></td>
-            <td><a href="downloads/Linzhuo-0.9.2-linux-arm64.rpm" aria-label="下载 Linux arm64 RPM">RPM</a></td>
-            <td><a href="downloads/Linzhuo-0.9.2-linux-arm64.tar.gz" aria-label="下载 Linux arm64 便携版 tar.gz">tar.gz</a></td>
-          </tr>
-          <tr>
-            <th scope="row">loong64<small><code>loongarch64</code> · 上游 LoongArch Linux ABI，如龙芯 3A5000 / 3A6000</small></th>
-            <td><a href="downloads/Linzhuo-0.9.2-linux-loong64.deb" aria-label="下载 Linux loong64 DEB">DEB</a></td>
-            <td><a href="downloads/Linzhuo-0.9.2-linux-loong64.rpm" aria-label="下载 Linux loong64 RPM">RPM</a></td>
-            <td><a href="downloads/Linzhuo-0.9.2-linux-loong64.tar.gz" aria-label="下载 Linux loong64 便携版 tar.gz">tar.gz</a></td>
-          </tr>
-          <tr>
-            <th scope="row">mips64le<small>小端 MIPS64 · Debian 架构名 <code>mips64el</code></small></th>
-            <td><a href="downloads/Linzhuo-0.9.2-linux-mips64le.deb" aria-label="下载 Linux mips64le DEB">DEB</a></td>
-            <td><a href="downloads/Linzhuo-0.9.2-linux-mips64le.rpm" aria-label="下载 Linux mips64le RPM">RPM</a></td>
-            <td><a href="downloads/Linzhuo-0.9.2-linux-mips64le.tar.gz" aria-label="下载 Linux mips64le 便携版 tar.gz">tar.gz</a></td>
-          </tr>
-          <tr>
-            <th scope="row">riscv64<small><code>riscv64</code> · 64 位 RISC-V</small></th>
-            <td><a href="downloads/Linzhuo-0.9.2-linux-riscv64.deb" aria-label="下载 Linux riscv64 DEB">DEB</a></td>
-            <td><a href="downloads/Linzhuo-0.9.2-linux-riscv64.rpm" aria-label="下载 Linux riscv64 RPM">RPM</a></td>
-            <td><a href="downloads/Linzhuo-0.9.2-linux-riscv64.tar.gz" aria-label="下载 Linux riscv64 便携版 tar.gz">tar.gz</a></td>
-          </tr>
-        </tbody>
-      </table>
-      <p>若 <code>uname -m</code> 只显示 <code>mips64</code>，先确认系统使用小端 ABI。arm64、loong64、mips64le 和 riscv64 的软件包已构建，仍待真机验证。</p>
+        <section id="android" aria-labelledby="android-title">
+          <div class="section-title"><h2 id="android-title">Android</h2><span class="version">v0.2.0</span></div>
+          <div class="platform">
+            <div><h3>通用 APK</h3><p>Android 10（API 29）及以上 · 含 ARM64 / ARMv7 / x86-64 / x86</p></div>
+            <div class="actions">
+              <a class="primary" href="downloads/Linzhuo-android-0.2.0.apk?build=a6b348180a67">下载 Android APK</a>
+              <a href="https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.2.0/Linzhuo-android-0.2.0.apk">GitHub 备用下载</a>
+            </div>
+          </div>
+          <div class="actions secondary">
+            <a href="https://lz.zj-ai.cn/#android">安装与连接说明</a>
+            <a href="downloads/Linzhuo-android-0.2.0.apk.sha256">APK SHA-256</a>
+            <a href="https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.2.0/Linzhuo-android-0.2.0.apk.sha256">GitHub 校验文件</a>
+          </div>
+        </section>
 
-      <h3 id="linux-update">Linux 安装与更新</h3>
-      <p>Linux 版本通过本页下载后手动更新。更新前先退出正在运行的邻桌，再下载相同架构和格式的新包。下列命令以 amd64 为例，请使用实际下载的文件名。</p>
-      <dl class="update-steps">
-        <div><dt>DEB</dt><dd>在下载目录运行 APT 安装。已安装旧版时会覆盖升级。<code class="command">sudo apt install ./Linzhuo-0.9.2-linux-amd64.deb</code></dd></div>
-        <div><dt>RPM</dt><dd>在使用 DNF 的发行版中，在下载目录运行以下命令安装或升级。<code class="command">sudo dnf install ./Linzhuo-0.9.2-linux-amd64.rpm</code></dd></div>
-        <div><dt>便携版 tar.gz</dt><dd>将新版解压到独立目录，进入新解压的文件夹后以普通用户运行 <code>./linzhuo</code>。需要被控时，在邻桌页面点击「开启被控」。</dd></div>
-      </dl>
+        <section id="linux" aria-labelledby="linux-title">
+          <div class="section-title"><h2 id="linux-title">Linux</h2><span class="version">v0.9.2</span></div>
+          <h3>选择软件包格式</h3>
+          <dl class="package-choices">
+            <div><dt>DEB</dt><dd>适合 Ubuntu、Debian、银河麒麟桌面 V10 等使用 APT 的发行版。</dd></div>
+            <div><dt>RPM</dt><dd>适合 Fedora、RHEL、openEuler 等使用 RPM 的发行版。更新时沿用原有格式。</dd></div>
+            <div><dt>便携版 tar.gz</dt><dd>适合统信 UOS 默认签名策略拒绝 DEB、无系统安装权限或其他发行版。解压后普通用户运行。</dd></div>
+          </dl>
 
-      <details>
-        <summary>银河麒麟、统信 UOS 与 Ubuntu 实测记录</summary>
-        <p><b>银河麒麟桌面 V10 SP1 2503</b> 的 amd64 X11 虚拟机已用 v0.9.0 通过 APT 安装。<b>统信 UOS V20 专业版 1070</b> 的默认签名策略拒绝 v0.9.0 DEB，amd64 桌面推荐便携版。两套桌面均通过 Windows 11 上的 <code>lanremote view</code> 和独立 Edge 浏览器验证 H.264 画面、键鼠和重连。WebView2 桌面端、局域网实机直连和自动发现仍待实测。</p>
-        <p><b>Ubuntu 26.04.1 LTS</b> 的 amd64 虚拟机已用 v0.9.0 验证 GNOME Wayland 画面共享、键鼠和浏览器主控。</p>
-        <p>从 v0.9.1 起，Linux 开启被控后，可在主控端的「附近设备」选择此机，再由 Linux 机主点击「允许」。也可使用配对链接。若防火墙拦截连接，只需对可信主控 IP 放行配对链接中实际端口的 TCP 和 UDP。</p>
-      </details>
-    </section>
+          <h3 id="linux-architectures">按架构下载</h3>
+          <p class="note">使用 <code>uname -m</code> 查看架构。安装 DEB 前也可运行 <code>dpkg --print-architecture</code> 核对，安装 RPM 前可运行 <code>rpm --eval '%{_arch}'</code>。</p>
+          <div class="table-scroll">
+            <table class="download-table" aria-labelledby="linux-architectures">
+              <thead>
+                <tr><th scope="col">处理器架构</th><th scope="col">DEB</th><th scope="col">RPM</th><th scope="col">便携版</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">amd64<small><code>x86_64</code> · Intel、AMD、海光、兆芯</small></th>
+                  <td><a href="downloads/Linzhuo-0.9.2-linux-amd64.deb" aria-label="下载 Linux amd64 DEB">DEB</a></td>
+                  <td><a href="downloads/Linzhuo-0.9.2-linux-amd64.rpm" aria-label="下载 Linux amd64 RPM">RPM</a></td>
+                  <td><a href="downloads/Linzhuo-0.9.2-linux-amd64.tar.gz" aria-label="下载 Linux amd64 便携版 tar.gz">tar.gz</a></td>
+                </tr>
+                <tr>
+                  <th scope="row">arm64<small><code>aarch64</code> · 64 位飞腾、鲲鹏等</small></th>
+                  <td><a href="downloads/Linzhuo-0.9.2-linux-arm64.deb" aria-label="下载 Linux arm64 DEB">DEB</a></td>
+                  <td><a href="downloads/Linzhuo-0.9.2-linux-arm64.rpm" aria-label="下载 Linux arm64 RPM">RPM</a></td>
+                  <td><a href="downloads/Linzhuo-0.9.2-linux-arm64.tar.gz" aria-label="下载 Linux arm64 便携版 tar.gz">tar.gz</a></td>
+                </tr>
+                <tr>
+                  <th scope="row">loong64<small><code>loongarch64</code> · 上游 LoongArch Linux ABI，如龙芯 3A5000 / 3A6000</small></th>
+                  <td><a href="downloads/Linzhuo-0.9.2-linux-loong64.deb" aria-label="下载 Linux loong64 DEB">DEB</a></td>
+                  <td><a href="downloads/Linzhuo-0.9.2-linux-loong64.rpm" aria-label="下载 Linux loong64 RPM">RPM</a></td>
+                  <td><a href="downloads/Linzhuo-0.9.2-linux-loong64.tar.gz" aria-label="下载 Linux loong64 便携版 tar.gz">tar.gz</a></td>
+                </tr>
+                <tr>
+                  <th scope="row">mips64le<small>小端 MIPS64 · Debian 架构名 <code>mips64el</code></small></th>
+                  <td><a href="downloads/Linzhuo-0.9.2-linux-mips64le.deb" aria-label="下载 Linux mips64le DEB">DEB</a></td>
+                  <td><a href="downloads/Linzhuo-0.9.2-linux-mips64le.rpm" aria-label="下载 Linux mips64le RPM">RPM</a></td>
+                  <td><a href="downloads/Linzhuo-0.9.2-linux-mips64le.tar.gz" aria-label="下载 Linux mips64le 便携版 tar.gz">tar.gz</a></td>
+                </tr>
+                <tr>
+                  <th scope="row">riscv64<small><code>riscv64</code> · 64 位 RISC-V</small></th>
+                  <td><a href="downloads/Linzhuo-0.9.2-linux-riscv64.deb" aria-label="下载 Linux riscv64 DEB">DEB</a></td>
+                  <td><a href="downloads/Linzhuo-0.9.2-linux-riscv64.rpm" aria-label="下载 Linux riscv64 RPM">RPM</a></td>
+                  <td><a href="downloads/Linzhuo-0.9.2-linux-riscv64.tar.gz" aria-label="下载 Linux riscv64 便携版 tar.gz">tar.gz</a></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="note">若 <code>uname -m</code> 只显示 <code>mips64</code>，请先确认系统使用小端 ABI。arm64、loong64、mips64le 与 riscv64 软件包已完成构建，具体机型待实机验证。</p>
+
+          <h3 id="linux-update">Linux 安装与更新</h3>
+          <p class="note">Linux 版本通过本页下载后手动更新。更新前先退出正在运行的邻桌，再下载相同架构和格式的新包。下列命令以 amd64 为例。</p>
+          <dl class="update-steps">
+            <div><dt>DEB</dt><dd>在下载目录运行 APT 安装，已有旧版时覆盖升级。<br><code class="command">sudo apt install ./Linzhuo-0.9.2-linux-amd64.deb</code></dd></div>
+            <div><dt>RPM</dt><dd>在 DNF 发行版下载目录运行以下命令安装或升级。<br><code class="command">sudo dnf install ./Linzhuo-0.9.2-linux-amd64.rpm</code></dd></div>
+            <div><dt>便携版 tar.gz</dt><dd>将新版解压到独立目录，进入目录后以普通用户运行 <code>./linzhuo</code>。</dd></div>
+          </dl>
+
+          <details>
+            <summary>银河麒麟、统信 UOS 与 Ubuntu 实测记录</summary>
+            <p><strong>银河麒麟桌面 V10 SP1 2503</strong> 的 amd64 X11 虚拟机已用 v0.9.0 通过 APT 安装；<strong>统信 UOS V20 专业版 1070</strong> 默认签名策略拒绝 DEB，amd64 桌面推荐便携版。两套桌面均验证了 H.264 画面、键鼠和断线重连。</p>
+            <p><strong>Ubuntu 26.04.1 LTS</strong> 的 amd64 虚拟机已验证 GNOME 50 Wayland 画面共享、100% / 150% / 200% 缩放键鼠映射和浏览器主控。</p>
+            <p>自 v0.9.1 起，Linux 开启被控后可从主控端「附近设备」选择此机并由 Linux 机主点击「允许」，也可使用配对链接。若防火墙拦截连接，仅对可信主控 IP 放行配对端口（默认 48731）的 TCP 与 UDP。</p>
+          </details>
+        </section>
+
+        <section id="harmony" class="harmony" aria-labelledby="harmony-title">
+          <div class="section-title"><h2 id="harmony-title">鸿蒙适配进度</h2><span class="version is-wip">联调中</span></div>
+          <p class="note">鸿蒙通用版面向 API 26 的手机、平板与电脑（<code>2in1</code>），三端共用 ArkWeb 主控界面。公开安装包将在真机验证完成后发布。<a href="https://lz.zj-ai.cn/#harmony-record">查看官网实测记录</a></p>
+          <dl>
+            <div><dt>手机与平板</dt><dd>HUAWEI Pura X（HarmonyOS 7.0.0.111）已通过 Wi-Fi 自动发现并触控操作 Windows 电脑（2560 × 1440 H.264）；工程已同步接入触控板光标、双指缩放、扩展键盘、横竖屏切换、防熄屏与附近设备自动重连。反向共享的 796 × 1280 只读手机画面已由测试接收器解码，Windows 主控页复测与平板真机验证待完成。</dd></div>
+            <div><dt>鸿蒙电脑</dt><dd>通用版在 <code>2in1</code> 电脑上保留完整桌面键鼠界面，可作主控或经授权共享画面。允许远端操作本机键鼠需 <code>pc</code> 专用构建、共享单个完整显示器并获批 <code>ohos.permission.CONTROL_DEVICE</code> 权限。鸿蒙电脑仍待真机联调。</dd></div>
+          </dl>
+        </section>
+
+        <section id="checksums" aria-labelledby="checksums-title">
+          <div class="section-title"><h2 id="checksums-title">校验与历史版本</h2></div>
+          <p class="note">下载后核对校验清单中对应文件名的 SHA-256 哈希值。</p>
+          <div class="actions">
+            <a href="downloads/SHA256SUMS.txt">桌面版 SHA-256 清单</a>
+            <a href="downloads/Linzhuo-android-0.2.0.apk.sha256">Android 校验文件</a>
+            <a href="https://github.com/manibookmark/linzhuo-remote/releases">GitHub 历史版本与发布说明 <span aria-hidden="true">↗</span></a>
+          </div>
+        </section>
+      </div>
+    </div>
   </main>
+  <footer>
+    <div class="wrap">
+      <span>邻桌 Linzhuo · 官方下载镜像</span>
+      <a href="#main">返回顶部 ↑</a>
+    </div>
+  </footer>
   <script>
-    if (navigator.userAgentData?.platform === "Android" || /\bAndroid\b/i.test(navigator.userAgent)) {
-      const header = document.querySelector("header");
-      const nav = header.querySelector("nav");
-      nav.prepend(nav.querySelector('a[href="#android"]'));
-      header.after(document.querySelector('section[aria-labelledby="android"]'));
-    }
+    (() => {
+      const combined = (navigator.userAgentData?.platform || navigator.platform || "") + " " + (navigator.userAgent || "");
+      let targetId = "";
+      if (/HarmonyOS|OpenHarmony/i.test(combined)) targetId = "harmony";
+      else if (/Android/i.test(combined)) targetId = "android";
+      else if (/Linux|X11/i.test(combined) && !/Win|Mac/i.test(combined)) targetId = "linux";
+      if (!targetId) return;
+      const index = document.querySelector(".index nav");
+      const link = index?.querySelector(`a[href="#${targetId}"]`);
+      const section = document.getElementById(targetId);
+      if (index && link) index.prepend(link);
+      if (section) document.querySelector(".catalog")?.prepend(section);
+    })();
   </script>
 </body>
 </html>

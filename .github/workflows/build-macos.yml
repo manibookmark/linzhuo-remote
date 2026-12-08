@@ -46,13 +46,42 @@ jobs:
           echo "FFMPEG_AMD64_VERIFY_OK"
           rm -rf /tmp/ffmpeg-macos-amd64.zip /tmp/ffmpeg-amd64-check
 
+      - name: Import Developer ID Application identity
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${MACOS_CERTIFICATE_P12_BASE64:?Missing release signing certificate}" "${MACOS_CERTIFICATE_PASSWORD:?Missing certificate password}"
+          umask 077
+          cert_file="$RUNNER_TEMP/linzhuo-signing.p12"
+          keychain="$RUNNER_TEMP/linzhuo-signing.keychain-db"
+          trap 'rm -f "$cert_file"' EXIT
+          printf '%s' "$MACOS_CERTIFICATE_P12_BASE64" | base64 -D > "$cert_file"
+          password="$(openssl rand -hex 32)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$cert_file" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+
       - name: Build, test, sign, and package Universal macOS app
         env:
           VERSION: ${{ inputs.version }}
           PUBLIC_KEY: ${{ inputs.public_key }}
+          MACOS_TEAM_ID: ${{ vars.MACOS_TEAM_ID }}
+          MACOS_SIGNING_KEYCHAIN: ${{ runner.temp }}/linzhuo-signing.keychain-db
+          MACOS_ADHOC_BUILD: "0"
         run: |
           chmod +x scripts/build-macos.sh
           ./scripts/build-macos.sh
+
+      - name: Remove temporary signing keychain
+        if: ${{ always() }}
+        run: |
+          keychain="$RUNNER_TEMP/linzhuo-signing.keychain-db"
+          if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
 
       - name: Upload macOS release artifacts
         uses: actions/upload-artifact@v4

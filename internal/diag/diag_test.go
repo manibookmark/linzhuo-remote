@@ -1,10 +1,17 @@
 package diag
 
 import (
+	"crypto/sha256"
+	"crypto/tls"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"lanremote/internal/pairing"
 )
 
 func TestSanitizeRedactsSecrets(t *testing.T) {
@@ -45,6 +52,22 @@ func TestFilterLinesSummaryPreservesEventsAcrossTelemetrySpam(t *testing.T) {
 	raw := FilterLines(lines, "raw", 10)
 	if len(raw) != 10 {
 		t.Fatalf("raw length = %d, want 10", len(raw))
+	}
+}
+
+func TestFetchPeerLogsReportsUnavailableEndpoint(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.NotFoundHandler())
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	peer := pairing.Invite{
+		Address:     netip.MustParseAddrPort(server.Listener.Addr().String()),
+		Fingerprint: sha256.Sum256(server.Certificate().Raw),
+	}
+	_, err := FetchPeerLogs(t.Context(), peer, "raw", 10)
+	if err == nil || !strings.Contains(err.Error(), "未提供远程日志") ||
+		!strings.Contains(err.Error(), "HTTP 404") || strings.Contains(err.Error(), "版本") {
+		t.Fatalf("FetchPeerLogs() error = %v, want an unavailable endpoint without a version claim", err)
 	}
 }
 

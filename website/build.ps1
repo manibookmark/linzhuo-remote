@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Output = 'dist/linzhuo-website',
     [string]$MirrorOutput = 'dist/linzhuo-mirror'
 )
@@ -11,7 +11,7 @@ New-Item -ItemType Directory -Path $siteAssets -Force | Out-Null
 
 $html = Join-Path $PSScriptRoot 'index.html'
 $font = Join-Path $brand 'Yongle-SCCommon.ttf'
-$stylesheet = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'styles.css') -Raw
+$stylesheet = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'styles.css') -Raw -Encoding utf8
 $wordmarkFont = [IO.Path]::GetTempFileName()
 try {
     # Embed just the wordmark glyphs in the stylesheet so the page needs no font request.
@@ -38,8 +38,9 @@ with Image.open(source / name) as image:
 if ($LASTEXITCODE -ne 0) { throw 'Could not resize the site artwork. Install the Python package Pillow.' }
 
 Copy-Item -LiteralPath $html -Destination $outputPath
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'platforms.js') -Destination $outputPath
 Copy-Item -LiteralPath (Join-Path $brand 'OFL-Yongle.txt') -Destination $siteAssets
-foreach ($oldAsset in 'Yongle-SCCommon.woff2', 'linzhuo-logo.png') {
+foreach ($oldAsset in 'Yongle-SCCommon.woff2', 'linzhuo-logo.png', 'connected-devices.webp') {
     [IO.File]::Delete((Join-Path $siteAssets $oldAsset))
 }
 Get-Item -LiteralPath (Join-Path $outputPath 'index.html')

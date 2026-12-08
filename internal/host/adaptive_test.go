@@ -1,7 +1,9 @@
 package host
 
 import (
+	"context"
 	"encoding/binary"
+	"errors"
 	"testing"
 	"time"
 
@@ -250,5 +252,71 @@ func TestApplyAdaptiveConfig(t *testing.T) {
 	q2 := applyAdaptiveConfig(base1080, 1, 2)
 	if q2.Width != 1280 || q2.Height != 720 || q2.FPS != 30 || q2.BitrateKbps != 6000 || q2.H264Level != 31 {
 		t.Fatalf("1080p60 (bitrate=1, perf=2) = %+v", q2)
+	}
+}
+
+func TestIsBitrateOnlyChange(t *testing.T) {
+	base := capture.Config{Width: 1920, Height: 1080, FPS: 60, BitrateKbps: 8000, H264Level: 42}
+	if !isBitrateOnlyChange(base, applyAdaptiveConfig(base, 1, 0)) {
+		t.Fatal("a bitrate-only adjustment should run in place")
+	}
+	for _, next := range []capture.Config{base, applyAdaptiveConfig(base, 1, 1), applyAdaptiveConfig(base, 1, 2)} {
+		if isBitrateOnlyChange(base, next) {
+			t.Fatalf("unexpected in-place bitrate change: %+v", next)
+		}
+	}
+}
+
+func TestUpdateCaptureBitrateWaitsForAcknowledgment(t *testing.T) {
+	requested := make(chan int, 1)
+	releaseEncoder := make(chan struct{})
+	failure := make(chan error, 1)
+	applied := updateCaptureBitrate(t.Context(), func(ctx context.Context, kbps int) error {
+		requested <- kbps
+		select {
+		case <-releaseEncoder:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}, 4400, func(err error) { failure <- err })
+
+	select {
+	case got := <-requested:
+		if got != 4400 {
+			t.Fatalf("encoder requested %d kbps, want 4400", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("encoder did not receive bitrate change")
+	}
+	select {
+	case <-applied:
+		t.Fatal("reported a bitrate change before the encoder acknowledged it")
+	default:
+	}
+	close(releaseEncoder)
+	select {
+	case <-applied:
+	case err := <-failure:
+		t.Fatalf("valid bitrate change fell back to restart: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("encoder acknowledgment did not reach the session")
+	}
+}
+
+func TestUpdateCaptureBitrateFallsBackAfterEncoderRejection(t *testing.T) {
+	encoderErr := errors.New("encoder rejected new rate")
+	failure := make(chan error, 1)
+	applied := updateCaptureBitrate(t.Context(), func(context.Context, int) error { return encoderErr }, 4400,
+		func(err error) { failure <- err })
+	select {
+	case got := <-failure:
+		if !errors.Is(got, encoderErr) {
+			t.Fatalf("fallback reported %v, want %v", got, encoderErr)
+		}
+	case <-applied:
+		t.Fatal("rejected bitrate change was reported as applied")
+	case <-time.After(2 * time.Second):
+		t.Fatal("rejected bitrate change did not trigger the fallback")
 	}
 }

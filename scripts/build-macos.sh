@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${VERSION:-0.9.1}"
+VERSION="${VERSION:-0.9.3}"
 PUBLIC_KEY="${PUBLIC_KEY:-}"
 MANIFEST_URL="${MANIFEST_URL:-https://yl.zj-ai.cn/linzhuo/updates/darwin-universal.json}"
-OUT_DIR="${OUT_DIR:-dist}"
+MACOS_ADHOC_BUILD="${MACOS_ADHOC_BUILD:-0}"
+if [[ "$MACOS_ADHOC_BUILD" == 1 ]]; then
+  OUT_DIR="${OUT_DIR:-dist/local-macos}"
+else
+  OUT_DIR="${OUT_DIR:-dist}"
+  if [[ ! "${MACOS_TEAM_ID:-}" =~ ^[A-Z0-9]{10}$ ]]; then
+    echo "Set MACOS_TEAM_ID to the release team's 10-character Apple Team ID (or MACOS_ADHOC_BUILD=1 for a local build)." >&2
+    exit 1
+  fi
+fi
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -126,9 +135,25 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "=== Ad-hoc signing Linzhuo.app ==="
-codesign --force --deep --sign - "$APP_DIR"
-codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+verify_args=(--verify --deep --strict --all-architectures --verbose=2)
+if [[ "$MACOS_ADHOC_BUILD" == 1 ]]; then
+  echo "=== Ad-hoc signing local development build ==="
+  codesign --force --sign - "$APP_DIR"
+else
+  echo "=== Signing Linzhuo.app for Apple team $MACOS_TEAM_ID ==="
+  sign_args=(--timestamp --sign "${MACOS_SIGNING_IDENTITY:-Developer ID Application:}")
+  if [[ -n "${MACOS_SIGNING_KEYCHAIN:-}" ]]; then
+    sign_args+=(--keychain "$MACOS_SIGNING_KEYCHAIN")
+  fi
+  codesign --force "${sign_args[@]}" "$APP_DIR"
+  # Developer ID Application, the production bundle ID and the same team across renewals.
+  requirement="identifier \"cn.zj-ai.linzhuo\" and anchor apple generic
+    and certificate 1[field.1.2.840.113635.100.6.2.6] exists
+    and certificate leaf[field.1.2.840.113635.100.6.1.13] exists
+    and certificate leaf[subject.OU] = \"$MACOS_TEAM_ID\""
+  verify_args+=("-R=$requirement")
+fi
+codesign "${verify_args[@]}" "$APP_DIR"
 
 mkdir -p "$OUT_DIR"
 ZIP_OUT="$REPO_ROOT/$OUT_DIR/Linzhuo-${VERSION}-macos-universal.zip"
@@ -157,7 +182,7 @@ cat > "$DMG_STAGE/首次打开说明.txt" <<'EOF'
 
 3. 权限与兼容说明：
    - 用 Mac 控制 Windows、Mac 或 Linux 时，如系统询问是否允许邻桌访问本地网络，请点「允许」。
-     在「附近设备」选择目标；连接 Linux v0.9.1 桌面时，请机主在 Linux 共享页面确认本次请求。
+     在「附近设备」选择目标；连接 Linux v0.9.1 或更新版本的桌面时，请机主在 Linux 共享页面确认本次请求。
      在 Mac 上仅作为主控时可跳过屏幕录制和辅助功能授权。
    - 当被控端（让其他电脑控这台 Mac）：按应用「设置 → macOS 被控权限」引导，
      勾选「屏幕录制」和「辅助功能」；macOS 12.0-12.2 会自动兼容降级为 AVFoundation 抓屏（系统声音共享需 macOS 13.0+）。

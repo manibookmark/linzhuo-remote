@@ -138,7 +138,8 @@ func (s *Stage) Start() error {
 
 	// Detached helper waits for current PID to exit, swaps the .app bundle
 	// (escalating via osascript only if /Applications isn't writable), clears
-	// quarantine, and relaunches Linzhuo.app cleanly.
+	// quarantine, and relaunches Linzhuo.app. Privacy resets belong only in the
+	// user-initiated repair flow, since they revoke existing macOS grants.
 	pid := os.Getpid()
 	script := `#!/bin/sh
 set -e
@@ -170,8 +171,6 @@ on run argv
 end run
 EOF
 fi
-/usr/bin/tccutil reset ScreenCapture cn.zj-ai.linzhuo 2>/dev/null || true
-/usr/bin/tccutil reset Accessibility cn.zj-ai.linzhuo 2>/dev/null || true
 open -n "$OLD_APP"
 `
 	scriptPath := filepath.Join(s.dir, "apply-update.sh")

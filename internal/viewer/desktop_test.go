@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"lanremote/internal/diag"
 	"lanremote/internal/host"
 )
 
@@ -166,6 +167,59 @@ func TestLinuxDesktopControls(t *testing.T) {
 		server.Handler.ServeHTTP(response, req)
 		if response.Code != tc.want {
 			t.Errorf("%s %s = %d, want %d", tc.method, tc.path, response.Code, tc.want)
+		}
+	}
+}
+
+func TestLinuxDesktopLogs(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d := &desktopEndpoints{key: "local-test-key", host: host.NewDesktop(ctx), linuxDesktop: true}
+	defer d.host.Close()
+	server, listener, origin, err := localServer(0, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	path := filepath.Join(t.TempDir(), "linzhuo.log")
+	if err := os.WriteFile(path, []byte("Linux cold-start failure lanremote://test-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous := diag.LogFile()
+	diag.SetLogFile(path)
+	t.Cleanup(func() { diag.SetLogFile(previous) })
+
+	logURL := origin + "/api/host/logs?target=another-device&mode=raw"
+	for _, tc := range []struct {
+		key, requestOrigin string
+		want               int
+	}{{"", origin, http.StatusForbidden}, {d.key, "https://example.test", http.StatusForbidden}, {d.key, origin, http.StatusOK}} {
+		request := httptest.NewRequest(http.MethodGet, logURL, nil)
+		request.Header.Set("X-LanRemote-Desktop", tc.key)
+		request.Header.Set("Origin", tc.requestOrigin)
+		response := httptest.NewRecorder()
+		server.Handler.ServeHTTP(response, request)
+		if response.Code != tc.want {
+			t.Fatalf("log request status = %d, want %d", response.Code, tc.want)
+		}
+		if tc.want != http.StatusOK {
+			continue
+		}
+		var result struct {
+			Reports   []diag.NodeReport
+			Formatted string
+		}
+		if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Reports) != 1 || !result.Reports[0].Local || result.Reports[0].Mode != "raw" {
+			t.Fatalf("expected the raw local report, got %+v", result.Reports)
+		}
+		wantLine := "Linux cold-start failure lanremote://[REDACTED]"
+		if len(result.Reports[0].Lines) != 1 || result.Reports[0].Lines[0] != wantLine ||
+			!strings.Contains(result.Formatted, wantLine) || strings.Contains(result.Formatted, "test-secret") {
+			t.Fatalf("expected sanitized preview and report, got %+v", result)
 		}
 	}
 }

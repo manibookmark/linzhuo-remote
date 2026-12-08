@@ -1205,6 +1205,7 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
     if (!shareKey) {
       return;
     }
+    initializeLanLogs(shareKey, { localOnly: true });
     localNameEditBtn.hidden = true;
     openManualEmptyBtn.hidden = true;
     hostSettings.querySelector(".section-desc").textContent =

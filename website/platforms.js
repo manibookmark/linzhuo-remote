@@ -1,0 +1,260 @@
+const header = document.getElementById("site-header");
+const heroCta = document.getElementById("hero-primary-cta");
+const heroMetaRelease = document.getElementById("hero-meta-release");
+const linuxPrimaryCta = document.getElementById("linux-primary-cta");
+const platformList = document.querySelector(".platform-tabs");
+const platformTabs = platformList ? Array.from(platformList.querySelectorAll("a")) : [];
+const platformPanels = platformTabs.map(tab => document.getElementById(tab.hash.slice(1)));
+
+const DOWNLOAD_BASE = "https://yl.zj-ai.cn/linzhuo/downloads/";
+const DESKTOP_VERSION = "0.9.2";
+const MACOS_VERSION = "0.9.3";
+const ANDROID_VERSION = "0.2.0";
+const ANDROID_APK_URL = DOWNLOAD_BASE + "Linzhuo-android-0.2.0.apk?build=a6b348180a67";
+
+function syncHeaderScroll() {
+  if (!header) return;
+  header.classList.toggle("is-scrolled", window.scrollY > 12);
+}
+
+function normalizeLinuxArch(raw) {
+  const value = (raw || "").toLowerCase();
+  if (/loongarch64|loong64/.test(value)) return "loong64";
+  if (/aarch64|arm64|\barm\b/.test(value)) return "arm64";
+  if (/mips64el|mips64le|mips64/.test(value)) return "mips64le";
+  if (/riscv64/.test(value)) return "riscv64";
+  return "amd64";
+}
+
+function detectLinuxPackage(ua) {
+  if (/\b(?:Fedora|Red Hat|RHEL|CentOS|Rocky|Alma|openEuler|SUSE)\b/i.test(ua)) {
+    return { ext: "rpm", label: "RPM" };
+  }
+  if (/\b(?:UOS|UnionTech|Arch|Manjaro|Alpine)\b/i.test(ua)) {
+    return { ext: "tar.gz", label: "便携包" };
+  }
+  return { ext: "deb", label: "DEB" };
+}
+
+function detectEnvironment() {
+  const platform = navigator.userAgentData?.platform || navigator.platform || "";
+  const ua = navigator.userAgent || "";
+  const combined = platform + " " + ua;
+  const touchPoints = navigator.maxTouchPoints || 0;
+
+  const isIpadDesktop = /Mac/i.test(platform) && touchPoints > 1 && "ontouchend" in document && /Safari/i.test(ua) && !/Chrome|Chromium|Edg|Firefox/i.test(ua);
+
+  let os = "windows";
+  if (/HarmonyOS|OpenHarmony/i.test(combined)) {
+    os = "harmony";
+  } else if (/Android/i.test(combined)) {
+    os = "android";
+  } else if (/iPhone|iPad|iPod/i.test(combined) || isIpadDesktop) {
+    os = "ios";
+  } else if (/Mac/i.test(combined)) {
+    os = "macos";
+  } else if (/Win/i.test(combined)) {
+    os = "windows";
+  } else if (/Linux|X11/i.test(combined)) {
+    os = "linux";
+  }
+
+  return {
+    os,
+    linuxArch: normalizeLinuxArch(combined),
+    linuxPkg: detectLinuxPackage(ua)
+  };
+}
+
+function configureDownloadsForEnv(env) {
+  const linuxHref = `${DOWNLOAD_BASE}Linzhuo-${DESKTOP_VERSION}-linux-${env.linuxArch}.${env.linuxPkg.ext}`;
+  const linuxLabel = `下载 Linux 版（${env.linuxArch} ${env.linuxPkg.label}）`;
+
+  if (linuxPrimaryCta && env.os === "linux") {
+    linuxPrimaryCta.href = linuxHref;
+    linuxPrimaryCta.innerHTML = `${linuxLabel} <span aria-hidden="true">↓</span>`;
+  }
+
+  if (!heroCta) return;
+  const presets = {
+    windows: {
+      label: "下载 Windows 安装程序",
+      href: `${DOWNLOAD_BASE}Linzhuo-${DESKTOP_VERSION}-windows-x64-setup.exe`,
+      meta: `已识别 Windows · 安装程序 x64（v${DESKTOP_VERSION}）· MIT 开源`
+    },
+    macos: {
+      label: "下载 macOS 通用版",
+      href: `${DOWNLOAD_BASE}Linzhuo-${MACOS_VERSION}-macos-universal.dmg`,
+      meta: `已识别 macOS · Apple 芯片与 Intel 通用（v${MACOS_VERSION}）· MIT 开源`
+    },
+    linux: {
+      label: linuxLabel,
+      href: linuxHref,
+      meta: `已识别 Linux（${env.linuxArch}）· 桌面版 v${DESKTOP_VERSION} · MIT 开源`
+    },
+    android: {
+      label: "下载 Android APK",
+      href: ANDROID_APK_URL,
+      meta: `已识别 Android · 通用 APK（v${ANDROID_VERSION}）· MIT 开源`
+    },
+    harmony: {
+      label: "查看鸿蒙适配进度",
+      href: "#harmony",
+      meta: "已识别 HarmonyOS · 适配联调中（尚无公开 HAP）"
+    },
+    ios: {
+      label: "选择平台下载",
+      href: "#download",
+      meta: `暂未提供 iOS 版 · macOS v${MACOS_VERSION} · Windows / Linux v${DESKTOP_VERSION} · Android v${ANDROID_VERSION}`
+    }
+  };
+  const chosen = presets[env.os] || presets.windows;
+  heroCta.href = chosen.href;
+  heroCta.innerHTML = `${chosen.label} <span aria-hidden="true">↓</span>`;
+  if (heroMetaRelease) {
+    heroMetaRelease.textContent = chosen.meta;
+  }
+}
+
+function wireTabGroup(tabs, panels, onUserSelect) {
+  function select(index, options = {}) {
+    const { focusTab = false, userAction = false } = options;
+    if (index < 0 || index >= tabs.length) return;
+    tabs.forEach((tab, i) => {
+      const active = i === index;
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+      if (panels[i]) panels[i].hidden = !active;
+    });
+    if (userAction && onUserSelect) onUserSelect(index);
+    if (focusTab) tabs[index].focus();
+  }
+
+  tabs.forEach((tab, index) => {
+    tab.addEventListener("click", event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      if (tab.tagName === "A") event.preventDefault();
+      select(index, { focusTab: false, userAction: true });
+    });
+    tab.addEventListener("keydown", event => {
+      const nextMap = {
+        ArrowRight: (index + 1) % tabs.length,
+        ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        Home: 0,
+        End: tabs.length - 1
+      };
+      if (!Object.hasOwn(nextMap, event.key)) return;
+      event.preventDefault();
+      select(nextMap[event.key], { focusTab: true, userAction: true });
+    });
+  });
+
+  return select;
+}
+
+// 1. Scroll header polish
+syncHeaderScroll();
+window.addEventListener("scroll", syncHeaderScroll, { passive: true });
+
+// 2. Interactive hero showcase tabs
+const stageTabs = Array.from(document.querySelectorAll(".stage-tab"));
+const stagePanels = stageTabs.map(tab => document.getElementById(tab.getAttribute("aria-controls")));
+const selectStage = wireTabGroup(stageTabs, stagePanels);
+
+// 3. Reference table tabs (quality presets vs shortcuts)
+const refTabs = Array.from(document.querySelectorAll(".segmented-mini [role='tab']"));
+const refPanels = refTabs.map(tab => document.getElementById(tab.getAttribute("aria-controls")));
+wireTabGroup(refTabs, refPanels);
+
+// 4. Download platform tabs + explicit hash routing
+let selectPlatform = () => {};
+if (platformList && platformTabs.length) {
+  platformList.setAttribute("role", "tablist");
+  platformTabs.forEach((tab, i) => {
+    tab.setAttribute("role", "tab");
+    if (platformPanels[i]) {
+      tab.setAttribute("aria-controls", platformPanels[i].id);
+      platformPanels[i].setAttribute("role", "tabpanel");
+    }
+  });
+  selectPlatform = wireTabGroup(platformTabs, platformPanels, index => {
+    const hash = platformTabs[index].hash;
+    if (hash && location.hash !== hash) {
+      history.replaceState(null, "", hash);
+    }
+  });
+}
+
+function followHash(hashValue, shouldScroll) {
+  const id = (hashValue || "").replace(/^#/, "");
+  if (!id) return;
+  const target = document.getElementById(id);
+  if (!target) return;
+
+  const panelIndex = platformPanels.indexOf(target);
+  if (panelIndex !== -1) {
+    selectPlatform(panelIndex, { userAction: false });
+    if (shouldScroll) {
+      document.getElementById("download")?.scrollIntoView({ block: "start" });
+    }
+    return;
+  }
+
+  if (target.matches("details")) {
+    target.open = true;
+    if (shouldScroll) target.scrollIntoView({ block: "start" });
+  }
+}
+
+// Capture explicit URL hash BEFORE applying default OS selection
+const initialHash = location.hash;
+const detectedEnv = detectEnvironment();
+configureDownloadsForEnv(detectedEnv);
+
+// Refine Linux architecture asynchronously when Client Hints API is available
+if (detectedEnv.os === "linux" && typeof navigator.userAgentData?.getHighEntropyValues === "function") {
+  navigator.userAgentData.getHighEntropyValues(["architecture"]).then(hints => {
+    if (!hints?.architecture) return;
+    const refined = normalizeLinuxArch(hints.architecture);
+    if (refined !== detectedEnv.linuxArch) {
+      detectedEnv.linuxArch = refined;
+      configureDownloadsForEnv(detectedEnv);
+    }
+  }).catch(() => {});
+}
+
+const panelTargetOs = detectedEnv.os === "ios" ? "windows" : detectedEnv.os;
+const defaultPlatformIndex = platformPanels.findIndex(panel => panel?.id === panelTargetOs);
+selectPlatform(defaultPlatformIndex !== -1 ? defaultPlatformIndex : 0, { userAction: false });
+
+const osToScene = { linux: 1, android: 2, harmony: 3 };
+if (Object.hasOwn(osToScene, detectedEnv.os)) {
+  selectStage(osToScene[detectedEnv.os], { userAction: false });
+}
+
+if (initialHash) {
+  followHash(initialHash, true);
+}
+
+window.addEventListener("hashchange", () => followHash(location.hash, true));
+
+// Intercept in-page links targeting platform tabs or FAQ details
+document.addEventListener("click", event => {
+  const link = event.target.closest("a[href^='#']");
+  if (!link || platformTabs.includes(link)) return;
+  const id = link.getAttribute("href").slice(1);
+  const target = document.getElementById(id);
+  if (!target) return;
+
+  const panelIndex = platformPanels.indexOf(target);
+  if (panelIndex !== -1) {
+    event.preventDefault();
+    selectPlatform(panelIndex, { userAction: true });
+    document.getElementById("download")?.scrollIntoView({ block: "start" });
+    return;
+  }
+
+  if (target.matches("details")) {
+    target.open = true;
+  }
+});

@@ -21,6 +21,8 @@ const (
 	packetSize     = 1150
 	startupTimeout = 6 * time.Second
 	stallTimeout   = 5 * time.Second
+	minBitrateKbps = 100
+	maxBitrateKbps = 200_000
 )
 
 // Config limits the encoded size. Capture always covers the selected display.
@@ -34,6 +36,7 @@ type Config struct {
 	BitrateKbps    int
 	H264Level      int
 	H264Profile    string
+	BitrateUpdates *BitrateUpdates
 	VirtualTarget  DisplayModeSpec
 	VDDAttached    bool
 	nativeSize     bool
@@ -246,6 +249,8 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 			}
 			var started bool
 			var err error
+			// A live update carries over if the active backend has to restart.
+			iterConfig.BitrateKbps = config.BitrateUpdates.currentOr(config.BitrateKbps)
 			if encoder.useSCK {
 				started, err = streamSCKVideo(iterCtx, iterConfig, encoder, write)
 			} else {
@@ -414,7 +419,7 @@ func (c *Config) normalize() error {
 	if c.FPS < 1 || c.FPS > 240 {
 		return errors.New("capture FPS must be between 1 and 240")
 	}
-	if c.BitrateKbps < 100 || c.BitrateKbps > 200_000 {
+	if c.BitrateKbps < minBitrateKbps || c.BitrateKbps > maxBitrateKbps {
 		return errors.New("capture bitrate must be between 100 and 200000 kbps")
 	}
 	switch c.H264Level {

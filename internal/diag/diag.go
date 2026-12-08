@@ -493,7 +493,7 @@ func FetchPeerLogs(ctx context.Context, peer pairing.Invite, mode string, lines 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return NodeReport{}, errors.New("该设备运行的版本低于 v0.5.7，升级后即可远程拉取日志")
+		return NodeReport{}, errors.New("此设备未提供远程日志（HTTP 404）")
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))

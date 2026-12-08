@@ -78,6 +78,7 @@ func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
 	routes.HandleFunc("POST /api/host/stop", d.authorized(origin, desktopAction(d.host.Stop)))
 	routes.HandleFunc("POST /api/host/request", d.authorized(origin, d.request))
 	routes.HandleFunc("POST /api/host/approve", d.authorized(origin, d.approve))
+	routes.HandleFunc("GET /api/host/logs", d.authorized(origin, d.logs))
 	if d.linuxDesktop {
 		routes.HandleFunc("POST /api/host/start", d.authorized(origin, d.startSharing))
 		routes.Handle("POST /api/host/", http.NotFoundHandler())
@@ -90,7 +91,6 @@ func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
 	routes.HandleFunc("POST /api/host/files/share", d.authorized(origin, d.host.ShareFile))
 	routes.HandleFunc("POST /api/host/clipboard/paste-files", d.authorized(origin, d.clipboardPasteFiles))
 	routes.HandleFunc("POST /api/host/clipboard/pull-files", d.authorized(origin, d.clipboardPullFiles))
-	routes.HandleFunc("GET /api/host/logs", d.authorized(origin, d.logs))
 	routes.HandleFunc("GET /api/host/sync-update", d.authorized(origin, d.syncUpdateStatus))
 	routes.HandleFunc("POST /api/host/sync-update", d.authorized(origin, d.syncUpdateTrigger))
 	routes.HandleFunc("POST /api/host/mic/install", d.authorized(origin, d.installVirtualMic))
@@ -253,6 +253,9 @@ func (d *desktopEndpoints) syncUpdateTrigger(w http.ResponseWriter, r *http.Requ
 
 func (d *desktopEndpoints) logs(w http.ResponseWriter, r *http.Request) {
 	target := r.URL.Query().Get("target")
+	if d.linuxDesktop {
+		target = "local"
+	}
 	mode := diag.NormalizeMode(r.URL.Query().Get("mode"))
 	lines := diag.DefaultLines
 	if raw := r.URL.Query().Get("lines"); raw != "" {
