@@ -62,10 +62,13 @@ func TestDesktopHostAPI(t *testing.T) {
 		{name: "missing startup setting", method: http.MethodPost, path: "share-on-launch", capability: key, requestOrigin: origin, body: "{}", want: http.StatusBadRequest},
 		{name: "enable on next launch", method: http.MethodPost, path: "share-on-launch", capability: key, requestOrigin: origin, body: `{"enabled":true}`, want: http.StatusOK},
 		{name: "disable on next launch", method: http.MethodPost, path: "share-on-launch", capability: key, requestOrigin: origin, body: `{"enabled":false}`, want: http.StatusOK},
+		{name: "anonymous forget", method: http.MethodPost, path: "forget-controllers", requestOrigin: origin, body: "{}", want: http.StatusForbidden},
+		{name: "cross-origin forget", method: http.MethodPost, path: "forget-controllers", capability: key, requestOrigin: "https://example.test", body: "{}", want: http.StatusForbidden},
+		{name: "local forget", method: http.MethodPost, path: "forget-controllers", capability: key, requestOrigin: origin, body: "{}", want: http.StatusOK},
 		{name: "detached approve", method: http.MethodPost, path: "approve", capability: key, requestOrigin: origin, body: `{"id":"some-id","allow":false}`, want: http.StatusConflict},
 	}
 	for _, tc := range tests {
-		if tc.path == "share-on-launch" && runtime.GOOS != "linux" {
+		if (tc.path == "share-on-launch" || tc.path == "forget-controllers") && runtime.GOOS != "linux" {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {

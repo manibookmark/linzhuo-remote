@@ -7,8 +7,8 @@ const platformTabs = platformList ? Array.from(platformList.querySelectorAll("a"
 const platformPanels = platformTabs.map(tab => document.getElementById(tab.hash.slice(1)));
 
 const DOWNLOAD_BASE = "https://yl.zj-ai.cn/linzhuo/downloads/";
-const DESKTOP_VERSION = "0.9.2";
-const MACOS_VERSION = "0.9.3";
+const DESKTOP_VERSION = "0.9.4";
+const MACOS_VERSION = "0.9.4";
 const ANDROID_VERSION = "0.2.0";
 const ANDROID_APK_URL = DOWNLOAD_BASE + "Linzhuo-android-0.2.0.apk?build=a6b348180a67";
 
@@ -98,9 +98,9 @@ function configureDownloadsForEnv(env) {
       meta: `已识别 Android · 通用 APK（v${ANDROID_VERSION}）· MIT 开源`
     },
     harmony: {
-      label: "查看鸿蒙适配进度",
+      label: "查看鸿蒙手机版试用方式",
       href: "#harmony",
-      meta: "已识别 HarmonyOS · 适配联调中（尚无公开 HAP）"
+      meta: "已识别 HarmonyOS · 手机版 v0.1.0 邀请测试"
     },
     ios: {
       label: "选择平台下载",

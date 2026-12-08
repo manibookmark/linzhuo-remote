@@ -4,16 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f7f9fc">
-  <meta name="description" content="邻桌 Linzhuo 是采用 MIT 协议开源的局域网远控软件，免账号无中转，支持 Windows、macOS、Linux（含银河麒麟与统信 UOS）、Android 手机双向远控，并持续推进鸿蒙手机、平板与电脑适配。">
+  <meta name="description" content="邻桌 Linzhuo 是 MIT 开源的局域网远控软件，支持 Windows、macOS、Linux（含银河麒麟与统信 UOS）与 Android。查看鸿蒙手机版 0.1.0 的华为应用市场邀请测试安装步骤。">
   <meta property="og:title" content="邻桌 Linzhuo · 开源跨设备局域网远控">
-  <meta property="og:description" content="同一局域网，电脑与手机如在邻桌。支持 Windows、macOS、Linux、Android 双向直连与 4K60 硬件零拷贝串流，查看最新下载与鸿蒙适配进展。">
+  <meta property="og:description" content="同一局域网，电脑与手机如在邻桌。获取 Windows、macOS、Linux、Android 版本，查看鸿蒙手机版 0.1.0 邀请测试的安装步骤。">
   <meta property="og:image" content="https://lz.zj-ai.cn/assets/linzhuo-app-icon.png">
   <meta property="og:url" content="https://lz.zj-ai.cn/">
   <title>邻桌 Linzhuo · 开源跨设备局域网远控</title>
   <link rel="canonical" href="https://lz.zj-ai.cn/">
   <link rel="icon" type="image/png" href="./assets/linzhuo-app-icon.png">
-  <link rel="stylesheet" href="./styles.css?v=20261208c">
-  <script src="./platforms.js?v=macos-0.9.3" defer></script>
+  <link rel="stylesheet" href="./styles.css?v=0.9.4">
+  <script src="./platforms.js?v=0.9.4" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到正文</a>
@@ -44,11 +44,11 @@
       <div class="wrap hero-inner">
         <div class="hero-copy">
           <h1 id="hero-title"><span class="phrase">同一局域网，</span><span class="phrase">电脑与手机如在邻桌</span></h1>
-          <p class="hero-subtitle">开源、免账号、纯内网直连，支持 Windows、macOS、Linux 与 Android 双向远控，<span class="phrase">并持续推进鸿蒙多形态适配。</span></p>
+          <p class="hero-subtitle">开源、免账号、纯内网直连，支持 Windows、macOS、Linux 与 Android 双向远控。<a class="phrase" href="#harmony">鸿蒙手机版邀请试用</a></p>
           <div class="hero-cta-group">
             <a class="btn-primary" id="hero-primary-cta" href="#download">选择平台下载 <span aria-hidden="true">↓</span></a>
             <p class="hero-meta">
-              <span id="hero-meta-release">macOS v0.9.3 · Windows / Linux v0.9.2 · Android v0.2.0</span>
+              <span id="hero-meta-release">Windows / macOS / Linux v0.9.4 · Android v0.2.0</span>
               <span class="hero-meta-sep" aria-hidden="true">·</span>
               <a href="#download">全部 5 个平台</a>
             </p>
@@ -178,7 +178,7 @@
                   <dl class="mock-kv">
                     <div><dt>已实测系统</dt><dd>Ubuntu 26.04.1 GNOME Wayland、银河麒麟 V10 SP1 2503、统信 UOS V20 1070</dd></div>
                     <div><dt>软件包与架构</dt><dd>DEB / RPM / tar.gz · amd64、arm64、loong64、mips64le、riscv64</dd></div>
-                    <div><dt>v0.9.2 新增</dt><dd>顶栏「本机日志」查看与导出，开启被控前可自定端口（默认 48731）</dd></div>
+                    <div><dt>v0.9.4 新增</dt><dd>记住常用主控，双向复制文本，可选择启动邻桌时开启被控</dd></div>
                   </dl>
                 </div>
                 <div class="mock-pane mock-pane-browser">
@@ -187,14 +187,14 @@
                     <span>127.0.0.1</span>
                   </div>
                   <div class="mock-terminal">
-                    <p class="mock-term-line"><span class="prompt">$</span> sudo apt install ./Linzhuo-0.9.2-linux-amd64.deb</p>
+                    <p class="mock-term-line"><span class="prompt">$</span> sudo apt install ./Linzhuo-0.9.4-linux-amd64.deb</p>
                     <p class="mock-term-line"><span class="prompt">$</span> linzhuo</p>
                     <p class="mock-term-out">已启动本机服务，正在打开浏览器主控页…</p>
                     <p class="mock-term-out">附近设备发现已就绪（UDP 48732）· 端口 48731</p>
                   </div>
                   <div class="mock-compat-notes">
                     <p><strong>统信 UOS 提示：</strong>系统默认签名策略拦截 DEB 时，解压 amd64 便携包直接以普通用户运行 <code>./linzhuo</code>。</p>
-                    <p><strong>能力边界：</strong>支持画面、键鼠与可选系统声音回传；跨机剪贴板、文件传输、远程麦克风与无人值守暂未接入。</p>
+                    <p><strong>能力边界：</strong>支持画面、键鼠、双向纯文本剪贴板与可选系统声音回传。首次连接可选「允许并记住」。</p>
                   </div>
                 </div>
               </div>
@@ -261,7 +261,7 @@
               <div class="mock-harmony-grid">
                 <div class="mock-harmony-card is-verified">
                   <div class="mock-harmony-head">
-                    <strong>鸿蒙手机 · 已真机联调</strong>
+                    <strong>鸿蒙手机 · v0.1.0 邀请测试</strong>
                     <span>Pura X · HarmonyOS 7.0.0.111</span>
                   </div>
                   <p>调试签名原生应用已在同一 Wi-Fi 通过广播发现 Windows 电脑，解码 2560 × 1440 H.264 画面并完成触屏点击，无需 USB 转发；并已同步接入触控板虚拟光标、双指缩放、扩展键盘、横竖屏切换、防熄屏与附近设备自动重连。</p>
@@ -294,7 +294,7 @@
         <div class="section-head">
           <div>
             <h2 id="download-title">下载邻桌</h2>
-            <p class="section-desc">按设备选择对应安装包，桌面版与 Android 版均提供 SHA-256 校验文件，鸿蒙公开安装包将在真机验证完成后发布。</p>
+            <p class="section-desc">按设备选择安装方式。桌面版与 Android 版提供 SHA-256 校验文件，鸿蒙手机版通过华为应用市场邀请测试安装。</p>
           </div>
           <a class="inline-link" href="https://yl.zj-ai.cn/linzhuo/">访问完整下载镜像 <span aria-hidden="true">↗</span></a>
         </div>
@@ -312,12 +312,12 @@
           <section class="platform-panel" id="windows" aria-labelledby="tab-windows">
             <div class="platform-summary">
               <h3>Windows 桌面客户端</h3>
-              <p class="platform-release">桌面版 v0.9.2 · Windows 10 / 11（64 位 x64）</p>
+              <p class="platform-release">桌面版 v0.9.4 · Windows 10 / 11（64 位 x64）</p>
               <p>完整支持主控与被控。内置 DXGI + NVENC / QSV / AMF 零拷贝硬件编码、无人值守服务与 Parsec 虚拟显示器支持。</p>
               <div class="platform-actions">
-                <a class="btn-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-windows-x64-setup.exe">下载安装程序（Setup）<span aria-hidden="true">↓</span></a>
+                <a class="btn-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-windows-x64-setup.exe">下载安装程序（Setup）<span aria-hidden="true">↓</span></a>
                 <div class="secondary-links">
-                  <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-windows-x64.exe">免安装绿色单文件版</a>
+                  <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-windows-x64.exe">免安装绿色单文件版</a>
                   <a href="https://yl.zj-ai.cn/linzhuo/downloads/SHA256SUMS.txt">SHA-256 校验清单</a>
                 </div>
               </div>
@@ -333,12 +333,12 @@
           <section class="platform-panel" id="macos" aria-labelledby="tab-macos">
             <div class="platform-summary">
               <h3>macOS 通用客户端</h3>
-              <p class="platform-release">v0.9.3 · macOS 12.0 及以上（Apple 芯片与 Intel 通用）</p>
+              <p class="platform-release">v0.9.4 · macOS 12.0 及以上（Apple 芯片与 Intel 通用）</p>
               <p>与 Windows 完整互通，macOS 12.3+ 原生采用 ScreenCaptureKit 与 VideoToolbox 零拷贝直推 H.264，支持跨系统快捷键映射。</p>
               <div class="platform-actions">
-                <a class="btn-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.3-macos-universal.dmg">下载通用 DMG 安装包 <span aria-hidden="true">↓</span></a>
+                <a class="btn-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-macos-universal.dmg">下载通用 DMG 安装包 <span aria-hidden="true">↓</span></a>
                 <div class="secondary-links">
-                  <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.3-macos-universal.zip">ZIP 压缩包</a>
+                  <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-macos-universal.zip">ZIP 压缩包</a>
                   <a href="https://yl.zj-ai.cn/linzhuo/downloads/SHA256SUMS.txt">SHA-256 校验清单</a>
                 </div>
               </div>
@@ -354,26 +354,26 @@
           <section class="platform-panel platform-panel-linux" id="linux" aria-labelledby="tab-linux">
             <div class="platform-summary">
               <h3>Linux 桌面版与信创包</h3>
-              <p class="platform-release">桌面版 v0.9.2 · DEB / RPM / 便携包 · 5 种 CPU 架构</p>
-              <p>主控界面在本机浏览器打开，被控端支持 X11 与具备 RemoteDesktop / ScreenCast 门户的 Wayland 桌面，v0.9.2 新增顶栏本机日志导出。</p>
+              <p class="platform-release">桌面版 v0.9.4 · DEB / RPM / 便携包 · 5 种 CPU 架构</p>
+              <p>主控界面在本机浏览器打开，被控端支持 X11 与具备 RemoteDesktop / ScreenCast 门户的 Wayland 桌面。在 Ubuntu 允许并记住常用主控后，可从「附近设备」重连，也可在两端复制、粘贴纯文本。</p>
               <div class="platform-actions">
-                <a class="btn-primary" id="linux-primary-cta" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-amd64.deb">下载 Ubuntu / Debian（amd64 DEB）<span aria-hidden="true">↓</span></a>
+                <a class="btn-primary" id="linux-primary-cta" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-amd64.deb">下载 Ubuntu / Debian（amd64 DEB）<span aria-hidden="true">↓</span></a>
                 <div class="secondary-links">
-                  <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-amd64.tar.gz">统信 UOS 推荐（amd64 便携包）</a>
+                  <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-amd64.tar.gz">统信 UOS 推荐（amd64 便携包）</a>
                   <a href="https://yl.zj-ai.cn/linzhuo/downloads/SHA256SUMS.txt">SHA-256 校验清单</a>
                 </div>
               </div>
             </div>
             <dl class="platform-facts">
               <div><dt>按发行版选包</dt><dd>Ubuntu、Debian、银河麒麟桌面 V10 选 <strong>DEB</strong>；Fedora、RHEL、openEuler 选 <strong>RPM</strong>；统信 UOS V20 1070（默认签名策略拒绝 DEB）及免安装场景选 <strong>tar.gz 便携包</strong>。</dd></div>
-              <div><dt>安装与启动</dt><dd>下载目录运行 <code>sudo apt install ./Linzhuo-0.9.2-linux-amd64.deb</code> 或 <code>sudo dnf install ./Linzhuo-0.9.2-linux-amd64.rpm</code>；便携包解压后普通用户运行 <code>./linzhuo</code>。</dd></div>
+              <div><dt>安装与启动</dt><dd>下载目录运行 <code>sudo apt install ./Linzhuo-0.9.4-linux-amd64.deb</code> 或 <code>sudo dnf install ./Linzhuo-0.9.4-linux-amd64.rpm</code>；便携包解压后普通用户运行 <code>./linzhuo</code>。</dd></div>
               <div><dt>架构确认</dt><dd>终端运行 <code>uname -m</code> 核对 CPU 架构，APT 系统也可用 <code>dpkg --print-architecture</code>。</dd></div>
             </dl>
 
             <div class="linux-matrix">
               <div class="table-scroll">
                 <table class="data-table">
-                  <caption>全部 5 种 CPU 架构与 3 种打包格式（v0.9.2）</caption>
+                  <caption>全部 5 种 CPU 架构与 3 种打包格式（v0.9.4）</caption>
                   <thead>
                     <tr>
                       <th scope="col">架构标识</th>
@@ -387,37 +387,37 @@
                     <tr>
                       <th scope="row"><code>amd64</code></th>
                       <td>x86_64（Intel、AMD、海光、兆芯）· Ubuntu / 麒麟 / 统信已实测</td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-amd64.deb" aria-label="下载 amd64 DEB">DEB</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-amd64.rpm" aria-label="下载 amd64 RPM">RPM</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-amd64.tar.gz" aria-label="下载 amd64 便携包">tar.gz</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-amd64.deb" aria-label="下载 amd64 DEB">DEB</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-amd64.rpm" aria-label="下载 amd64 RPM">RPM</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-amd64.tar.gz" aria-label="下载 amd64 便携包">tar.gz</a></td>
                     </tr>
                     <tr>
                       <th scope="row"><code>arm64</code></th>
                       <td>aarch64（飞腾、鲲鹏等 64 位 ARM）· 已构建待实机验证</td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-arm64.deb" aria-label="下载 arm64 DEB">DEB</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-arm64.rpm" aria-label="下载 arm64 RPM">RPM</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-arm64.tar.gz" aria-label="下载 arm64 便携包">tar.gz</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-arm64.deb" aria-label="下载 arm64 DEB">DEB</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-arm64.rpm" aria-label="下载 arm64 RPM">RPM</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-arm64.tar.gz" aria-label="下载 arm64 便携包">tar.gz</a></td>
                     </tr>
                     <tr>
                       <th scope="row"><code>loong64</code></th>
                       <td>loongarch64（龙芯 3A5000 / 3A6000 上游新世界 ABI）· 已构建待实机验证</td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-loong64.deb" aria-label="下载 loong64 DEB">DEB</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-loong64.rpm" aria-label="下载 loong64 RPM">RPM</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-loong64.tar.gz" aria-label="下载 loong64 便携包">tar.gz</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-loong64.deb" aria-label="下载 loong64 DEB">DEB</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-loong64.rpm" aria-label="下载 loong64 RPM">RPM</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-loong64.tar.gz" aria-label="下载 loong64 便携包">tar.gz</a></td>
                     </tr>
                     <tr>
                       <th scope="row"><code>mips64le</code></th>
                       <td>小端 MIPS64（龙芯 3A3000 / 4000，Debian 称 mips64el）· 已构建待实机验证</td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-mips64le.deb" aria-label="下载 mips64le DEB">DEB</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-mips64le.rpm" aria-label="下载 mips64le RPM">RPM</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-mips64le.tar.gz" aria-label="下载 mips64le 便携包">tar.gz</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-mips64le.deb" aria-label="下载 mips64le DEB">DEB</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-mips64le.rpm" aria-label="下载 mips64le RPM">RPM</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-mips64le.tar.gz" aria-label="下载 mips64le 便携包">tar.gz</a></td>
                     </tr>
                     <tr>
                       <th scope="row"><code>riscv64</code></th>
                       <td>64 位 RISC-V · 已构建待实机验证</td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-riscv64.deb" aria-label="下载 riscv64 DEB">DEB</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-riscv64.rpm" aria-label="下载 riscv64 RPM">RPM</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-riscv64.tar.gz" aria-label="下载 riscv64 便携包">tar.gz</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-riscv64.deb" aria-label="下载 riscv64 DEB">DEB</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-riscv64.rpm" aria-label="下载 riscv64 RPM">RPM</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-riscv64.tar.gz" aria-label="下载 riscv64 便携包">tar.gz</a></td>
                     </tr>
                   </tbody>
                 </table>
@@ -450,20 +450,26 @@
           <!-- HarmonyOS -->
           <section class="platform-panel" id="harmony" aria-labelledby="tab-harmony">
             <div class="platform-summary">
-              <h3>HarmonyOS 鸿蒙适配</h3>
-              <p class="platform-release is-amber">适配联调中 · HarmonyOS API 26 · 尚无公开安装包</p>
-              <p>通用版工程覆盖手机、平板与鸿蒙电脑（<code>2in1</code>），共用 ArkWeb 主控界面与 WebRTC 局域网直连。Pura X 已完成真机联调，公开 HAP 将在全形态验证后发布。</p>
+              <h3>HarmonyOS 鸿蒙手机版</h3>
+              <p class="platform-release is-amber">v0.1.0 · 华为应用市场邀请测试 · HarmonyOS API 26 及以上</p>
+              <p>收到邻桌团队发来的邀请链接后，按以下步骤安装。邀请链接已含邀请码。</p>
+              <ol>
+                <li>用鸿蒙手机的华为浏览器打开邀请链接，点击「开始测试」。</li>
+                <li>按提示登录华为账号，首次加入时点击「同意」。</li>
+                <li>进入华为应用市场的测试详情页，点击「安装」。</li>
+              </ol>
               <div class="platform-actions">
                 <a class="btn-primary" href="#harmony-record">查看详细实测记录 <span aria-hidden="true">↓</span></a>
                 <div class="secondary-links">
                   <a href="https://github.com/manibookmark/linzhuo-remote">关注 GitHub 仓库进展 ↗</a>
+                  <a href="https://developer.huawei.com/consumer/cn/doc/App/agc-help-appgallery-invite-testuser-0000002292624413/">华为试用安装说明 ↗</a>
                 </div>
               </div>
             </div>
             <dl class="platform-facts">
-              <div><dt>手机真机实测</dt><dd>HUAWEI Pura X（HarmonyOS 7.0.0.111）已通过 Wi-Fi 自动发现 Windows 电脑、接收 2560 × 1440 H.264 画面并触屏操作；工程已同步补齐触控板光标、双指缩放、扩展键盘、横竖屏切换、防熄屏与断线自动重连。反向 796 × 1280 只读画面已由测试接收器解码，Windows 主控页仍待复测。</dd></div>
-              <div><dt>平板与电脑</dt><dd>通用版在平板上自动启用移动端触控与键盘工具栏，在 <code>2in1</code> 电脑上保留完整桌面键鼠界面；目前平板与鸿蒙电脑均待真机实测。</dd></div>
-              <div><dt>电脑键鼠控制</dt><dd>远端操作鸿蒙电脑键鼠需 <code>pc</code> 专用构建、共享单个完整显示器并获批华为受限权限 <code>ohos.permission.CONTROL_DEVICE</code> 经机主授权。</dd></div>
+              <div><dt>首轮测试时间</dt><dd>北京时间 <time datetime="2026-12-09T00:00:00+08:00">2026 年 12 月 9 日 00:00</time> 至 <time datetime="2027-01-08T00:00:00+08:00">2027 年 1 月 8 日 00:00</time>。首轮邀请码限 30 人，<time datetime="2027-01-07T10:54:00+08:00">1 月 7 日 10:54</time> 截止加入。</dd></div>
+              <div><dt>安装后怎么测</dt><dd>让鸿蒙手机与运行邻桌的 Windows 电脑连接同一 Wi-Fi，在手机端从「附近设备」连接电脑。手机端经系统授权也可共享屏幕，电脑端只读观看。</dd></div>
+              <div><dt>适用设备</dt><dd>首轮安装包面向鸿蒙手机。平板和鸿蒙电脑仍待实机验证。</dd></div>
             </dl>
           </section>
         </div>
@@ -485,24 +491,24 @@
               <tbody>
                 <tr>
                   <th scope="row">Windows 10 / 11</th>
-                  <td><span class="status-cell status-ready">v0.9.2</span></td>
+                  <td><span class="status-cell status-ready">v0.9.4</span></td>
                   <td>原生客户端 · 4K60 多机快切</td>
                   <td>DXGI 零拷贝 · 无人值守与 VDD</td>
                   <td>双向语音、远程麦、512 MiB 文件互传</td>
                 </tr>
                 <tr>
                   <th scope="row">macOS 12+</th>
-                  <td><span class="status-cell status-ready">v0.9.2</span></td>
+                  <td><span class="status-cell status-ready">v0.9.4</span></td>
                   <td>原生客户端 · Apple / Intel 通用</td>
                   <td>ScreenCaptureKit + VideoToolbox</td>
                   <td>系统声（13+）、BlackHole 麦、512 MiB 文件</td>
                 </tr>
                 <tr>
                   <th scope="row">Linux（5 架构）</th>
-                  <td><span class="status-cell status-ready">v0.9.2</span></td>
+                  <td><span class="status-cell status-ready">v0.9.4</span></td>
                   <td>本机浏览器直连（需 H.264）</td>
-                  <td>X11 与 Wayland 门户 · 逐次确认</td>
-                  <td>可选系统声回传（剪贴板与文件待接入）</td>
+                  <td>X11 与 Wayland 门户 · 可记住授权设备</td>
+                  <td>双向纯文本剪贴板、可选系统声音回传</td>
                 </tr>
                 <tr>
                   <th scope="row">Android 10+</th>
@@ -513,10 +519,10 @@
                 </tr>
                 <tr>
                   <th scope="row">HarmonyOS（API 26）</th>
-                  <td><span class="status-cell status-wip">联调中</span></td>
-                  <td>手机/平板齐平移动端交互 · 2in1 电脑保桌面键鼠</td>
-                  <td>手机只读 · PC 控键鼠需受限权限</td>
-                  <td>Pura X 已真机联调，尚无公开 HAP</td>
+                  <td><a href="#harmony">手机版 v0.1.0 邀请测试</a></td>
+                  <td>手机触屏控制 Windows 电脑</td>
+                  <td>经机主授权共享手机屏幕，电脑端只读</td>
+                  <td>手机共享仅传画面</td>
                 </tr>
               </tbody>
             </table>
@@ -618,7 +624,7 @@
           <article class="ecosystem-row">
             <div class="ecosystem-lead">
               <h3>Linux 桌面与信创系统</h3>
-              <p>已发布 v0.9.2 · 支持 5 种 CPU 架构</p>
+              <p>已发布 v0.9.4 · 支持 5 种 CPU 架构</p>
               <a class="inline-link" href="#linux">选择 Linux 安装包 <span aria-hidden="true">↑</span></a>
             </div>
             <div class="ecosystem-detail">
@@ -642,12 +648,12 @@
           <article class="ecosystem-row">
             <div class="ecosystem-lead">
               <h3>HarmonyOS 鸿蒙多形态适配</h3>
-              <p>工程联调中 · 面向 API 26 手机 / 平板 / 电脑</p>
-              <a class="inline-link" href="#harmony-record">查看 Pura X 真机记录 <span aria-hidden="true">↓</span></a>
+              <p>手机版 v0.1.0 邀请测试 · 平板和电脑联调中</p>
+              <a class="inline-link" href="#harmony">查看手机试用方式 <span aria-hidden="true">↑</span></a>
             </div>
             <div class="ecosystem-detail">
               <p>鸿蒙通用版覆盖手机、平板与电脑（<code>2in1</code>），共用 ArkWeb 主控界面、同条 TLS 证书指纹校验与 WebRTC 局域网直连，支持 UDP <code>48732</code> 附近设备发现、断线自动重连与 <code>lanremote://</code> 配对链接。手机与平板同步享有与 Android 一致的触控板光标、双指缩放、扩展键盘、横竖屏旋转、防熄屏与系统返回键分层拦截；<code>2in1</code> 鸿蒙电脑自动保持完整桌面键鼠交互。</p>
-              <p>HUAWEI Pura X（HarmonyOS 7.0.0.111）已通过调试签名原生应用完成 Wi-Fi 发现 Windows、解码 2560 × 1440 H.264 画面并触屏操作；反向共享的 796 × 1280 只读手机画面已由 Windows 测试接收器解码，Windows 主控页复测、平板及鸿蒙电脑实机联调完成后将提供公开安装包。</p>
+              <p>HUAWEI Pura X（HarmonyOS 7.0.0.111）已用调试签名的应用在 Wi-Fi 下发现 Windows 电脑、解码 2560 × 1440 H.264 画面并完成触屏操作。反向共享的 796 × 1280 只读手机画面已由 Windows 测试接收器解码。<a href="#harmony-record">查看实测记录</a></p>
             </div>
           </article>
         </div>
@@ -686,7 +692,7 @@
           <div class="update-summary">
             <h3>各平台更新</h3>
             <p>Mac 版从 v0.9.3 起使用固定的项目自签证书，应用内更新不再主动清除「屏幕录制」和「辅助功能」授权。从旧版首次升级时，系统可能仍会要求重新授权。</p>
-            <p>Windows 与 macOS 可点击顶栏新版本提示升级。Linux v0.9.2 支持查看和导出本机日志。</p>
+            <p>Windows 与 macOS 可点击顶栏新版本提示升级。Mac 通过 Wi-Fi 控制 Windows 时，邻桌会根据接收缓冲调整发包节奏。AMD 硬件编码定期发送关键帧，帮助画面在丢包后恢复。</p><p>Ubuntu 可在首次接入时选择「允许并记住」。Wayland 被控端会在编码前限制帧率，减少旧笔记本处理多余帧的开销。Mac 与 Ubuntu 之间支持双向复制中文及多行纯文本。</p>
             <p>Linux 退出旧版后安装同架构、同格式新包，便携版解压到新目录启动；Android 使用同签名新版 APK 覆盖安装即可。</p>
           </div>
         </div>
@@ -695,7 +701,8 @@
           <details id="harmony-record">
             <summary>鸿蒙手机、平板和鸿蒙电脑分别验证到了哪一步？</summary>
             <p>HUAWEI Pura X（HarmonyOS 7.0.0.111）已安装调试签名的原生鸿蒙应用，在同一 Wi-Fi 通过广播发现 Windows 电脑，解码 2560 × 1440 H.264 画面并用触屏点中远端窗口，全程无需 USB 转发。</p>
-            <p>反向共享时，Windows 测试接收器已解码 796 × 1280 的只读手机画面，停止共享后入站端口正常关闭；Windows 邻桌主控界面的完整接入仍待复测。通用版已将平板与鸿蒙电脑（<code>2in1</code>）纳入构建目标，鸿蒙电脑接受远程键鼠还需 <code>pc</code> 专用构建、单个完整显示器与华为受限权限 <code>ohos.permission.CONTROL_DEVICE</code>，平板与电脑均待真机联调，目前尚无公开 HAP 下载。</p>
+            <p>反向共享时，Windows 测试接收器已解码 796 × 1280 的只读手机画面，停止共享后入站端口正常关闭。Windows 邻桌主控界面的完整接入仍待复测。通用版已覆盖平板与鸿蒙电脑（<code>2in1</code>）构建目标，鸿蒙电脑接受远程键鼠还需 <code>pc</code> 专用构建、共享单个完整显示器与华为受限权限 <code>ohos.permission.CONTROL_DEVICE</code>。平板与电脑仍待真机验证。</p>
+            <p><a href="#harmony">查看鸿蒙手机版邀请测试安装步骤</a></p>
             <p><a href="https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/module-configuration-file/">华为设备类型文档</a> · <a href="https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/restricted-permissions/">华为受限权限文档</a></p>
           </details>
 
@@ -718,7 +725,7 @@
           <details>
             <summary>Mac、Linux 或 Android 首次使用需要哪些权限？</summary>
             <p><strong>macOS：</strong>若遇未公证拦截，可在「系统设置 → 隐私与安全性」点击「仍要打开」，或执行 <code>xattr -cr /Applications/Linzhuo.app</code>。请允许本地网络访问；仅作主控端时可跳过录屏与辅助功能，作被控端时按首页引导授权并重启邻桌。</p>
-            <p><strong>Linux：</strong>被控端需保持共享页面打开并确认连接请求；Wayland 需在系统门户选择显示器并允许远程交互。若 Firefox 提示缺少 H.264 解码，请联网让其自动启用 Cisco OpenH264 插件。</p>
+            <p><strong>Linux：</strong>首次从「附近设备」接入时，请在 Ubuntu 页面选择允许本次连接，或允许并记住这台主控。Wayland 还需在系统门户授权共享显示器和远程交互；若门户支持，可记住本次选择。若 Firefox 提示缺少 H.264 解码，请联网让其自动启用 Cisco OpenH264 插件。</p>
             <p><strong>Android：</strong>仅控制电脑或只读共享手机时无需无障碍权限。需要电脑操作手机时，须在系统无障碍中启用「邻桌远程操作」；部分 Android 13+ 机型对手动安装的 APK 会提示「受限设置」，按系统应用详情中的允许受限设置指引开启即可。</p>
           </details>
 
