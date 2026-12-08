@@ -5,7 +5,21 @@ VERSION="${VERSION:-0.9.3}"
 PUBLIC_KEY="${PUBLIC_KEY:-}"
 MANIFEST_URL="${MANIFEST_URL:-https://yl.zj-ai.cn/linzhuo/updates/darwin-universal.json}"
 MACOS_ADHOC_BUILD="${MACOS_ADHOC_BUILD:-0}"
-if [[ "$MACOS_ADHOC_BUILD" == 1 ]]; then
+MACOS_SIGNING_MODE="${MACOS_SIGNING_MODE:-developer-id}"
+if [[ "$MACOS_SIGNING_MODE" == project ]]; then
+  if [[ ! "${MACOS_PROJECT_CERT_SHA1:-}" =~ ^[[:xdigit:]]{40}$ || "$MACOS_ADHOC_BUILD" == 1 ]]; then
+    echo "Project signing requires MACOS_PROJECT_CERT_SHA1 (40 hex digits) and cannot use ad-hoc signing." >&2
+    exit 1
+  fi
+  if [[ -z "$PUBLIC_KEY" ]]; then
+    OUT_DIR="${OUT_DIR:-dist/trial-macos}"
+  else
+    OUT_DIR="${OUT_DIR:-dist}"
+  fi
+elif [[ "$MACOS_SIGNING_MODE" != developer-id ]]; then
+  echo "Unknown MACOS_SIGNING_MODE: $MACOS_SIGNING_MODE" >&2
+  exit 1
+elif [[ "$MACOS_ADHOC_BUILD" == 1 ]]; then
   OUT_DIR="${OUT_DIR:-dist/local-macos}"
 else
   OUT_DIR="${OUT_DIR:-dist}"
@@ -140,20 +154,37 @@ if [[ "$MACOS_ADHOC_BUILD" == 1 ]]; then
   echo "=== Ad-hoc signing local development build ==="
   codesign --force --sign - "$APP_DIR"
 else
-  echo "=== Signing Linzhuo.app for Apple team $MACOS_TEAM_ID ==="
-  sign_args=(--timestamp --sign "${MACOS_SIGNING_IDENTITY:-Developer ID Application:}")
+  if [[ "$MACOS_SIGNING_MODE" == project ]]; then
+    echo "=== Signing Linzhuo.app with project certificate $MACOS_PROJECT_CERT_SHA1 ==="
+    requirement="identifier \"cn.zj-ai.linzhuo\" and certificate leaf = H\"$MACOS_PROJECT_CERT_SHA1\""
+    sign_args=(--timestamp=none --sign "$MACOS_PROJECT_CERT_SHA1" "-r=designated => $requirement")
+  else
+    echo "=== Signing Linzhuo.app for Apple team $MACOS_TEAM_ID ==="
+    sign_args=(--timestamp --sign "${MACOS_SIGNING_IDENTITY:-Developer ID Application:}")
+    # Developer ID Application, the production bundle ID and the same team across renewals.
+    requirement="identifier \"cn.zj-ai.linzhuo\" and anchor apple generic
+      and certificate 1[field.1.2.840.113635.100.6.2.6] exists
+      and certificate leaf[field.1.2.840.113635.100.6.1.13] exists
+      and certificate leaf[subject.OU] = \"$MACOS_TEAM_ID\""
+  fi
   if [[ -n "${MACOS_SIGNING_KEYCHAIN:-}" ]]; then
     sign_args+=(--keychain "$MACOS_SIGNING_KEYCHAIN")
   fi
   codesign --force "${sign_args[@]}" "$APP_DIR"
-  # Developer ID Application, the production bundle ID and the same team across renewals.
-  requirement="identifier \"cn.zj-ai.linzhuo\" and anchor apple generic
-    and certificate 1[field.1.2.840.113635.100.6.2.6] exists
-    and certificate leaf[field.1.2.840.113635.100.6.1.13] exists
-    and certificate leaf[subject.OU] = \"$MACOS_TEAM_ID\""
   verify_args+=("-R=$requirement")
 fi
 codesign "${verify_args[@]}" "$APP_DIR"
+if [[ "$MACOS_SIGNING_MODE" == project ]]; then
+  expected_dr="$(csreq -r="$requirement" -t)"
+  for arch in x86_64 arm64; do
+    embedded_dr="$(codesign -d --architecture "$arch" -r- "$APP_DIR" 2>&1 |
+      sed -n 's/^designated => //p' | csreq -r- -t)"
+    if [[ "$embedded_dr" != "$expected_dr" ]]; then
+      echo "ERROR: $arch has an unexpected designated requirement." >&2
+      exit 1
+    fi
+  done
+fi
 
 mkdir -p "$OUT_DIR"
 ZIP_OUT="$REPO_ROOT/$OUT_DIR/Linzhuo-${VERSION}-macos-universal.zip"

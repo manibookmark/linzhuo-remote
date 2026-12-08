@@ -12,6 +12,14 @@ on:
         required: false
         type: string
         default: ""
+      signing_mode:
+        description: "macOS signing identity"
+        type: choice
+        required: true
+        default: developer-id
+        options:
+          - developer-id
+          - project
 
 jobs:
   build-macos:
@@ -46,12 +54,21 @@ jobs:
           echo "FFMPEG_AMD64_VERIFY_OK"
           rm -rf /tmp/ffmpeg-macos-amd64.zip /tmp/ffmpeg-amd64-check
 
-      - name: Import Developer ID Application identity
+      - name: Import the selected macOS signing identity
         env:
-          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets[inputs.signing_mode == 'project' && 'MACOS_PROJECT_P12_BASE64' || 'MACOS_CERTIFICATE_P12_BASE64'] }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets[inputs.signing_mode == 'project' && 'MACOS_PROJECT_P12_PASSWORD' || 'MACOS_CERTIFICATE_PASSWORD'] }}
+          SIGNING_MODE: ${{ inputs.signing_mode }}
+          PUBLIC_KEY: ${{ inputs.public_key }}
         run: |
           set -euo pipefail
+          if [[ "$SIGNING_MODE" == project ]]; then
+            key_size="$(printf '%s' "$PUBLIC_KEY" | base64 -D | wc -c)"
+            if [[ "$key_size" -ne 32 ]]; then
+              echo "Project releases require the base64-encoded 32-byte Ed25519 update public key." >&2
+              exit 1
+            fi
+          fi
           : "${MACOS_CERTIFICATE_P12_BASE64:?Missing release signing certificate}" "${MACOS_CERTIFICATE_PASSWORD:?Missing certificate password}"
           umask 077
           cert_file="$RUNNER_TEMP/linzhuo-signing.p12"
@@ -71,6 +88,8 @@ jobs:
           VERSION: ${{ inputs.version }}
           PUBLIC_KEY: ${{ inputs.public_key }}
           MACOS_TEAM_ID: ${{ vars.MACOS_TEAM_ID }}
+          MACOS_SIGNING_MODE: ${{ inputs.signing_mode }}
+          MACOS_PROJECT_CERT_SHA1: ${{ vars.MACOS_PROJECT_CERT_SHA1 }}
           MACOS_SIGNING_KEYCHAIN: ${{ runner.temp }}/linzhuo-signing.keychain-db
           MACOS_ADHOC_BUILD: "0"
         run: |

@@ -45,7 +45,7 @@ Windows 无人值守服务在局域网地址不变时，原配对链接可在电
    ```
 3. 如系统询问是否允许邻桌访问本地网络，请点「允许」，以便发现和连接其他电脑。仅作为主控端时可跳过屏幕录制和辅助功能授权。作为被控端时，按首页引导条依次授权「屏幕录制」与「辅助功能」并点击「立即重启邻桌生效」（系统声音共享需 macOS 13.0+）。
 
-从旧的临时签名版首次升级到 Developer ID 签名版时，macOS 可能要求再授权一次。之后通过应用内更新或覆盖安装同一开发团队签名的正式版，已有的屏幕录制和辅助功能授权通常可以沿用。
+macOS v0.9.3 使用邻桌项目固定的自签证书。从旧的临时签名版第一次升级时，系统可能要求重新授予屏幕录制和辅助功能权限。v0.9.3 的更新器已移除升级时清除这两项授权的操作。后续版本沿用同一张证书和应用标识，权限能否沿用以本机 macOS 的实际提示为准。
 
 ### 3. Linux 桌面版
 
@@ -179,13 +179,23 @@ go build ./cmd/lanremote
   .\scripts\build-windows.ps1 -Version 0.9.1 -Output dist/Linzhuo.exe
   .\scripts\build-installer.ps1 -Version 0.9.1 -PackageDir dist -OutputDirectory dist
   ```
-- **构建 macOS 通用版**。正式包使用钥匙串中的 Developer ID Application 证书。将下面的团队 ID 替换为发布团队的实际值，后续版本沿用同一团队。
+- **构建 macOS 通用版**。默认使用钥匙串中的 Developer ID Application 证书。将下面的团队 ID 替换为发布团队的实际值，后续版本沿用同一团队。
   ```bash
   MACOS_TEAM_ID=YOURTEAMID VERSION=0.9.3 bash scripts/build-macos.sh
   ```
   GitHub Actions 读取仓库变量 `MACOS_TEAM_ID`。将含证书与私钥的加密 P12 文件编码为 Base64，存为仓库密钥 `MACOS_CERTIFICATE_P12_BASE64`，将 P12 密码存为 `MACOS_CERTIFICATE_PASSWORD`。
 
   本机开发可运行 `MACOS_ADHOC_BUILD=1 bash scripts/build-macos.sh`。临时签名包默认输出到 `dist/local-macos/`，重新构建后可能需要再次授权。
+
+  项目自签渠道每个版本须沿用同一张代码签名证书和私钥。GitHub Actions 选择 `signing_mode=project`，将证书的 40 位 SHA-1 指纹设为仓库变量 `MACOS_PROJECT_CERT_SHA1`，将加密 P12 的 Base64 和密码分别存为仓库密钥 `MACOS_PROJECT_P12_BASE64`、`MACOS_PROJECT_P12_PASSWORD`。发布时传入现有 Ed25519 更新公钥 `public_key`，客户端会从官网获取签名更新。
+
+  本机可用同一张证书测试两个版本。先将证书和私钥导入构建钥匙串，再运行
+  ```bash
+  export MACOS_SIGNING_MODE=project MACOS_PROJECT_CERT_SHA1=你的证书指纹
+  VERSION=0.9.3 bash scripts/build-macos.sh
+  VERSION=0.9.4 bash scripts/build-macos.sh
+  ```
+  未设置 `PUBLIC_KEY` 的本机试验包写入 `dist/trial-macos/`。把第一版安装到「应用程序」，授予屏幕录制和辅助功能权限，再用第二版覆盖同一路径。重新连接后分别检查能否看到画面和控制键鼠。构建时提供 `PUBLIC_KEY` 即可启用官网在线升级并输出到 `dist/`。独立试验更新源可通过 `MANIFEST_URL` 和对应的 `PUBLIC_KEY` 指定。
 - **构建 Linux 开发包**（Bash、Go、GNU tar 与 gzip）。在仓库根目录运行；默认构建宿主机架构的便携包。安装 nFPM 后加 `--native` 可同时生成带应用菜单入口的 DEB 和 RPM。产物写入 `dist/`，可用 `OUT_DIR` 指定目录。
   ```bash
   bash scripts/build-linux.sh
