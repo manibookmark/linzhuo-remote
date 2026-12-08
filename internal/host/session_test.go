@@ -152,6 +152,54 @@ func TestBurstPacerPassesSmallFramesAndPacesLargeBursts(t *testing.T) {
 	}
 }
 
+func TestWiFiBurstPacingUsesFreshBufferReports(t *testing.T) {
+	start := time.Now()
+	var report *bufferPacingReport
+	for _, step := range []struct {
+		seconds, actual, minimum int
+		wantSmooth               bool
+	}{
+		{0, 4, -1, false},
+		{3, 148, -1, false},
+		{6, 151, -1, true}, // 0.9.2 viewer reports only actual buffering
+		{9, 60, -1, true},
+		{12, 35, -1, false},
+		{15, 180, 6, false}, // extra A/V playout delay with healthy network
+		{18, 180, 6, false},
+		{21, 180, 90, false},
+		{32, 180, 90, false}, // previous report expired
+		{35, 180, 95, true},
+		{38, -1, -1, false},
+	} {
+		now := start.Add(time.Duration(step.seconds) * time.Second)
+		report = nextBufferPacing(report, now, step.actual, step.minimum)
+		if got := report.fresh(now) && report.smooth; got != step.wantSmooth {
+			t.Fatalf("at %ds: smoothing=%v, want %v", step.seconds, got, step.wantSmooth)
+		}
+	}
+
+	p := newBurstPacer(false)
+	defer p.close()
+	p.configure(false, true)
+	// Make waiting observable without depending on timer resolution. A short
+	// P-frame completes immediately; a medium frame reaches the first wait.
+	p.interval = time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, frameSize := range []int{4, 5} {
+		for packet := 1; packet <= frameSize; packet++ {
+			err := p.pace(ctx, packet == frameSize)
+			if (err != nil) != (packet == 5) {
+				t.Fatalf("frame size %d, packet %d: %v", frameSize, packet, err)
+			}
+		}
+	}
+	p.configure(true, true)
+	if p.firstWait != newBurstPacer(true).firstWait {
+		t.Fatal("Wi-Fi feedback changed the wired burst limit")
+	}
+}
+
 func TestSessionLogsViewerTelemetry(t *testing.T) {
 	var buf bytes.Buffer
 	s := &session{host: &host{logger: log.New(&buf, "", 0)}, ctx: context.Background()}
@@ -159,8 +207,15 @@ func TestSessionLogsViewerTelemetry(t *testing.T) {
 	if !s.handleTelemetry("telemetry", payload) {
 		t.Fatal("telemetry message was not handled")
 	}
-	if !strings.Contains(buf.String(), "[viewer-rx]") || !strings.Contains(buf.String(), "rtx=2") {
+	if !strings.Contains(buf.String(), "[viewer-rx]") || !strings.Contains(buf.String(), "rtx=2") ||
+		!strings.Contains(buf.String(), "jbMin=-1ms jbTarget=-1ms audioJb=-1ms") {
 		t.Fatalf("expected telemetry log entry, got %q", buf.String())
+	}
+	buf.Reset()
+	s.lastTelemetry.Store(0)
+	s.handleTelemetry("telemetry", []byte(`{"jbMs":150,"jbMinMs":0,"jbTargetMs":145,"audioJbMs":32}`))
+	if !strings.Contains(buf.String(), "jb=150ms") || !strings.Contains(buf.String(), "jbMin=0ms jbTarget=145ms audioJb=32ms") {
+		t.Fatalf("unexpected buffer measurements in %q", buf.String())
 	}
 }
 
@@ -314,16 +369,16 @@ func TestHandleVisibilityPauseAndResume(t *testing.T) {
 }
 
 type fakeAnchorClipboard struct {
-	seq             uint64
-	pastedTexts     []string
-	nativePastes    int
-	copyBeforeSeq   uint64
-	copyText        string
-	copyErr         error
+	seq           uint64
+	pastedTexts   []string
+	nativePastes  int
+	copyBeforeSeq uint64
+	copyText      string
+	copyErr       error
 }
 
-func (*fakeAnchorClipboard) ClipboardAvailable() bool                       { return true }
-func (f *fakeAnchorClipboard) ClipboardSeq() uint64                         { return f.seq }
+func (*fakeAnchorClipboard) ClipboardAvailable() bool                        { return true }
+func (f *fakeAnchorClipboard) ClipboardSeq() uint64                          { return f.seq }
 func (f *fakeAnchorClipboard) ClipboardRead(context.Context) (string, error) { return "", nil }
 func (f *fakeAnchorClipboard) ClipboardCopy(context.Context) (string, error) {
 	return f.copyText, f.copyErr

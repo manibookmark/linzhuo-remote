@@ -108,6 +108,13 @@ func gstVideoArgs(c Config, source []string, port int) []string {
 	// level. The positive range also admits slower fixed-rate sources, and
 	// drop-only keeps idle PipeWire frames at their actual timestamps.
 	rateCaps := fmt.Sprintf("video/x-raw,framerate=(fraction){%d/1,[1/2147483647,%d/1]}", c.FPS, c.FPS)
+	// drop-only keeps regular sources on the requested cadence, but counts
+	// frames since the start of the stream. After an idle desktop it can pass
+	// full monitor-rate motion for seconds to catch up. Bound that burst using
+	// a moving average of three frame intervals before conversion and encoding.
+	// Average mode keeps original timestamps and never duplicates slow frames.
+	averagePeriod := fmt.Sprintf("average-period=%d", 3*time.Second.Nanoseconds()/int64(c.FPS))
+	targetRate := fmt.Sprintf("video/x-raw,framerate=(fraction)%d/1", c.FPS)
 	profile := c.H264Profile
 	if profile == "" {
 		profile = "baseline"
@@ -123,6 +130,7 @@ func gstVideoArgs(c Config, source []string, port int) []string {
 	return append(args,
 		"!", "capsfilter", sourceCaps,
 		"!", "videorate", "drop-only=true", fmt.Sprintf("max-rate=%d", c.FPS), "!", rateCaps,
+		"!", "videorate", averagePeriod, "!", targetRate,
 		"!", "videoconvert", "!", "videoscale", "!", rawCaps,
 		"!", "x264enc", "tune=zerolatency", "speed-preset=ultrafast", "bframes=0",
 		fmt.Sprintf("bitrate=%d", c.BitrateKbps), fmt.Sprintf("key-int-max=%d", c.FPS*2),

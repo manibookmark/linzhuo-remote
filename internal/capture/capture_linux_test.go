@@ -115,6 +115,53 @@ func TestLinuxGStreamerFrameRate(t *testing.T) {
 	}
 }
 
+func TestLinuxGStreamerMotionAfterIdle(t *testing.T) {
+	if os.Getenv("LINZHUO_GST_TEST") != "1" {
+		t.Skip("requires GStreamer tools/plugins")
+	}
+	// Present both parts as one continuous variable-rate PipeWire stream.
+	// Keepalive frames arrive at 4 fps for four seconds, then motion at 60 fps.
+	var source []string
+	for _, fps := range []int{4, 60} {
+		source = append(source, "videotestsrc", "pattern=black", fmt.Sprintf("num-buffers=%d", fps*4), "!",
+			fmt.Sprintf("video/x-raw,width=64,height=64,format=I420,framerate=%d/1", fps), "!",
+			"capssetter", "caps=video/x-raw,framerate=(fraction)0/1,max-framerate=(fraction)60/1", "!", "parts.")
+	}
+	source = append(source, "concat", "name=parts", "!", "identity", "single-segment=true")
+	config := Config{Width: 64, Height: 64, FPS: 30, BitrateKbps: 500}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var bins [7]int
+	var first uint32
+	stopped := errors.New("collected seven seconds of RTP")
+	err := streamGStreamer(ctx, config, source, nil, func(raw []byte) error {
+		var packet rtp.Packet
+		if err := packet.Unmarshal(raw); err != nil {
+			return err
+		}
+		if packet.Marker {
+			if bins[0] == 0 {
+				first = packet.Timestamp
+			}
+			second := (packet.Timestamp - first) / 90000
+			if second >= uint32(len(bins)) {
+				return stopped
+			}
+			bins[second]++
+		}
+		return nil
+	})
+	if !errors.Is(err, stopped) {
+		t.Fatalf("collecting RTP frames: %v", err)
+	}
+	if bins[0]+bins[1]+bins[2]+bins[3] != 16 {
+		t.Fatalf("idle cadence changed: %v", bins)
+	}
+	if bins[4] < 29 || bins[4] > 35 || bins[5] < 29 || bins[5] > 31 || bins[6] < 29 || bins[6] > 31 {
+		t.Fatalf("expected motion to settle at 30 fps immediately after the transition: %v", bins)
+	}
+}
+
 func TestLinuxGStreamerNegotiatesSquareDesktopPixels(t *testing.T) {
 	if os.Getenv("LINZHUO_GST_TEST") != "1" {
 		t.Skip("requires GStreamer tools/plugins and FFmpeg for decoding")

@@ -53,6 +53,9 @@ const hostSettings = document.querySelector("#host-settings");
 const hostPortRow = document.querySelector("#host-port-row");
 const hostPort = document.querySelector("#host-port");
 const hostListenAddress = document.querySelector("#host-listen-address");
+const shareOnLaunchRow = document.querySelector("#share-on-launch-row");
+const shareOnLaunch = document.querySelector("#share-on-launch");
+const forgetControllers = document.querySelector("#forget-controllers");
 const startButton = document.querySelector("#host-start");
 const stopButton = document.querySelector("#host-stop");
 const hostCopyQuick = document.querySelector("#host-copy-quick");
@@ -67,6 +70,7 @@ const incoming = document.querySelector("#incoming");
 const requesterName = document.querySelector("#requester-name");
 const requesterAddress = document.querySelector("#requester-address");
 const allowButton = document.querySelector("#allow-request");
+const allowOnceButton = document.querySelector("#allow-once");
 const rejectButton = document.querySelector("#reject-request");
 const approvalError = document.querySelector("#approval-error");
 const windowControls = document.querySelector("#window-controls");
@@ -547,6 +551,9 @@ function renderIncoming(request) {
       windowAction("attention");
     }
     allowButton.disabled = Boolean(approval);
+    allowButton.textContent = request.canRemember ? "允许并记住" : "允许本次连接";
+    allowOnceButton.hidden = !request.canRemember;
+    allowOnceButton.disabled = Boolean(approval);
     rejectButton.disabled = Boolean(approval);
   }
 }
@@ -631,6 +638,13 @@ function render() {
 
   if (shareKey) {
     hostPortRow.hidden = !status.listenPort || accepting;
+    shareOnLaunchRow.hidden = status.platform !== "linux";
+    shareOnLaunch.disabled = Boolean(hostAction);
+    forgetControllers.hidden = !status.rememberedControllers;
+    forgetControllers.disabled = Boolean(hostAction);
+    if (hostAction !== "share-on-launch") {
+      shareOnLaunch.checked = status.shareOnLaunch === true;
+    }
     hostPort.disabled = phase !== "idle";
     if (status.listenPort && hostPort.defaultValue !== String(status.listenPort)) {
       hostPort.defaultValue = String(status.listenPort);
@@ -926,11 +940,10 @@ async function refresh() {
   }
 }
 
-async function changeHost(action) {
+async function changeHost(action, payload = {}) {
   if (hostAction) {
     return;
   }
-  const payload = {};
   if (action === "start" && shareKey && status.listenPort) {
     if (!hostPort.reportValidity()) {
       return;
@@ -943,6 +956,9 @@ async function changeHost(action) {
   const version = ++statusVersion;
   try {
     const next = await hostRequest(action, payload, timeoutSignal(10000));
+    if (action === "forget-controllers") {
+      showRequestFeedback("已清除记住的设备，下次从附近设备连接时需重新允许。");
+    }
     if (version === statusVersion) {
       statusVersion++;
       updateStatus(next);
@@ -956,7 +972,7 @@ async function changeHost(action) {
   }
 }
 
-async function approve(allow) {
+async function approve(allow, remember = false) {
   if (!status.request || approval) {
     return;
   }
@@ -965,13 +981,16 @@ async function approve(allow) {
   renderIncoming(status.request);
   const version = ++statusVersion;
   try {
-    const next = await hostRequest("approve", { id: approval.id, allow }, timeoutSignal(8000));
+    const choice = { id: approval.id, allow };
+    if (remember) choice.remember = true;
+    const next = await hostRequest("approve", choice, timeoutSignal(8000));
     if (version === statusVersion) {
       statusVersion++;
       updateStatus(next);
     }
     if (!status.request) {
-      showRequestFeedback(allow ? `已允许 ${approval.name} 本次连接。` : `已拒绝 ${approval.name} 的连接请求。`);
+      const allowed = remember ? `已允许并记住 ${approval.name}，下次可直接连接。` : `已允许 ${approval.name} 本次连接。`;
+      showRequestFeedback(allow ? allowed : `已拒绝 ${approval.name} 的连接请求。`);
     }
   } catch (error) {
     const message = errorText(error, "无法处理此请求，请重试。");
@@ -1209,7 +1228,7 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
     localNameEditBtn.hidden = true;
     openManualEmptyBtn.hidden = true;
     hostSettings.querySelector(".section-desc").textContent =
-      "开启被控后，同一局域网的设备可以发现本机。请保持此页打开以确认附近设备的请求。持有本机配对链接的人可直接连接，关闭页面后共享仍会继续。";
+      "第一次连接时可选「允许并记住」，这台设备下次可直接连接。旧版主控可选择仅允许本次，也可使用本次共享的配对链接；暂停被控后链接失效。";
   }
 
   localBar.hidden = false;
@@ -1480,9 +1499,12 @@ function initializeNearby(connect) {
   if (!nearbyOnly) {
     startButton.addEventListener("click", () => void changeHost("start"));
     stopButton.addEventListener("click", () => void changeHost("stop"));
+    shareOnLaunch.addEventListener("change", () => void changeHost("share-on-launch", { enabled: shareOnLaunch.checked }));
     copyButton.addEventListener("click", () => void copyInvite(copyFeedback));
     hostCopyQuick?.addEventListener("click", () => void copyInvite(hostQuickFeedback));
-    allowButton.addEventListener("click", () => void approve(true));
+    allowButton.addEventListener("click", () => void approve(true, status.request?.canRemember === true));
+    allowOnceButton.addEventListener("click", () => void approve(true));
+    forgetControllers.addEventListener("click", () => void changeHost("forget-controllers"));
     rejectButton.addEventListener("click", () => void approve(false));
   }
   window.addEventListener("focus", () => {

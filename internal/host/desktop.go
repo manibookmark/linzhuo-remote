@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -61,6 +62,8 @@ type DesktopStatus struct {
 	RuntimeProgress                *capture.RuntimeProgress `json:"runtimeProgress,omitempty"`
 	Address                        string                   `json:"address,omitempty"`
 	ListenPort                     uint16                   `json:"listenPort,omitempty"`
+	ShareOnLaunch                  bool                     `json:"shareOnLaunch,omitempty"`
+	RememberedControllers          int                      `json:"rememberedControllers,omitempty"`
 	Name                           string                   `json:"name"`
 	DefaultName                    string                   `json:"defaultName,omitempty"`
 	CustomName                     string                   `json:"customName,omitempty"`
@@ -97,6 +100,7 @@ type Desktop struct {
 	serviceBridge  ServiceBridge
 	serviceMode    bool
 	listenPort     uint16
+	remembered     rememberedDevices
 	ownerInvites   map[netip.AddrPort]pairing.Invite
 	micInstalling  bool
 	micRefreshing  bool
@@ -135,8 +139,13 @@ func NewDesktop(ctx context.Context) *Desktop {
 	}
 	if runtime.GOOS == "linux" {
 		d.listenPort = loadDesktopPort()
+		path, _ := desktopPreferencePath("remembered-controllers")
+		d.remembered = rememberedDevices(path)
 	}
 	d.status = d.statusFor("idle")
+	if runtime.GOOS == "linux" {
+		d.status.ShareOnLaunch = loadShareOnLaunch()
+	}
 	// Undo speaker/default-device changes left by a session that was killed,
 	// and warm audio/display probes asynchronously so desktop startup never stalls.
 	go capture.RestorePendingAudioRouting()
@@ -243,6 +252,7 @@ func (d *Desktop) Status() DesktopStatus {
 		}
 	}
 	status.AppVersion = update.BuildVersion
+	status.RememberedControllers = d.remembered.count()
 	status.Platform = runtime.GOOS
 	status.ScreenPermission = screenOK
 	status.ScreenPermissionPendingRestart = screenPending
@@ -342,6 +352,33 @@ func (d *Desktop) Start() DesktopStatus {
 	return status
 }
 
+// StartSharingIfConfigured is called once by the Linux executable after its
+// local UI is ready. Refreshing the page or pausing sharing cannot trigger it.
+func (d *Desktop) StartSharingIfConfigured() {
+	d.mu.Lock()
+	enabled := d.status.ShareOnLaunch
+	d.mu.Unlock()
+	if enabled {
+		d.Start()
+	}
+}
+
+func (d *Desktop) SetShareOnLaunch(enabled bool) (DesktopStatus, error) {
+	if runtime.GOOS != "linux" {
+		return DesktopStatus{}, errors.New("该设置仅适用于 Linux 桌面版")
+	}
+	d.mu.Lock()
+	err := saveDesktopPreference("share-on-launch", strconv.FormatBool(enabled)+"\n")
+	if err == nil {
+		d.status.ShareOnLaunch = enabled
+	}
+	d.mu.Unlock()
+	if err != nil {
+		return DesktopStatus{}, fmt.Errorf("无法保存启动共享设置：%w", err)
+	}
+	return d.Status(), nil
+}
+
 // StartOnPort remembers the user's Linux sharing port before starting the listener.
 func (d *Desktop) StartOnPort(port uint16) (DesktopStatus, error) {
 	if runtime.GOOS != "linux" || port == 0 {
@@ -393,7 +430,11 @@ func (d *Desktop) Stop() DesktopStatus {
 	return d.status
 }
 
-func (d *Desktop) Approve(id string, allow bool) error {
+func (d *Desktop) ForgetControllers() error {
+	return d.remembered.clear()
+}
+
+func (d *Desktop) Approve(id string, allow, remember bool) error {
 	d.mu.Lock()
 	var listener *host
 	if d.run != nil && d.run.ctx.Err() == nil {
@@ -403,7 +444,7 @@ func (d *Desktop) Approve(id string, allow bool) error {
 	if listener == nil {
 		return errors.New("本机已停止接受连接")
 	}
-	return listener.approve(id, allow)
+	return listener.approve(id, allow, remember)
 }
 
 // InstallVirtualMic downloads and installs the official VB-Audio Virtual Cable
@@ -582,13 +623,14 @@ func writeServiceStatusSnapshot(path string, snap ServiceStatusSnapshot) {
 
 func (d *Desktop) statusFor(state string) DesktopStatus {
 	return DesktopStatus{
-		Available:   true,
-		ListenPort:  d.listenPort,
-		State:       state,
-		Name:        d.name,
-		DefaultName: d.defaultName,
-		CustomName:  d.customName,
-		Devices:     []discovery.Device{},
+		Available:     true,
+		ListenPort:    d.listenPort,
+		ShareOnLaunch: d.status.ShareOnLaunch,
+		State:         state,
+		Name:          d.name,
+		DefaultName:   d.defaultName,
+		CustomName:    d.customName,
+		Devices:       []discovery.Device{},
 	}
 }
 
@@ -680,6 +722,7 @@ func (d *Desktop) runHost(run *desktopRun) string {
 		Encoder:         "auto",
 		approvals:       runtime.GOOS != "linux",
 		confirmRequests: runtime.GOOS == "linux",
+		remembered:      d.remembered,
 		serviceMode:     serviceMode,
 		requireInvite:   elevatedDesktop(),
 		restrictedHost:  runtime.GOOS == "linux",

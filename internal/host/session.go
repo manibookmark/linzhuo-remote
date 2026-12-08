@@ -23,55 +23,56 @@ import (
 )
 
 type session struct {
-	host        *host
-	id          string
-	ctx         context.Context
-	cancel      context.CancelFunc
-	done        chan struct{}
-	pc          *webrtc.PeerConnection
-	track       *webrtc.TrackLocalStaticRTP
-	audioTrack  *webrtc.TrackLocalStaticRTP
-	audioMu     sync.Mutex
-	audioRun    *sessionAudio
-	audioClock  audioRTPClock
-	micOpMu       sync.Mutex
-	micWantMu     sync.Mutex
-	micWant       bool
-	micChannel    *webrtc.DataChannel
-	micQuickExits int
-	micSinkMu     sync.RWMutex
-	micSink       micSink
-	micPkts       atomic.Uint64
-	routingMu   sync.Mutex
-	routingDone bool
-	unroute     func()
-	connected   chan struct{}
-	control     chan *webrtc.DataChannel
-	channelMu   sync.Mutex
-	controlSeen bool
-	pointerSeen bool
-	eventMu     sync.Mutex
-	uploadMu    sync.Mutex
-	shared        fileShare
-	clipFiles     clipboardFileStore
-	clipMu        sync.Mutex
-	clipSnapshots map[string]uint64
-	clipSnapOrder []string
-	clipCopyStop  context.CancelFunc
-	lastMotion    uint64
-	lastControl   uint64
-	pendingMove   *positionedEvent
-	inputError    bool
-	problem       string
-	token         string
-	source        netip.Addr
-	rtcpStats     videoRTCPStats
-	lastTelemetry atomic.Int64
+	host            *host
+	id              string
+	ctx             context.Context
+	cancel          context.CancelFunc
+	done            chan struct{}
+	pc              *webrtc.PeerConnection
+	track           *webrtc.TrackLocalStaticRTP
+	audioTrack      *webrtc.TrackLocalStaticRTP
+	audioMu         sync.Mutex
+	audioRun        *sessionAudio
+	audioClock      audioRTPClock
+	micOpMu         sync.Mutex
+	micWantMu       sync.Mutex
+	micWant         bool
+	micChannel      *webrtc.DataChannel
+	micQuickExits   int
+	micSinkMu       sync.RWMutex
+	micSink         micSink
+	micPkts         atomic.Uint64
+	routingMu       sync.Mutex
+	routingDone     bool
+	unroute         func()
+	connected       chan struct{}
+	control         chan *webrtc.DataChannel
+	channelMu       sync.Mutex
+	controlSeen     bool
+	pointerSeen     bool
+	eventMu         sync.Mutex
+	uploadMu        sync.Mutex
+	shared          fileShare
+	clipFiles       clipboardFileStore
+	clipMu          sync.Mutex
+	clipSnapshots   map[string]uint64
+	clipSnapOrder   []string
+	clipCopyStop    context.CancelFunc
+	lastMotion      uint64
+	lastControl     uint64
+	pendingMove     *positionedEvent
+	inputError      bool
+	problem         string
+	token           string
+	source          netip.Addr
+	rtcpStats       videoRTCPStats
+	lastTelemetry   atomic.Int64
 	controlDC       atomic.Pointer[webrtc.DataChannel]
 	viewerFreezes   atomic.Uint64
 	viewerDropped   atomic.Uint64
 	viewerRTTMs     atomic.Int32
 	viewerDecMs     atomic.Int32
+	viewerBuffer    atomic.Pointer[bufferPacingReport]
 	viewerLink      atomic.Value
 	viewerW         int
 	viewerH         int
@@ -239,6 +240,7 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 		channel.OnOpen(func() {
 			s.prepareAudioRouting()
 			micAvailable, micDevice, micProblem := s.host.micInfo()
+			clipboardEnabled := clipboard != nil && clipboard.ClipboardAvailable()
 			capabilities := struct {
 				Type            string `json:"type"`
 				Clipboard       bool   `json:"clipboard"`
@@ -256,7 +258,7 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 				LiveQuality     bool   `json:"liveQuality"`
 				ServiceMode     bool   `json:"serviceMode,omitempty"`
 				BackgroundPause bool   `json:"backgroundPause,omitempty"`
-			}{"capabilities", clipboard != nil && clipboard.ClipboardAvailable(), s.host.options.approvals && hasFileClipboard, clipboard != nil && clipboard.ClipboardAvailable() && hasSeqClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, micAvailable, micDevice, micProblem, string(s.host.link), runtime.GOOS, true, capture.IsRunningAsSystem(), true}
+			}{"capabilities", clipboardEnabled, clipboardEnabled && s.host.options.approvals && hasFileClipboard, clipboardEnabled && hasSeqClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, micAvailable, micDevice, micProblem, string(s.host.link), runtime.GOOS, true, capture.IsRunningAsSystem(), true}
 			payload, _ := json.Marshal(capabilities)
 			_ = channel.SendText(string(payload))
 			s.controlDC.Store(channel)
@@ -435,35 +437,39 @@ func (s *session) handleTelemetry(msgType string, data []byte) bool {
 	if len(data) > 2048 {
 		return true
 	}
-	now := time.Now().UnixNano()
+	now := time.Now()
 	prev := s.lastTelemetry.Load()
-	if now-prev < int64(time.Second) || !s.lastTelemetry.CompareAndSwap(prev, now) {
+	if now.UnixNano()-prev < int64(time.Second) || !s.lastTelemetry.CompareAndSwap(prev, now.UnixNano()) {
 		return true
 	}
 	var t struct {
-		Res      string  `json:"res"`
-		FPS      int     `json:"fps"`
-		RxPkts   uint64  `json:"rxPkts"`
-		Lost     int64   `json:"lost"`
-		RTX      uint64  `json:"rtx"`
-		Decoded  uint64  `json:"decoded"`
-		KF       uint64  `json:"kf"`
-		Dropped  uint64  `json:"dropped"`
-		Freezes  uint64  `json:"freezes"`
-		RTTMs    int     `json:"rttMs"`
-		Mbps     float64 `json:"mbps"`
-		Nack     uint64  `json:"nack"`
-		PLI      uint64  `json:"pli"`
-		Dec      string  `json:"dec"`
-		RS       int     `json:"rs"`
-		Paused   bool    `json:"paused"`
-		Hidden   bool    `json:"hidden"`
-		Proto    string  `json:"proto"`
-		PlayErr  string  `json:"playErr"`
-		Link     string  `json:"link"`
-		JBMs     int     `json:"jbMs"`
-		DecMs    int     `json:"decMs"`
+		Res        string  `json:"res"`
+		FPS        int     `json:"fps"`
+		RxPkts     uint64  `json:"rxPkts"`
+		Lost       int64   `json:"lost"`
+		RTX        uint64  `json:"rtx"`
+		Decoded    uint64  `json:"decoded"`
+		KF         uint64  `json:"kf"`
+		Dropped    uint64  `json:"dropped"`
+		Freezes    uint64  `json:"freezes"`
+		RTTMs      int     `json:"rttMs"`
+		Mbps       float64 `json:"mbps"`
+		Nack       uint64  `json:"nack"`
+		PLI        uint64  `json:"pli"`
+		Dec        string  `json:"dec"`
+		RS         int     `json:"rs"`
+		Paused     bool    `json:"paused"`
+		Hidden     bool    `json:"hidden"`
+		Proto      string  `json:"proto"`
+		PlayErr    string  `json:"playErr"`
+		Link       string  `json:"link"`
+		JBMs       int     `json:"jbMs"`
+		JBMinMs    int     `json:"jbMinMs"`
+		JBTargetMs int     `json:"jbTargetMs"`
+		AudioJBMs  int     `json:"audioJbMs"`
+		DecMs      int     `json:"decMs"`
 	}
+	t.JBMs, t.JBMinMs, t.JBTargetMs, t.AudioJBMs = -1, -1, -1, -1
 	if json.Unmarshal(data, &t) != nil {
 		return true
 	}
@@ -474,11 +480,19 @@ func (s *session) handleTelemetry(msgType string, data []byte) bool {
 	if t.Link != "" && len(t.Link) <= 16 {
 		s.viewerLink.Store(t.Link)
 	}
+	if runtime.GOOS == "windows" {
+		var report *bufferPacingReport
+		if !t.Paused && !t.Hidden && t.FPS > 0 && (s.host.link == netinfo.WiFi || s.viewerLinkName() == string(netinfo.WiFi)) {
+			report = nextBufferPacing(s.viewerBuffer.Load(), now, t.JBMs, t.JBMinMs)
+		}
+		s.viewerBuffer.Store(report)
+	}
 	if s.host.logger != nil {
 		s.host.logger.Printf(
-			"[viewer-rx] link=%s proto=%s res=%s fps=%d rxPkts=%d lost=%d rtx=%d dec=%d kf=%d drop=%d freeze=%d rtt=%dms jb=%dms decMs=%dms mbps=%.1f nack=%d pli=%d impl=%q rs=%d paused=%v hidden=%v err=%q",
+			"[viewer-rx] link=%s proto=%s res=%s fps=%d rxPkts=%d lost=%d rtx=%d dec=%d kf=%d drop=%d freeze=%d rtt=%dms jb=%dms decMs=%dms mbps=%.1f nack=%d pli=%d impl=%q rs=%d paused=%v hidden=%v err=%q jbMin=%dms jbTarget=%dms audioJb=%dms",
 			t.Link, t.Proto, t.Res, t.FPS, t.RxPkts, t.Lost, t.RTX, t.Decoded, t.KF, t.Dropped, t.Freezes,
 			t.RTTMs, t.JBMs, t.DecMs, t.Mbps, t.Nack, t.PLI, t.Dec, t.RS, t.Paused, t.Hidden, t.PlayErr,
+			t.JBMinMs, t.JBTargetMs, t.AudioJBMs,
 		)
 	}
 	return true
@@ -919,6 +933,12 @@ func (s *session) run(config capture.Config) {
 				curDropped := s.viewerDropped.Load()
 				rttMs := int(s.viewerRTTMs.Load())
 				decMs := int(s.viewerDecMs.Load())
+				if runtime.GOOS == "windows" {
+					report := s.viewerBuffer.Load()
+					smooth := report.fresh(now) && report.smooth
+					wired := s.host.link == netinfo.Wired && s.viewerLinkName() != string(netinfo.WiFi)
+					pacer.configure(wired, smooth)
+				}
 				rrFrac := float64(s.rtcpStats.rrFrac.Load()) / 256.0
 				if curRR == prevRR {
 					rrFrac = 0 // no fresh receiver report in this window
@@ -937,10 +957,10 @@ func (s *session) run(config capture.Config) {
 					s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, controller.level, controller.perfLevel, "")
 				}
 				s.host.logger.Printf(
-					"[video-tx] fps=%.1f pkts/s=%.0f kbps=%.0f cap=%d gaps=%d rtcp(nack=%d pli=%d fir=%d rrLost=%d frac=%.1f%% jitter=%d) rtt=%dms decMs=%dms perf=%d viewer=%s",
+					"[video-tx] fps=%.1f pkts/s=%.0f kbps=%.0f cap=%d gaps=%d rtcp(nack=%d pli=%d fir=%d rrLost=%d frac=%.1f%% jitter=%d) rtt=%dms decMs=%dms perf=%d viewer=%s firstBurst=%d",
 					actualFPS, float64(winPkts)/dt, actualKbps, config.BitrateKbps, winGaps,
 					curNack-prevNack, curPLI-prevPLI, curFIR-prevFIR, s.rtcpStats.rrLost.Load(), rrFrac*100,
-					s.rtcpStats.rrJitter.Load(), rttMs, decMs, controller.perfLevel, s.viewerLinkName(),
+					s.rtcpStats.rrJitter.Load(), rttMs, decMs, controller.perfLevel, s.viewerLinkName(), pacer.firstWait-1,
 				)
 				adapt(adaptSample{
 					now:           now,

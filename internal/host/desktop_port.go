@@ -7,16 +7,16 @@ import (
 	"strings"
 )
 
-func desktopPortPath() (string, error) {
+func desktopPreferencePath(name string) (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "Linzhuo", "listen-port"), nil
+	return filepath.Join(dir, "Linzhuo", name), nil
 }
 
 func loadDesktopPort() uint16 {
-	path, err := desktopPortPath()
+	path, err := desktopPreferencePath("listen-port")
 	if err != nil {
 		return DefaultPort
 	}
@@ -32,7 +32,11 @@ func loadDesktopPort() uint16 {
 }
 
 func saveDesktopPort(port uint16) error {
-	path, err := desktopPortPath()
+	return saveDesktopPreference("listen-port", strconv.Itoa(int(port))+"\n")
+}
+
+func saveDesktopPreference(name, value string) error {
+	path, err := desktopPreferencePath(name)
 	if err != nil {
 		return err
 	}
@@ -40,12 +44,12 @@ func saveDesktopPort(port uint16) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".listen-port-*")
+	tmp, err := os.CreateTemp(dir, "."+name+"-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	_, err = tmp.WriteString(strconv.Itoa(int(port)) + "\n")
+	_, err = tmp.WriteString(value)
 	closeErr := tmp.Close()
 	if err != nil {
 		return err
@@ -54,4 +58,13 @@ func saveDesktopPort(port uint16) error {
 		return closeErr
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+func loadShareOnLaunch() bool {
+	path, err := desktopPreferencePath("share-on-launch")
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	return err == nil && strings.TrimSpace(string(data)) == "true"
 }

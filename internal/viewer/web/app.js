@@ -833,32 +833,53 @@ function enableInputWhenReady(session) {
   }
 }
 
+function previousInbound(current, previous) {
+  return current && previous && current.id === previous.id && current.ssrc === previous.ssrc
+    && current.timestamp > previous.timestamp ? previous : null;
+}
+
+// WebRTC accumulates seconds per emitted frame (video) or sample (audio).
+function jitterDelayMs(current, previous, field) {
+  if (!previous || !Number.isFinite(previous[field]) || !Number.isFinite(current[field]) ||
+      !Number.isFinite(previous.jitterBufferEmittedCount) || !Number.isFinite(current.jitterBufferEmittedCount)) {
+    return -1;
+  }
+  const emitted = current.jitterBufferEmittedCount - previous.jitterBufferEmittedCount;
+  const delay = current[field] - previous[field];
+  return emitted > 0 && delay >= 0 ? Math.round(delay * 1000 / emitted) : -1;
+}
+
 async function updateStats(session) {
-  if (session.bgPaused) {
+  if (session.bgPaused || session.statsPending) {
     return;
   }
   let report;
+  session.statsPending = true;
   try {
     report = await session.peer.getStats();
   } catch {
     return;
+  } finally {
+    session.statsPending = false;
   }
-  if (!sessions.has(session.key)) {
+  if (sessions.get(session.key) !== session || session.bgPaused) {
     return;
   }
 
-  const inbound = [...report.values()].find((entry) =>
-    entry.type === "inbound-rtp" && (entry.kind === "video" || entry.mediaType === "video")
-  );
-  const transport = [...report.values()].find((entry) =>
+  const entries = [...report.values()];
+  const received = kind => entries.find(entry => entry.type === "inbound-rtp" && (entry.kind || entry.mediaType) === kind);
+  const inbound = received("video");
+  const audioInbound = received("audio");
+  const transport = entries.find((entry) =>
     entry.type === "transport" && entry.selectedCandidatePairId
   );
   const pair = transport ? report.get(transport.selectedCandidatePairId) : undefined;
   const localCand = pair?.localCandidateId ? report.get(pair.localCandidateId) : undefined;
 
   const now = performance.now();
-  const prev = session.prevStats;
-  const dt = prev ? Math.max(0.2, (now - prev.time) / 1000) : 0;
+  const prev = previousInbound(inbound, session.prevStats?.inbound);
+  const prevAudio = previousInbound(audioInbound, session.prevStats?.audioInbound);
+  const dt = prev ? (inbound.timestamp - prev.timestamp) / 1000 : 0;
   const bytesRx = inbound?.bytesReceived ?? 0;
   const pktsRx = inbound?.packetsReceived ?? 0;
   const pktsLost = inbound?.packetsLost ?? 0;
@@ -870,9 +891,6 @@ async function updateStats(session) {
   const nackCount = inbound?.nackCount ?? 0;
   const pliCount = inbound?.pliCount ?? 0;
   const decImpl = typeof inbound?.decoderImplementation === "string" ? inbound.decoderImplementation : "";
-  const jbDelay = inbound?.jitterBufferDelay ?? 0;
-  const jbEmitted = inbound?.jitterBufferEmittedCount ?? 0;
-  const totalDecTime = inbound?.totalDecodeTime ?? 0;
 
   if (!session.hasFrame && session.video.videoWidth > 0 && session.video.videoHeight > 0) {
     markFrameReady(session);
@@ -882,24 +900,24 @@ async function updateStats(session) {
   let mbps = null;
   let dDecoded = 0;
   let dPkts = 0;
-  let jbMs = -1;
+  const jbMs = jitterDelayMs(inbound, prev, "jitterBufferDelay");
+  const jbMinMs = jitterDelayMs(inbound, prev, "jitterBufferMinimumDelay");
+  const jbTargetMs = jitterDelayMs(inbound, prev, "jitterBufferTargetDelay");
+  const audioJbMs = jitterDelayMs(audioInbound, prevAudio, "jitterBufferDelay");
   let decMs = -1;
   if (prev && dt > 0) {
-    dDecoded = Math.max(0, decoded - prev.decoded);
-    dPkts = Math.max(0, pktsRx - prev.pktsRx);
+    dDecoded = Math.max(0, decoded - (prev.framesDecoded ?? 0));
+    dPkts = Math.max(0, pktsRx - (prev.packetsReceived ?? 0));
     if (fps === null || (dDecoded === 0 && fps > 0)) {
       fps = Math.round(dDecoded / dt);
     }
-    mbps = ((Math.max(0, bytesRx - prev.bytesRx) * 8) / dt / 1_000_000);
-    const dJbEmitted = jbEmitted - prev.jbEmitted;
-    if (dJbEmitted > 0) {
-      jbMs = Math.max(0, Math.round(((jbDelay - prev.jbDelay) / dJbEmitted) * 1000));
-    }
-    if (dDecoded > 0) {
-      decMs = Math.max(0, Math.round(((totalDecTime - prev.totalDecTime) / dDecoded) * 1000));
+    mbps = ((Math.max(0, bytesRx - (prev.bytesReceived ?? 0)) * 8) / dt / 1_000_000);
+    const decodeTime = inbound.totalDecodeTime - prev.totalDecodeTime;
+    if (dDecoded > 0 && Number.isFinite(decodeTime) && decodeTime >= 0) {
+      decMs = Math.round(decodeTime * 1000 / dDecoded);
     }
   }
-  session.prevStats = { time: now, bytesRx, pktsRx, decoded, jbDelay, jbEmitted, totalDecTime };
+  session.prevStats = { inbound, audioInbound };
 
   const proto = (localCand?.protocol || "udp").toUpperCase();
   const rttMs = Number.isFinite(pair?.currentRoundTripTime) ? Math.round(pair.currentRoundTripTime * 1000) : -1;
@@ -913,9 +931,9 @@ async function updateStats(session) {
   if (rttMs >= 0) {
     parts.push(`${rttMs} ms`);
   }
-  if (jbMs >= 0) {
-    parts.push(`缓冲 ${jbMs}ms`);
-  }
+  const delayText = ms => ms >= 0 ? `${ms}ms` : "—";
+  parts.push(`视频缓冲 ${delayText(jbMs)}（最低 ${delayText(jbMinMs)} · 目标 ${delayText(jbTargetMs)}）`);
+  if (audioInbound) parts.push(`音频缓冲 ${delayText(audioJbMs)}`);
   if (decMs >= 0) {
     parts.push(`解码 ${decMs}ms`);
   }
@@ -985,6 +1003,9 @@ async function updateStats(session) {
       playErr: session.playError || "",
       link: session.viewerLink || "",
       jbMs,
+      jbMinMs,
+      jbTargetMs,
+      audioJbMs,
       decMs,
     });
   }

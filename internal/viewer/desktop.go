@@ -81,6 +81,8 @@ func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
 	routes.HandleFunc("GET /api/host/logs", d.authorized(origin, d.logs))
 	if d.linuxDesktop {
 		routes.HandleFunc("POST /api/host/start", d.authorized(origin, d.startSharing))
+		routes.HandleFunc("POST /api/host/share-on-launch", d.authorized(origin, d.setShareOnLaunch))
+		routes.HandleFunc("POST /api/host/forget-controllers", d.authorized(origin, d.forgetControllers))
 		routes.Handle("POST /api/host/", http.NotFoundHandler())
 		return
 	}
@@ -97,6 +99,22 @@ func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
 	routes.HandleFunc("POST /api/host/vdd/install", d.authorized(origin, d.installVirtualDisplay))
 	routes.HandleFunc("POST /api/host/headless/setup", d.authorized(origin, d.setupHeadless))
 	routes.HandleFunc("POST /api/host/headless/uninstall", d.authorized(origin, d.uninstallService))
+}
+
+func (d *desktopEndpoints) setShareOnLaunch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := signaling.ReadJSON(w, r, &req); err != nil || req.Enabled == nil {
+		signaling.Error(w, http.StatusBadRequest, "请选择是否在启动邻桌时开启被控")
+		return
+	}
+	status, err := d.host.SetShareOnLaunch(*req.Enabled)
+	if err != nil {
+		signaling.Error(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeDesktopStatus(w, status)
 }
 
 func (d *desktopEndpoints) startSharing(w http.ResponseWriter, r *http.Request) {
@@ -298,14 +316,28 @@ func (d *desktopEndpoints) request(w http.ResponseWriter, r *http.Request) {
 
 func (d *desktopEndpoints) approve(w http.ResponseWriter, r *http.Request) {
 	var request struct {
-		ID    string `json:"id"`
-		Allow *bool  `json:"allow"`
+		ID       string `json:"id"`
+		Allow    *bool  `json:"allow"`
+		Remember bool   `json:"remember"`
 	}
 	if err := signaling.ReadJSON(w, r, &request); err != nil || request.ID == "" || request.Allow == nil {
 		signaling.Error(w, http.StatusBadRequest, "连接审批内容无效")
 		return
 	}
-	if err := d.host.Approve(request.ID, *request.Allow); err != nil {
+	if err := d.host.Approve(request.ID, *request.Allow, request.Remember); err != nil {
+		signaling.Error(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeDesktopStatus(w, d.host.Status())
+}
+
+func (d *desktopEndpoints) forgetControllers(w http.ResponseWriter, r *http.Request) {
+	var payload *struct{}
+	if err := signaling.ReadJSON(w, r, &payload); err != nil || payload == nil {
+		signaling.Error(w, http.StatusBadRequest, "请求内容无效")
+		return
+	}
+	if err := d.host.ForgetControllers(); err != nil {
 		signaling.Error(w, http.StatusConflict, err.Error())
 		return
 	}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jezek/xgb"
+	"github.com/jezek/xgb/xfixes"
 	"github.com/jezek/xgb/xproto"
 	"github.com/jezek/xgb/xtest"
 
@@ -19,6 +20,7 @@ type nativeInput struct {
 	ctx            context.Context
 	conn           *xgb.Conn
 	root           xproto.Window
+	clipboard      *x11Clipboard
 	width, height  int
 	geometryAt     time.Time
 	wheelX, wheelY float64
@@ -52,12 +54,17 @@ func openNativeInput() (nativeInput, error) {
 		return nativeInput{}, err
 	}
 	n.root = xproto.Setup(conn).DefaultScreen(conn).Root
+	n.clipboard = openX11Clipboard(conn, n.root, display)
 	// Even without selecting events, X11 can send MappingNotify to all
 	// clients. Drain them so that a long-lived connection can still read replies.
 	go func() {
 		for {
-			if event, err := conn.WaitForEvent(); event == nil && err == nil {
+			event, err := conn.WaitForEvent()
+			if event == nil && err == nil {
 				return
+			}
+			if _, ok := event.(xfixes.SelectionNotifyEvent); ok && n.clipboard != nil {
+				n.clipboard.seq.Add(1)
 			}
 		}
 	}()

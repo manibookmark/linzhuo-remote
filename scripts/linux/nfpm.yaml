@@ -11,6 +11,7 @@ license: MIT
 overrides:
   deb:
     recommends:
+      - xclip
       - xdg-desktop-portal
       - python3
       - libei1

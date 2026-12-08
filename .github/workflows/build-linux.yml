@@ -25,7 +25,7 @@ jobs:
       - name: Install desktop test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y dbus-daemon xvfb xauth ffmpeg pulseaudio pulseaudio-utils \
+          sudo apt-get install -y dbus-daemon xvfb xauth xclip ffmpeg pulseaudio pulseaudio-utils \
             gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base \
             gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly
       - name: Exercise virtual X11, audio, portal protocol and media encoders

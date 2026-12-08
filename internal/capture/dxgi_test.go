@@ -1,9 +1,40 @@
 package capture
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestDXGIEncoderPreferenceAcrossRestarts(t *testing.T) {
+	target := DXGIOutputInfo{VendorID: 0x1002, Attached: true}
+	choice := &dxgiEncoderChoice{ffmpeg: "ffmpeg.exe", target: target, name: "h264_amf"}
+	otherOutput := target
+	otherOutput.OutputIndex++
+	original := []string{"h264_nvenc", "h264_qsv", "h264_amf", "libx264"}
+	for _, tc := range []struct {
+		name   string
+		choice *dxgiEncoderChoice
+		target DXGIOutputInfo
+		ffmpeg string
+		order  []string
+		want   []string
+	}{
+		{"first capture", nil, target, choice.ffmpeg, original, original},
+		{"same output", choice, target, choice.ffmpeg, original, []string{"h264_amf", "h264_nvenc", "h264_qsv", "libx264"}},
+		{"different output", choice, otherOutput, choice.ffmpeg, original, original},
+		{"different binary", choice, target, "other.exe", original, original},
+		{"explicit selection", choice, target, choice.ffmpeg, []string{"h264_qsv"}, []string{"h264_qsv"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := slices.Clone(tc.order)
+			tc.choice.prefer(got, tc.ffmpeg, tc.target)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("encoder order = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestCaptureDesktopChanged(t *testing.T) {
 	for _, tc := range []struct {

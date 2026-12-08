@@ -629,10 +629,10 @@ func confirmDesktopRequest(t *testing.T, ctx context.Context, listener *host, pe
 				t.Fatalf("overlapping discovery request returned %s", response.Status)
 			}
 		}
-		if err := listener.approve("wrong-request-id", true); err == nil {
+		if err := listener.approve("wrong-request-id", true, false); err == nil {
 			t.Fatal("unrelated local approval accepted")
 		}
-		if err := listener.approve(request.ID, allow); err != nil {
+		if err := listener.approve(request.ID, allow, false); err != nil {
 			t.Fatal(err)
 		}
 		result := <-reply
@@ -671,7 +671,7 @@ func TestPendingApprovalEndsWithoutGrant(t *testing.T) {
 			if token := listener.awaitApproval(response, p); token != "" || listener.pending != nil || listener.grant != nil {
 				t.Fatal("ended request remained pending or received a grant")
 			}
-			if err := listener.approve(p.info.ID, true); err == nil {
+			if err := listener.approve(p.info.ID, true, false); err == nil {
 				t.Fatal("accepted consent after the request ended")
 			}
 			if end == "timeout" && response.Code != http.StatusRequestTimeout {

@@ -36,12 +36,13 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
-	launchURL, _, stop, err := viewer.StartDesktop(ctx)
+	launchURL, desktop, stop, err := viewer.StartDesktop(ctx)
 	if err != nil {
 		slog.Error("无法启动本机页面", "error", err)
 		os.Exit(1)
 	}
 	defer stop()
+	desktop.StartSharingIfConfigured()
 	fmt.Printf("请在本机支持 WebRTC 和 H.264 的浏览器中打开：\n%s\n请保留此终端，按 Ctrl+C 可退出邻桌并停止共享。\n", launchURL)
 	if os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "" {
 		page, err := openBrowser(ctx, launchURL)

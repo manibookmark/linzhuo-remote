@@ -7,9 +7,9 @@ import (
 
 // burstPacer smooths large single-frame RTP bursts (especially 1080p/1440p IDR
 // keyframes of 60-150 packets) so they do not overwhelm Wi-Fi router queues.
-// Small P-frames (<= freeBurst packets) pass through with zero added latency.
+// Small P-frames pass through without waiting.
 type burstPacer struct {
-	freeBurst int
+	firstWait int // packet number at which to space the first chunk
 	chunkSize int
 	interval  time.Duration
 
@@ -19,17 +19,49 @@ type burstPacer struct {
 }
 
 func newBurstPacer(wired bool) *burstPacer {
+	p := &burstPacer{}
+	p.configure(wired, false)
+	return p
+}
+
+func (p *burstPacer) configure(wired, smoothWiFi bool) {
 	if wired {
-		// Gigabit Ethernet absorbs normal P-frames without queueing, but large
-		// 1440p/4K IDR bursts (>48 packets / ~55 KB) can still overflow UDP
-		// receive buffers on older or software-decoding controllers.
-		return &burstPacer{freeBurst: 48, chunkSize: 24, interval: 500 * time.Microsecond}
+		p.firstWait, p.chunkSize, p.interval = 72, 24, 500*time.Microsecond
+		return
 	}
-	return &burstPacer{
-		freeBurst: 16,
-		chunkSize: 10,
-		interval:  time.Millisecond,
+	p.firstWait, p.chunkSize, p.interval = 26, 10, time.Millisecond
+	if smoothWiFi {
+		// A ~10-packet P-frame otherwise hits the AP in a single burst. Space
+		// it after four packets; keep the same chunk rate for large IDRs.
+		p.firstWait = 5
 	}
+}
+
+const bufferReportLifetime = 8 * time.Second // normally one report every 2.4–3s
+
+type bufferPacingReport struct {
+	at     time.Time
+	ms     int
+	smooth bool
+}
+
+func (r *bufferPacingReport) fresh(now time.Time) bool {
+	return r != nil && now.Sub(r.at) < bufferReportLifetime
+}
+
+// Require two distinct high reports. Keep smoothing until the reported delay
+// falls below 40ms, or feedback expires. An old viewer only supplies actual
+// delay; newer viewers also report the minimum due to network conditions.
+func nextBufferPacing(prev *bufferPacingReport, now time.Time, actual, minimum int) *bufferPacingReport {
+	if actual < 0 {
+		return nil
+	}
+	delay := actual
+	if minimum >= 0 {
+		delay = min(delay, minimum)
+	}
+	smooth := prev.fresh(now) && ((delay >= 80 && prev.ms >= 80) || (prev.smooth && delay >= 40))
+	return &bufferPacingReport{at: now, ms: delay, smooth: smooth}
 }
 
 func (p *burstPacer) close() {
@@ -41,12 +73,12 @@ func (p *burstPacer) close() {
 // pace waits briefly between chunks of a large burst, then records the packet.
 func (p *burstPacer) pace(ctx context.Context, marker bool) error {
 	now := time.Now()
-	if p.lastTick.IsZero() || now.Sub(p.lastTick) >= 4*time.Millisecond {
+	if p.burstPkts == 0 || now.Sub(p.lastTick) >= 4*time.Millisecond {
 		p.burstPkts = 0
 		p.lastTick = now
 	}
 	p.burstPkts++
-	if p.burstPkts > p.freeBurst && (p.burstPkts-p.freeBurst)%p.chunkSize == 0 {
+	if p.burstPkts >= p.firstWait && (p.burstPkts-p.firstWait)%p.chunkSize == 0 {
 		elapsed := now.Sub(p.lastTick)
 		if wait := p.interval - elapsed; wait > 0 {
 			if p.timer == nil {

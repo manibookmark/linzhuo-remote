@@ -62,6 +62,22 @@ func TestNativeHardwareCaptureKeepsFullDisplay(t *testing.T) {
 	}
 }
 
+func TestWindowsAMFCaptureForcesPeriodicIDR(t *testing.T) {
+	cfg := Config{Display: "0", Width: 1920, Height: 1080, FPS: 60, BitrateKbps: 8000}
+	candidates := encoderCandidates("windows")["h264_amf"]
+	if len(candidates) == 0 {
+		t.Fatal("Windows AMF capture has no candidates")
+	}
+	for _, encoder := range candidates {
+		args := strings.Join(ffmpegArgs("windows", cfg, encoder, "127.0.0.1:50000"), " ")
+		for _, option := range []string{"-force_key_frames expr:if(isnan(prev_forced_t),1,gte(t-prev_forced_t,2))", "-forced_idr 1"} {
+			if !strings.Contains(args, option) {
+				t.Errorf("AMF capture (GDI=%t) missing %q", encoder.useGDI, option)
+			}
+		}
+	}
+}
+
 func TestDarwinAVFoundationPixelFormatFallback(t *testing.T) {
 	cfg := Config{Display: "0", Width: 1920, Height: 1080, FPS: 30, BitrateKbps: 10000, H264Level: 42, H264Profile: "high"}
 	vt := encoderSettings{name: "h264_videotoolbox", options: []string{"-realtime", "1", "-allow_sw", "1"}}

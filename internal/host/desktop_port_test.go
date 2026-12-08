@@ -50,7 +50,7 @@ func TestDesktopPortPreference(t *testing.T) {
 			t.Fatalf("saved port = %d, want %d", got, want)
 		}
 	}
-	path, err := desktopPortPath()
+	path, err := desktopPreferencePath("listen-port")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,6 +60,27 @@ func TestDesktopPortPreference(t *testing.T) {
 		}
 		if got := loadDesktopPort(); got != DefaultPort {
 			t.Fatalf("invalid stored port %q resulted in %d", invalid, got)
+		}
+	}
+}
+
+func TestShareOnLaunchPreference(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("AppData", dir)
+	t.Setenv("HOME", dir)
+	if loadShareOnLaunch() {
+		t.Fatal("sharing on launch must default to off")
+	}
+	for _, tc := range []struct {
+		stored string
+		want   bool
+	}{{"true\n", true}, {"false\n", false}, {"damaged", false}} {
+		if err := saveDesktopPreference("share-on-launch", tc.stored); err != nil {
+			t.Fatal(err)
+		}
+		if got := loadShareOnLaunch(); got != tc.want {
+			t.Fatalf("setting %q resulted in %v", tc.stored, got)
 		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"time"
 
@@ -32,9 +33,11 @@ type PortalSession struct {
 	conn          *dbus.Conn
 	desktop       dbus.BusObject
 	owner         string
+	version       uint32 // RemoteDesktop interface version
 	path          dbus.ObjectPath
 	signals       chan *dbus.Signal
 	eis           *eisInput
+	clipboard     portalClipboard
 	NodeID        uint32
 	Serial        uint64
 	Width, Height int // compositor coordinates for absolute input
@@ -59,6 +62,7 @@ func OpenPortal(ctx context.Context) (*PortalSession, error) {
 				s.Close()
 				return
 			}
+			s.handleClipboardSignal(sig)
 		}
 	}()
 	return s, nil
@@ -107,7 +111,22 @@ func (s *PortalSession) open(ctx context.Context) error {
 	if !s.path.IsValid() || s.path == "/" {
 		return errors.New("桌面门户未返回有效会话")
 	}
-	if _, err = s.request(ctx, remoteDesktop+".SelectDevices", options{"types": dbus.MakeVariant(keyboardAndPointer)}, s.path); err != nil {
+	var version dbus.Variant
+	if s.desktop.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, remoteDesktop, "version").Store(&version) == nil {
+		s.version, _ = version.Value().(uint32)
+	}
+	devicesOpts := options{"types": dbus.MakeVariant(keyboardAndPointer)}
+	restorePath := ""
+	if s.version >= 2 {
+		restorePath = portalRestorePath()
+		if restorePath != "" {
+			devicesOpts["persist_mode"] = dbus.MakeVariant(uint32(2))
+			if token := takePortalRestoreToken(restorePath); token != "" {
+				devicesOpts["restore_token"] = dbus.MakeVariant(token)
+			}
+		}
+	}
+	if _, err = s.request(ctx, remoteDesktop+".SelectDevices", devicesOpts, s.path); err != nil {
 		return err
 	}
 	sources := options{"types": dbus.MakeVariant(uint32(1)), "multiple": dbus.MakeVariant(false)}
@@ -120,6 +139,7 @@ func (s *PortalSession) open(ctx context.Context) error {
 	if _, err = s.request(ctx, screenCast+".SelectSources", sources, s.path); err != nil {
 		return err
 	}
+	clipboardRequested := s.requestClipboard(ctx)
 	grants, err := s.request(ctx, remoteDesktop+".Start", options{}, s.path, "")
 	if err != nil {
 		return err
@@ -128,6 +148,13 @@ func (s *PortalSession) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if token, _ := grants["restore_token"].Value().(string); restorePath != "" && token != "" {
+		if err := savePortalRestoreToken(restorePath, token); err != nil {
+			log.Printf("[portal] 无法保存系统共享授权，下次开启被控时可能需要重新确认：%v", err)
+		}
+	}
+	clipboardGranted, _ := grants["clipboard_enabled"].Value().(bool)
+	s.clipboard.enabled = clipboardRequested && clipboardGranted
 	return s.openEIS(ctx, mapping)
 }
 
@@ -174,6 +201,9 @@ func (s *PortalSession) request(ctx context.Context, method string, opts options
 				return nil, errors.New("桌面共享授权已结束")
 			}
 			if sig.Sender != s.owner || sig.Name != requestResponse || sig.Path != handle {
+				// The compositor may announce the initial clipboard formats
+				// before the RemoteDesktop.Start response reaches us.
+				s.handleClipboardSignal(sig)
 				continue
 			}
 			if len(sig.Body) != 2 {

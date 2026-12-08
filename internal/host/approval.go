@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -21,17 +22,19 @@ const (
 )
 
 type ApprovalRequest struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Address string `json:"address"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Address     string `json:"address"`
+	CanRemember bool   `json:"canRemember,omitempty"`
 }
 
 type pendingApproval struct {
-	info     ApprovalRequest
-	source   netip.Addr
-	deadline time.Time
-	canceled <-chan struct{}
-	result   chan approvalResult
+	info        ApprovalRequest
+	source      netip.Addr
+	fingerprint string
+	deadline    time.Time
+	canceled    <-chan struct{}
+	result      chan approvalResult
 }
 
 type approvalResult struct {
@@ -40,15 +43,22 @@ type approvalResult struct {
 }
 
 type approvalGrant struct {
-	requestID string
-	token     string
-	source    netip.Addr
-	expires   time.Time
+	requestID             string
+	token                 string
+	source                netip.Addr
+	expires               time.Time
+	rememberedFingerprint string
 }
 
 // validGrant is called with the host mutex held.
 func (h *host) validGrant(source netip.Addr, token string) bool {
-	return h.grant != nil && h.grant.source == source && time.Now().Before(h.grant.expires) && tokenEqual(token, h.grant.token)
+	return h.grant != nil && h.grant.source == source && tokenEqual(token, h.grant.token) && h.liveGrant()
+}
+
+func (h *host) liveGrant() bool {
+	g := h.grant
+	return g != nil && time.Now().Before(g.expires) &&
+		(g.rememberedFingerprint == "" || h.options.remembered.contains(g.rememberedFingerprint))
 }
 
 // issueGrant is called with the host mutex held.
@@ -81,7 +91,7 @@ func (p *pendingApproval) valid() bool {
 	}
 }
 
-func (h *host) approve(id string, allow bool) error {
+func (h *host) approve(id string, allow, remember bool) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	pending := h.pending
@@ -89,10 +99,20 @@ func (h *host) approve(id string, allow bool) error {
 		return errors.New("该连接请求已失效，请让主控设备重新发起请求")
 	}
 	var result approvalResult
+	if remember && (!allow || !pending.info.CanRemember) {
+		return errors.New("此请求无法记住设备，请选择仅允许本次或拒绝")
+	}
 	if allow {
 		var err error
 		if result.token, err = h.issueGrant(id, pending.source); err != nil {
 			return err
+		}
+		if remember {
+			if err := h.options.remembered.add(pending.fingerprint); err != nil {
+				h.grant = nil
+				return fmt.Errorf("无法记住设备，可选择仅允许本次：%w", err)
+			}
+			h.grant.rememberedFingerprint = pending.fingerprint
 		}
 	}
 	h.pending = nil
@@ -134,15 +154,22 @@ func (h *host) requestApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var token string
+	var fingerprint string
 	if h.options.confirmRequests {
-		if (h.pending != nil && h.pending.valid()) || (h.grant != nil && time.Now().Before(h.grant.expires)) {
+		if (h.pending != nil && h.pending.valid()) || h.liveGrant() {
 			h.mu.Unlock()
 			signaling.Error(w, http.StatusConflict, "对方设备正在处理另一项连接")
 			return
 		}
+		if h.options.remembered != "" {
+			fingerprint = requestDeviceFingerprint(r)
+		}
+	}
+	if h.options.confirmRequests && !h.options.remembered.contains(fingerprint) {
 		pending := &pendingApproval{
-			info:   ApprovalRequest{ID: requestID, Name: request.Name, Address: source.String()},
-			source: source, deadline: time.Now().Add(approvalWait), canceled: r.Context().Done(),
+			info:        ApprovalRequest{ID: requestID, Name: request.Name, Address: source.String(), CanRemember: validDeviceFingerprint(fingerprint)},
+			fingerprint: fingerprint,
+			source:      source, deadline: time.Now().Add(approvalWait), canceled: r.Context().Done(),
 			result: make(chan approvalResult, 1),
 		}
 		h.pending = pending
@@ -154,6 +181,9 @@ func (h *host) requestApproval(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var err error
 		token, err = h.issueGrant(requestID, source)
+		if err == nil {
+			h.grant.rememberedFingerprint = fingerprint
+		}
 		h.mu.Unlock()
 		if err != nil {
 			signaling.Error(w, http.StatusInternalServerError, err.Error())

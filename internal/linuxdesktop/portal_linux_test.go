@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 // Exercise the actual D-Bus wire formats and Unix FD transfer on a private
 // bus. These tests never open a real desktop picker or send real input.
 func TestPortalSession(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	daemon, err := exec.LookPath("dbus-daemon")
 	if err != nil {
 		t.Skip("requires dbus-daemon")
@@ -44,7 +47,14 @@ func TestPortalSession(t *testing.T) {
 	}
 	defer srv.Close()
 	const session = dbus.ObjectPath("/org/freedesktop/portal/desktop/session/test")
-	verdict := make(chan uint32, 1)
+	type response struct {
+		code  uint32
+		token string
+	}
+	verdict := make(chan response, 1)
+	deviceOptions := make(chan options, 1)
+	var version atomic.Uint32
+	version.Store(2)
 	started := make(chan struct{}, 1)
 	optsOK := make(chan bool, 2)
 	export := func(iface string, methods map[string]any) {
@@ -69,7 +79,11 @@ func TestPortalSession(t *testing.T) {
 		{42, options{"size": dbus.MakeVariant(size), "pipewire-serial": dbus.MakeVariant(uint64(123))}},
 	})}
 	input := make(chan bool, 1)
+	checkClipboard := clipboardPortalFixture(t, srv, session, export)
 	export("org.freedesktop.DBus.Properties", map[string]any{"Get": func(iface, prop string) (dbus.Variant, *dbus.Error) {
+		if iface == remoteDesktop && prop == "version" {
+			return dbus.MakeVariant(version.Load()), nil
+		}
 		return dbus.MakeVariant(uint32(3)), nil
 	}})
 	export(remoteDesktop, map[string]any{
@@ -77,14 +91,29 @@ func TestPortalSession(t *testing.T) {
 			return reply(opts, 0, options{"session_handle": dbus.MakeVariant(string(session))})
 		},
 		"SelectDevices": func(path dbus.ObjectPath, opts options) (dbus.ObjectPath, *dbus.Error) {
+			deviceOptions <- opts
 			optsOK <- path == session && opts["types"].Value() == keyboardAndPointer
 			return reply(opts, 0, options{})
 		},
 		"Start": func(path dbus.ObjectPath, parent string, opts options) (dbus.ObjectPath, *dbus.Error) {
 			started <- struct{}{}
 			select {
-			case code := <-verdict:
-				return reply(opts, code, results)
+			case resp := <-verdict:
+				grant := maps.Clone(results)
+				grant["clipboard_enabled"] = dbus.MakeVariant(version.Load() >= 2)
+				if resp.code == 0 && version.Load() >= 2 {
+					// GNOME can announce the existing selection before Start returns.
+					if err := srv.Emit(portalPath, clipboardPortal+".SelectionOwnerChanged", path, options{
+						"mime_types":       dbus.MakeVariant([]string{"image/png", "text/plain;charset=UTF-8"}),
+						"session_is_owner": dbus.MakeVariant(false),
+					}); err != nil {
+						return "/", dbus.MakeFailedError(err)
+					}
+				}
+				if resp.token != "" {
+					grant["restore_token"] = dbus.MakeVariant(resp.token)
+				}
+				return reply(opts, resp.code, grant)
 			case <-ctx.Done():
 				return "/", dbus.MakeFailedError(ctx.Err())
 			}
@@ -104,7 +133,8 @@ func TestPortalSession(t *testing.T) {
 	}
 	export(screenCast, map[string]any{
 		"SelectSources": func(path dbus.ObjectPath, opts options) (dbus.ObjectPath, *dbus.Error) {
-			optsOK <- path == session && opts["types"].Value() == uint32(1) && opts["multiple"].Value() == false
+			optsOK <- path == session && opts["types"].Value() == uint32(1) && opts["multiple"].Value() == false &&
+				opts["restore_token"].Value() == nil && opts["persist_mode"].Value() == nil
 			return reply(opts, 0, options{})
 		},
 		"OpenPipeWireRemote": func(path dbus.ObjectPath, opts options) (dbus.UnixFD, *dbus.Error) { return dbus.UnixFD(fd.Fd()), nil },
@@ -113,16 +143,25 @@ func TestPortalSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name    string
-		verdict uint32
-	}{{"approved", 0}, {"denied", 1}} {
+		name     string
+		version  uint32
+		previous string
+		response response
+	}{
+		{"approved", 2, "", response{0, "first"}},
+		{"restored", 2, "first", response{0, "second"}},
+		{"denied", 2, "second", response{1, "invalid"}},
+		{"approved once", 2, "", response{0, ""}},
+		{"legacy", 1, "", response{0, ""}},
+	} {
 		if !t.Run(tc.name, func(t *testing.T) {
-			verdict <- tc.verdict
+			version.Store(tc.version)
+			verdict <- tc.response
 			s, err := OpenPortal(ctx)
-			if tc.verdict != 0 && (s != nil || err == nil) {
+			if tc.response.code != 0 && (s != nil || err == nil) {
 				t.Fatal("accepted denied session")
 			}
-			if tc.verdict == 0 && err != nil {
+			if tc.response.code == 0 && err != nil {
 				t.Fatal(err)
 			}
 			select {
@@ -133,10 +172,33 @@ func TestPortalSession(t *testing.T) {
 			if !<-optsOK || !<-optsOK {
 				t.Fatal("incorrect permission request")
 			}
+			opts := <-deviceOptions
+			token, sent := opts["restore_token"].Value().(string)
+			mode, persistent := opts["persist_mode"].Value().(uint32)
+			if token != tc.previous || sent != (tc.previous != "") || persistent != (tc.version >= 2) || (persistent && mode != 2) {
+				t.Errorf("unexpected persistence options: %v", opts)
+			}
+			saved, readErr := os.ReadFile(portalRestorePath())
+			if tc.response.code == 0 && tc.response.token != "" {
+				if readErr != nil || string(saved) != tc.response.token {
+					t.Error("missing rotated restore token", readErr)
+				}
+				if info, err := os.Stat(portalRestorePath()); err != nil || info.Mode().Perm() != 0600 {
+					t.Error("token must be private to the current user")
+				}
+			} else if !errors.Is(readErr, os.ErrNotExist) {
+				t.Error("unexpected persisted token", readErr)
+			}
 			if s == nil {
 				return
 			}
 			defer s.Close()
+			if s.ClipboardEnabled() != (tc.version >= 2) {
+				t.Fatalf("clipboard enabled = %v", s.ClipboardEnabled())
+			}
+			if tc.name == "approved" {
+				checkClipboard(t, ctx, s)
+			}
 			if s.Width != 1920 || s.Height != 1080 || s.Serial != 123 {
 				t.Fatalf("invalid stream geometry or serial: %dx%d #%d", s.Width, s.Height, s.Serial)
 			}
@@ -145,6 +207,9 @@ func TestPortalSession(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer remote.Close()
+			if _, err := remote.Seek(0, io.SeekStart); err != nil {
+				t.Fatal(err)
+			}
 			data, err := io.ReadAll(remote)
 			if err != nil || string(data) != "test remote" {
 				t.Fatal("failed to transfer remote FD", err)
@@ -178,6 +243,6 @@ func TestPortalSession(t *testing.T) {
 		if err := <-done; !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancel picker: %v", err)
 		}
-		verdict <- 1
+		verdict <- response{code: 1}
 	})
 }

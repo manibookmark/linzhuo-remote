@@ -9,6 +9,7 @@ import (
 	"net"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -86,9 +87,11 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 	defer beginLowLatencyTimer()()
 	WakeDisplay()
 
-	buildOrder := func(cfg Config) []encoderSettings {
+	buildOrder := func(cfg Config, target DXGIOutputInfo) []encoderSettings {
 		var ddaOrder, gdiOrder []encoderSettings
-		for _, name := range encoderOrder(runtime.GOOS, cfg.Encoder) {
+		names := encoderOrder(runtime.GOOS, cfg.Encoder)
+		lastDXGIEncoder.Load().prefer(names, cfg.FFmpeg, target)
+		for _, name := range names {
 			if !available[name] {
 				continue
 			}
@@ -121,7 +124,7 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 		return append(ddaOrder, gdiOrder...)
 	}
 
-	if len(buildOrder(config)) == 0 {
+	if len(buildOrder(config, DXGIOutputInfo{})) == 0 {
 		return fmt.Errorf("FFmpeg has no usable H.264 encoder for %s (requested %s)", runtime.GOOS, config.Encoder)
 	}
 	var failures []error
@@ -158,6 +161,7 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 		}
 
 		iterConfig := config
+		var encoderTarget DXGIOutputInfo
 		if runtime.GOOS == "windows" {
 			target, ok := resolveDXGITarget(config.Display)
 			if !ok && !config.VDDAttached && fallbackLease == nil {
@@ -173,6 +177,9 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 				}
 			}
 			if ok {
+				if config.Encoder == "auto" && target.Attached && !target.Software && targetDesktop == "" {
+					encoderTarget = target
+				}
 				iterConfig.nativeSize = canCaptureAtNativeSizeForOutput(iterConfig, target, true)
 				iterConfig.dxgiVendorID = target.VendorID
 				if target.AdapterIndex > 0 {
@@ -196,7 +203,7 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 				slog.Warn("no active DXGI output enumerated before capture", "desktop", targetDesktop, "dxgi", formatDXGISummary(EnumerateDXGIAdapters()))
 			}
 		}
-		order := buildOrder(iterConfig)
+		order := buildOrder(iterConfig, encoderTarget)
 
 		// When running as LocalSystem, watch for desktop transitions
 		// (Winlogon <-> Default for lock-screen unlock or UAC prompts) and
@@ -257,6 +264,9 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 				started, err = stream(iterCtx, iterConfig, encoder, targetDesktop, write)
 			}
 			if ctx.Err() != nil {
+				if started && encoderTarget.Attached && !encoder.useGDI && encoder.name != "libx264" {
+					lastDXGIEncoder.Store(&dxgiEncoderChoice{config.FFmpeg, encoderTarget, encoder.name})
+				}
 				iterCancel()
 				if watchDone != nil {
 					<-watchDone
@@ -431,12 +441,32 @@ func (c *Config) normalize() error {
 }
 
 var (
-	encoderCacheMu sync.Mutex
-	encoderCache   = map[string]map[string]bool{}
+	encoderCacheMu  sync.Mutex
+	encoderCache    = map[string]map[string]bool{}
+	lastDXGIEncoder atomic.Pointer[dxgiEncoderChoice]
 	// cudaScaleBroken remembers that GPU scaling failed on this machine so
 	// later restarts go straight to the working pipeline.
 	cudaScaleBroken atomic.Bool
 )
+
+// Remember the hardware encoder that delivered desktop video before a normal
+// stop or reconfiguration. Leave the first probe and all fallbacks intact on
+// hybrid systems where the encoding GPU can differ from the display GPU.
+type dxgiEncoderChoice struct {
+	ffmpeg string
+	target DXGIOutputInfo
+	name   string
+}
+
+func (choice *dxgiEncoderChoice) prefer(names []string, ffmpeg string, target DXGIOutputInfo) {
+	if choice == nil || !target.Attached || choice.target != target || choice.ffmpeg != ffmpeg {
+		return
+	}
+	if i := slices.Index(names, choice.name); i > 0 {
+		copy(names[1:i+1], names[:i])
+		names[0] = choice.name
+	}
+}
 
 // listEncodersCached runs `ffmpeg -encoders` once per FFmpeg binary so
 // reconnects and adaptive bitrate restarts do not pay the probe cost again.

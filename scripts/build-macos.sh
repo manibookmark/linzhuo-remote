@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${VERSION:-0.9.3}"
+VERSION="${VERSION:-0.9.4}"
 PUBLIC_KEY="${PUBLIC_KEY:-}"
 MANIFEST_URL="${MANIFEST_URL:-https://yl.zj-ai.cn/linzhuo/updates/darwin-universal.json}"
 MACOS_ADHOC_BUILD="${MACOS_ADHOC_BUILD:-0}"
@@ -213,7 +213,7 @@ cat > "$DMG_STAGE/首次打开说明.txt" <<'EOF'
 
 3. 权限与兼容说明：
    - 用 Mac 控制 Windows、Mac 或 Linux 时，如系统询问是否允许邻桌访问本地网络，请点「允许」。
-     在「附近设备」选择目标；连接 Linux v0.9.1 或更新版本的桌面时，请机主在 Linux 共享页面确认本次请求。
+     两端均升级到 v0.9.4 后，在「附近设备」点选 Ubuntu，首次由机主点「允许并记住」，以后直接点选即可连接。
      在 Mac 上仅作为主控时可跳过屏幕录制和辅助功能授权。
    - 当被控端（让其他电脑控这台 Mac）：按应用「设置 → macOS 被控权限」引导，
      勾选「屏幕录制」和「辅助功能」；macOS 12.0-12.2 会自动兼容降级为 AVFoundation 抓屏（系统声音共享需 macOS 13.0+）。

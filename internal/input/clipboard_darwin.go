@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 const (
@@ -73,7 +72,7 @@ func (*Controller) ClipboardRead(ctx context.Context) (string, error) {
 
 // ClipboardWrite writes UTF-8 plain text into NSPasteboard.
 func (*Controller) ClipboardWrite(ctx context.Context, text string) error {
-	normalized, err := validateMacClipboardText(text)
+	normalized, err := normalizeClipboardText(text)
 	if err != nil {
 		return err
 	}
@@ -86,7 +85,7 @@ func (*Controller) ClipboardWrite(ctx context.Context, text string) error {
 
 // ClipboardPaste writes text to NSPasteboard and posts Command+V.
 func (c *Controller) ClipboardPaste(ctx context.Context, text string) error {
-	normalized, err := validateMacClipboardText(text)
+	normalized, err := normalizeClipboardText(text)
 	if err != nil {
 		return err
 	}
@@ -240,16 +239,6 @@ func acquireMacClipboard(ctx context.Context) error {
 }
 
 func releaseMacClipboard() { <-macClipboardGate }
-
-func validateMacClipboardText(text string) (string, error) {
-	if len(text) > MaxClipboardBytes {
-		return "", errClipboardTooLarge
-	}
-	if !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
-		return "", errClipboardInvalid
-	}
-	return clipboardNewlines.Replace(text), nil
-}
 
 func validateMacClipboardPaths(paths []string) ([]string, error) {
 	if len(paths) == 0 {

@@ -21,6 +21,7 @@ import (
 )
 
 func TestDesktopHostAPI(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	launch, _, stop, err := StartDesktop(ctx)
@@ -57,9 +58,16 @@ func TestDesktopHostAPI(t *testing.T) {
 		{name: "unauthorized owner link", method: http.MethodPost, path: "owner-link", requestOrigin: origin, body: "{}", want: http.StatusForbidden},
 		{name: "malformed owner link", method: http.MethodPost, path: "owner-link", capability: key, requestOrigin: origin, body: `{"invite":"invalid"}`, want: http.StatusBadRequest},
 		{name: "unauthorized approve", method: http.MethodPost, path: "approve", requestOrigin: origin, body: `{"id":"some-id","allow":true}`, want: http.StatusForbidden},
+		{name: "anonymous startup setting", method: http.MethodPost, path: "share-on-launch", requestOrigin: origin, body: `{"enabled":true}`, want: http.StatusForbidden},
+		{name: "missing startup setting", method: http.MethodPost, path: "share-on-launch", capability: key, requestOrigin: origin, body: "{}", want: http.StatusBadRequest},
+		{name: "enable on next launch", method: http.MethodPost, path: "share-on-launch", capability: key, requestOrigin: origin, body: `{"enabled":true}`, want: http.StatusOK},
+		{name: "disable on next launch", method: http.MethodPost, path: "share-on-launch", capability: key, requestOrigin: origin, body: `{"enabled":false}`, want: http.StatusOK},
 		{name: "detached approve", method: http.MethodPost, path: "approve", capability: key, requestOrigin: origin, body: `{"id":"some-id","allow":false}`, want: http.StatusConflict},
 	}
 	for _, tc := range tests {
+		if tc.path == "share-on-launch" && runtime.GOOS != "linux" {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			request, err := http.NewRequestWithContext(ctx, tc.method, origin+"/api/host/"+tc.path, strings.NewReader(tc.body))
 			if err != nil {
@@ -94,6 +102,9 @@ func TestDesktopHostAPI(t *testing.T) {
 				}
 				if tc.path == "stop" && (status.Invite != "" || status.State != "idle" && status.State != "stopping") {
 					t.Fatalf("desktop stop did not revoke the visible invite: %+v", status)
+				}
+				if tc.path == "share-on-launch" && (status.State != "idle" || status.ShareOnLaunch != (tc.body == `{"enabled":true}`)) {
+					t.Fatal("changing the next launch preference affected current sharing or returned an incorrect value")
 				}
 			}
 		})

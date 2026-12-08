@@ -72,8 +72,10 @@ func requestConnection(ctx context.Context, peer pairing.Invite, name string) (s
 		return "", err
 	}
 	request.Header.Set("Content-Type", "application/json")
+	tlsConfig := peer.TLSConfig()
+	tlsConfig.GetClientCertificate = discoveryClientCertificate
 	transport := &http.Transport{
-		DialContext: (&net.Dialer{Timeout: 4 * time.Second}).DialContext, TLSClientConfig: peer.TLSConfig(),
+		DialContext: (&net.Dialer{Timeout: 4 * time.Second}).DialContext, TLSClientConfig: tlsConfig,
 		TLSHandshakeTimeout: 4 * time.Second, DisableKeepAlives: true,
 	}
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -114,7 +116,7 @@ func requestConnection(ctx context.Context, peer pairing.Invite, name string) (s
 			return invite.String(), nil
 		}
 	case http.StatusForbidden:
-		return "", errors.New("对方未授权此请求，请使用机主提供的配对链接")
+		return "", errors.New("对方未允许本次连接，可稍后从附近设备重新请求。")
 	case http.StatusConflict:
 		return "", errors.New("对方设备正在处理另一项连接，请稍后重试")
 	case http.StatusRequestTimeout:

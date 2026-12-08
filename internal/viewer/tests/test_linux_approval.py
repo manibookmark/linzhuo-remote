@@ -17,7 +17,7 @@ class LinuxApprovalTest(unittest.TestCase):
         with sync_playwright() as driver:
             browser = driver.chromium.launch(channel=os.getenv("LINZHUO_TEST_BROWSER"))
             try:
-                for action in ("allow", "reject", "withdraw", "expired"):
+                for action in ("allow", "reject", "withdraw", "expired", "remember", "once"):
                     with self.subTest(action=action):
                         page = browser.new_page()
                         try:
@@ -29,10 +29,11 @@ class LinuxApprovalTest(unittest.TestCase):
 
     def check_request(self, page, action):
         decisions = []
+        forgotten = []
         status = {
             "available": True, "name": "Linux", "state": "waiting", "devices": [],
-            "listenPort": 48731, "invite": "lanremote://test",
-            "request": {"id": "pending", "name": "Mac", "address": "192.0.2.10"},
+            "platform": "linux", "listenPort": 48731, "invite": "lanremote://test",
+            "request": {"id": "pending", "name": "Mac", "address": "192.0.2.10", "canRemember": action in ("remember", "once")},
         }
 
         def respond(route):
@@ -42,10 +43,14 @@ class LinuxApprovalTest(unittest.TestCase):
                 self.assertEqual(req.headers.get("x-lanremote-desktop"), "test-share-key")
                 if path == "/api/host/approve" and req.method == "POST":
                     decisions.append(req.post_data_json)
+                    status["rememberedControllers"] = int(req.post_data_json.get("remember", False))
                     status["request"] = None
                     if action == "expired":
                         route.fulfill(status=409, json={"error": "该连接请求已失效，请让主控设备重新发起请求"})
                         return
+                elif path == "/api/host/forget-controllers" and req.method == "POST":
+                    forgotten.append(req.post_data_json)
+                    status["rememberedControllers"] = 0
                 elif path != "/api/host/status" or req.method != "GET":
                     route.abort()
                     return
@@ -74,8 +79,21 @@ class LinuxApprovalTest(unittest.TestCase):
             return
 
         allow = action != "reject"
-        page.locator("#allow-request" if allow else "#reject-request").click()
+        primary = page.locator("#allow-request")
+        if action in ("remember", "once"):
+            expect(primary).to_have_text("允许并记住")
+            expect(page.locator("#allow-once")).to_be_visible()
+        else:
+            expect(primary).to_have_text("允许本次连接")
+            expect(page.locator("#allow-once")).to_be_hidden()
+        page.locator("#allow-once" if action == "once" else "#allow-request" if allow else "#reject-request").click()
         expect(page.locator("#incoming")).to_be_hidden()
-        feedback = {"allow": "已允许 Mac", "reject": "已拒绝 Mac", "expired": "该连接请求已失效"}
+        feedback = {"allow": "已允许 Mac", "once": "已允许 Mac", "remember": "已允许并记住 Mac", "reject": "已拒绝 Mac", "expired": "该连接请求已失效"}
         expect(page.locator("#request-feedback")).to_contain_text(feedback[action])
-        self.assertEqual(decisions, [{"id": "pending", "allow": allow}])
+        expected = {"id": "pending", "allow": allow}
+        if action == "remember":
+            expected["remember"] = True
+            page.locator("#forget-controllers").click()
+            expect(page.locator("#forget-controllers")).to_be_hidden()
+            self.assertEqual(forgotten, [{}])
+        self.assertEqual(decisions, [expected])

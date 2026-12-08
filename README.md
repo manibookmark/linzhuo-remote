@@ -32,7 +32,7 @@
 
 1. 从 [邻桌官网](https://lz.zj-ai.cn/) 或 [GitHub Releases](https://github.com/manibookmark/linzhuo-remote/releases) 下载 `Linzhuo-*-windows-x64-setup.exe`（或免安装绿色单文件 `Linzhuo-*-windows-x64.exe`）。
 2. 两台电脑接入同一局域网并打开「邻桌」；首次运行如系统尚无 FFmpeg，应用会自动联网下载并校验轻量版视频组件（约 39 MB），就绪后即可纯离线局域网远控。
-3. 在被控机上点击「开启被控」，然后在主控机的「附近设备」点选目标电脑。普通 Windows 或 macOS 桌面可直接连接。Linux v0.9.1 的普通用户桌面会提示机主允许或拒绝本次请求。Windows 无人值守服务和 Linux v0.9.0 使用机主分享的配对链接。
+3. 在被控机上点击「开启被控」，然后在主控机的「附近设备」点选目标电脑。两端均升级到 v0.9.4 后，Ubuntu 机主第一次可点「允许并记住」，以后同一台电脑从「附近设备」点选即可直接连接。Windows 无人值守服务使用机主分享的配对链接。
 
 Windows 无人值守服务在局域网地址不变时，原配对链接可在电脑重启后继续使用。地址变更或服务证书到期时，从被控机复制新链接。要撤销已分享的服务链接，请在设置中卸载并重新安装无人值守服务。
 
@@ -51,7 +51,7 @@ macOS v0.9.3 使用邻桌项目固定的自签证书。从旧的临时签名版�
 
 在 Linux 上控制其他电脑，只需邻桌和支持 WebRTC、H.264 的桌面浏览器。要让别人控制本机，还需要已登录的图形桌面及对应的采集组件。主控与被控都在普通用户会话中运行。
 
-Ubuntu 主控可以在首页右上角「键鼠设置」切换映射。默认情况下，Ubuntu 控制 Mac 时按 `Super+C` 对应 Mac 的 `Command+C`。Mac 或 Windows 控制 Ubuntu 时，在普通应用里用 `Ctrl+C/V`，在 GNOME 终端里用 `Ctrl+Shift+C/V` 复制或粘贴。Linux 被控端把这些按键交给远端应用，使用 Ubuntu 自己的剪贴板。[GNOME 终端快捷键](https://help.gnome.org/gnome-terminal/txt-copy-paste.html)
+Ubuntu 主控可以在首页右上角「键鼠设置」切换映射。默认情况下，Ubuntu 控制 Mac 时按 Super+C 对应 Mac 的 ⌘C。Mac 控制 Ubuntu 时，在远程文本编辑器中用 Ctrl+C 把所选文本复制回 Mac，用 Ctrl+V 粘贴刚在 Mac 复制的文本；选择「快捷键习惯映射」后，对应按键是 ⌘C 和 ⌘V。双向剪贴板支持中文和多行纯文本，每次最多 60 KiB。Wayland 需要系统门户授权剪贴板，X11 需要 xclip 和 XFIXES。GNOME 终端的 Ctrl+Shift+C/V 使用 Ubuntu 本机剪贴板。[GNOME 终端快捷键](https://help.gnome.org/gnome-terminal/txt-copy-paste.html)
 
 | 桌面会话 | 本机作为被控端的条件 |
 | --- | --- |
@@ -63,7 +63,7 @@ Ubuntu 主控可以在首页右上角「键鼠设置」切换映射。默认情�
 
 **选择安装包**
 
-Ubuntu 用户可以直接下载 [x86-64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-amd64.deb) 或 [ARM64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-arm64.deb)。也可在[完整下载列表](https://yl.zj-ai.cn/linzhuo/)中选择对应架构和格式。
+Ubuntu 用户可以直接下载 [x86-64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-amd64.deb) 或 [ARM64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-arm64.deb)。也可在[完整下载列表](https://yl.zj-ai.cn/linzhuo/)中选择对应架构和格式。
 
 **Ubuntu 26.04 LTS 桌面版**默认使用 GNOME 50 与 Wayland。在下载目录运行下面的命令即可安装邻桌。APT 默认会一并安装屏幕共享所需的 GStreamer、PipeWire 插件和 H.264 编码器。部分组件来自 Ubuntu 的 `universe` 软件源。只用主控功能时，可在安装命令中加入 `--no-install-recommends`。[Ubuntu 26.04 LTS 发行说明](https://documentation.ubuntu.com/release-notes/26.04/summary-for-lts-users/)
 
@@ -71,7 +71,7 @@ Ubuntu 用户可以直接下载 [x86-64 DEB](https://yl.zj-ai.cn/linzhuo/downloa
 sudo apt install ./Linzhuo-*-linux-$(dpkg --print-architecture).deb
 ```
 
-启动「邻桌」后，主控端可在「附近设备」选择电脑，或直接粘贴配对链接。要共享这台 Ubuntu 电脑，点击「开启被控」，在 GNOME 弹窗中选择显示器并允许远程交互。保留本机页面，收到附近设备的连接请求时点击「允许」，也可把配对链接交给主控端。需要回传系统声音时，再安装 `ffmpeg` 和 `pulseaudio-utils`。
+首次共享 Ubuntu 时，点击「开启被控」，在 GNOME 系统弹窗里选择屏幕并允许远程交互。若系统提供记忆选项，可让它记住本次选择。要在以后打开邻桌时自动共享，可勾选「启动邻桌时开启被控」。系统权限被撤销或桌面门户要求重新授权时，需在 Ubuntu 本机确认。需要回传系统声音时，可安装 ffmpeg 和 pulseaudio-utils。
 
 如果 Firefox 提示缺少 WebRTC H.264 解码能力，请联网让 Firefox 完成 OpenH264 组件下载，在「附加组件和主题 → 插件」中确认组件已启用，再重新连接。纯内网部署可提前完成这一步。[Mozilla OpenH264 说明](https://support.mozilla.org/en-US/kb/open-h264-plugin-firefox)
 
@@ -80,7 +80,7 @@ GNOME 高分屏可保留原有缩放。邻桌通过系统桌面门户将键鼠�
 | 系统或硬件 | 选包与安装方式 |
 | --- | --- |
 | Ubuntu、Debian、Linux Mint、deepin、使用 APT 的银河麒麟版本、openKylin | 使用与系统架构一致的 `.deb`。例如在下载目录运行 `sudo apt install ./Linzhuo-*-linux-amd64.deb`。 |
-| 统信 UOS V20 专业版 1070（x86-64） | 推荐下载 [amd64 便携包](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.2-linux-amd64.tar.gz)，解压后进入目录，以普通用户运行 `./linzhuo`。该系统的默认签名验证会拒绝安装邻桌 0.9.0 的 DEB。 |
+| 统信 UOS V20 专业版 1070（x86-64） | 推荐下载 [amd64 便携包](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-amd64.tar.gz)，解压后进入目录，以普通用户运行 `./linzhuo`。该系统的默认签名验证会拒绝安装邻桌 0.9.0 的 DEB。 |
 | Fedora、RHEL、Rocky Linux、AlmaLinux、openEuler、使用 RPM 的麒麟版本 | 使用对应架构的 `.rpm`。例如 `sudo dnf install ./Linzhuo-*-linux-amd64.rpm`；openSUSE 可用 `zypper install`。 |
 | Arch、Manjaro、Alpine 及其他发行版；希望免安装的用户 | 解压对应架构的 `.tar.gz`，在解压目录运行 `./linzhuo`。 |
 
@@ -96,8 +96,8 @@ sudo apt install gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-b
 **首次连接**
 
 1. 从应用菜单启动「邻桌」，或在终端运行 `linzhuo`。启动器打开本机浏览器；也可以复制终端显示的完整本机地址。
-2. 自 v0.9.1 起，Linux 桌面支持在「附近设备」里选择已开启被控的电脑。要让 Mac 找到 Linux，请在 Linux 上用普通桌面用户打开邻桌，点击「开启被控」并保留页面。Mac 点选设备后，在 Linux 页面点「允许」。Linux 要查找 Mac 时，只需在 Mac 上开启被控，然后在 Linux 页面选择该 Mac。
-3. Linux v0.9.0、命令行被控端或无法接收局域网广播时，可继续使用配对链接。在被控机复制 `lanremote://` 链接，在主控机粘贴即可连接。Linux 上点击「暂停被控」或在启动终端按 `Ctrl+C` 即可停止共享并使链接失效。关闭浏览器标签页后，终端中的程序会继续运行。Linux 被控端暂未集成跨机剪贴板、文件传输、远程麦克风或在线升级。
+2. 在同一局域网的 Mac 上打开「附近设备」，点击已开启被控的 Ubuntu。两端使用 v0.9.4 或更新版本时，第一次在 Ubuntu 页面点击「允许并记住」。下次再点设备名就能连，重启后也一样。若只想开放这一次，可选择仅允许本次。旧版主控仍可逐次确认。
+3. 要撤销记住的授权，在 Ubuntu 的共享设置中点击「清除已记住的设备」。要停止当前共享，点击「暂停被控」。如果网络阻止局域网广播，仍可使用本次共享的配对链接。Linux 被控端支持双向纯文本剪贴板，文件传输、远程麦克风和在线升级暂未集成。
 
 Linux v0.9.2 可在页面顶部打开「本机日志」，查看摘要或原始日志，并导出为文本文件。
 
@@ -181,7 +181,7 @@ go build ./cmd/lanremote
   ```
 - **构建 macOS 通用版**。默认使用钥匙串中的 Developer ID Application 证书。将下面的团队 ID 替换为发布团队的实际值，后续版本沿用同一团队。
   ```bash
-  MACOS_TEAM_ID=YOURTEAMID VERSION=0.9.3 bash scripts/build-macos.sh
+  MACOS_TEAM_ID=YOURTEAMID VERSION=0.9.4 bash scripts/build-macos.sh
   ```
   GitHub Actions 读取仓库变量 `MACOS_TEAM_ID`。将含证书与私钥的加密 P12 文件编码为 Base64，存为仓库密钥 `MACOS_CERTIFICATE_P12_BASE64`，将 P12 密码存为 `MACOS_CERTIFICATE_PASSWORD`。
 
@@ -192,7 +192,7 @@ go build ./cmd/lanremote
   本机可用同一张证书测试两个版本。先将证书和私钥导入构建钥匙串，再运行
   ```bash
   export MACOS_SIGNING_MODE=project MACOS_PROJECT_CERT_SHA1=你的证书指纹
-  VERSION=0.9.3 bash scripts/build-macos.sh
+  VERSION=0.9.4 bash scripts/build-macos.sh
   VERSION=0.9.4 bash scripts/build-macos.sh
   ```
   未设置 `PUBLIC_KEY` 的本机试验包写入 `dist/trial-macos/`。把第一版安装到「应用程序」，授予屏幕录制和辅助功能权限，再用第二版覆盖同一路径。重新连接后分别检查能否看到画面和控制键鼠。构建时提供 `PUBLIC_KEY` 即可启用官网在线升级并输出到 `dist/`。独立试验更新源可通过 `MANIFEST_URL` 和对应的 `PUBLIC_KEY` 指定。

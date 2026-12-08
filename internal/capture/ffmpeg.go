@@ -31,6 +31,9 @@ func encoderCandidates(platform string) map[string][]encoderSettings {
 		}}
 		amf := encoderSettings{name: "h264_amf", options: []string{
 			"-usage", "ultralowlatency", "-quality", "speed", "-async_depth", "1",
+			// Some AMF drivers emit only the initial IDR with -g alone. A forced I
+			// frame with forced_idr also carries the SPS/PPS needed after packet loss.
+			"-force_key_frames", "expr:if(isnan(prev_forced_t),1,gte(t-prev_forced_t,2))", "-forced_idr", "1",
 		}}
 		nvencGPU := nvenc
 		nvencGPU.gpuFrames = true

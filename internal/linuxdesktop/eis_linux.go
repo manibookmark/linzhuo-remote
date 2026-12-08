@@ -28,14 +28,7 @@ type eisInput struct {
 }
 
 func (s *PortalSession) openEIS(ctx context.Context, mapping string) error {
-	if mapping == "" {
-		return nil
-	}
-	var version dbus.Variant
-	if err := s.desktop.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, remoteDesktop, "version").Store(&version); err != nil {
-		return ctx.Err()
-	}
-	if v, _ := version.Value().(uint32); v < 2 {
+	if mapping == "" || s.version < 2 {
 		return nil
 	}
 	python, err := exec.LookPath("python3")

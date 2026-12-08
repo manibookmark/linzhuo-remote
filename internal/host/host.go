@@ -41,7 +41,8 @@ type Options struct {
 	Encoder string
 
 	approvals       bool
-	confirmRequests bool // Require local consent for each discovery grant on a Linux desktop.
+	confirmRequests bool // Linux requires local consent for unrecognized controllers.
+	remembered      rememberedDevices
 	serviceMode     bool
 	requireInvite   bool
 	restrictedHost  bool // Linux exposes screen sharing without LAN management or file endpoints.
@@ -226,6 +227,9 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 		server.WriteTimeout = 30 * time.Second
 	}
 	server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}
+	if runtime.GOOS == "linux" && options.confirmRequests && !options.requireInvite {
+		server.TLSConfig.ClientAuth = tls.RequestClientCert
+	}
 	shutdownDone := make(chan struct{})
 	go func() {
 		defer close(shutdownDone)

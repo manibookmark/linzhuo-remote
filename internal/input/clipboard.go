@@ -22,14 +22,22 @@ var (
 	clipboardNewlines     = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 )
 
-func encodeWinClipboard(text string) ([]uint16, error) {
+func normalizeClipboardText(text string) (string, error) {
 	if len(text) > MaxClipboardBytes {
-		return nil, errClipboardTooLarge
+		return "", errClipboardTooLarge
 	}
 	if !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
-		return nil, errClipboardInvalid
+		return "", errClipboardInvalid
 	}
-	native := strings.ReplaceAll(clipboardNewlines.Replace(text), "\n", "\r\n")
+	return clipboardNewlines.Replace(text), nil
+}
+
+func encodeWinClipboard(text string) ([]uint16, error) {
+	text, err := normalizeClipboardText(text)
+	if err != nil {
+		return nil, err
+	}
+	native := strings.ReplaceAll(text, "\n", "\r\n")
 	return append(utf16.Encode([]rune(native)), 0), nil
 }
 
