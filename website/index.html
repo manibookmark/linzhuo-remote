@@ -13,7 +13,7 @@
   <link rel="canonical" href="https://lz.zj-ai.cn/">
   <link rel="icon" type="image/png" href="./assets/linzhuo-app-icon.png?v=offline1">
   <link rel="stylesheet" href="./styles.css?v=0.9.7">
-  <script src="./platforms.js?v=0.9.7" defer></script>
+  <script src="./platforms.js?v=0.9.7-online2" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到正文</a>
@@ -189,7 +189,7 @@
                     <span>127.0.0.1</span>
                   </div>
                   <div class="mock-terminal">
-                    <p class="mock-term-line"><span class="prompt">$</span> sudo apt install ./Linzhuo-0.9.7-linux-amd64.deb</p>
+                    <p class="mock-term-line"><span class="prompt">$</span> sudo bash ./linzhuo-linux-install.sh</p>
                     <p class="mock-term-line"><span class="prompt">$</span> linzhuo</p>
                     <p class="mock-term-out">已启动本机服务，正在打开浏览器主控页…</p>
                     <p class="mock-term-out">附近设备发现已就绪（UDP 48732）· 端口 48731</p>
@@ -359,20 +359,22 @@
               <p class="platform-release">桌面版 v0.9.7 · DEB / RPM / 便携包 · 5 种 CPU 架构</p>
               <p>主控界面在本机浏览器打开，被控端支持 X11 与具备 RemoteDesktop / ScreenCast 门户的 Wayland 桌面。在 Ubuntu 允许并记住常用主控后，可从「附近设备」重连，也可在两端复制、粘贴纯文本。</p>
               <div class="platform-actions">
-                <a class="btn-primary" id="linux-primary-cta" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.7-linux-amd64.deb">下载 Ubuntu / Debian（amd64 DEB）<span aria-hidden="true">↓</span></a>
+                <a class="btn-primary" id="linux-primary-cta" href="https://yl.zj-ai.cn/linzhuo/downloads/linzhuo-linux-install.sh">下载 Ubuntu / Debian 联网安装脚本 <span aria-hidden="true">↓</span></a>
                 <div class="secondary-links">
+                  <a href="#linux-packages">其他发行版与架构</a>
                   <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.7-linux-amd64.tar.gz">统信 UOS 推荐（amd64 便携包）</a>
                   <a href="https://yl.zj-ai.cn/linzhuo/downloads/SHA256SUMS.txt">SHA-256 校验清单</a>
                 </div>
               </div>
             </div>
             <dl class="platform-facts">
+              <div><dt>联网安装与更新</dt><dd>Ubuntu 24.04 / 26.04、Debian 13 的 amd64 和 arm64 电脑可用同一脚本。在下载目录运行 <code>sudo bash ./linzhuo-linux-install.sh</code>，脚本会按系统和架构安装，并通过邻桌签名 APT 仓库接收更新。已安装官方 DEB（含 v0.9.5 离线版）的电脑可直接运行此脚本，原位升级。</dd></div>
               <div><dt>按发行版选包</dt><dd>Ubuntu、Debian、银河麒麟桌面 V10 选 <strong>DEB</strong>；Fedora、RHEL、openEuler 选 <strong>RPM</strong>；统信 UOS V20 1070（默认签名策略拒绝 DEB）及免安装场景选 <strong>tar.gz 便携包</strong>。</dd></div>
               <div><dt>安装与启动</dt><dd>下载目录运行 <code>sudo apt install ./Linzhuo-0.9.7-linux-amd64.deb</code> 或 <code>sudo dnf install ./Linzhuo-0.9.7-linux-amd64.rpm</code>；便携包解压后普通用户运行 <code>./linzhuo</code>。</dd></div>
               <div><dt>架构确认</dt><dd>终端运行 <code>uname -m</code> 核对 CPU 架构，APT 系统也可用 <code>dpkg --print-architecture</code>。</dd></div>
             </dl>
 
-            <div class="linux-matrix">
+            <div class="linux-matrix" id="linux-packages">
               <div class="table-scroll">
                 <table class="data-table">
                   <caption>全部 5 种 CPU 架构与 3 种打包格式（v0.9.7）</caption>
@@ -697,7 +699,7 @@
             <p>Mac 版从 v0.9.3 起使用固定的项目自签证书，应用内更新不再主动清除「屏幕录制」和「辅助功能」授权。从旧版首次升级时，系统可能仍会要求重新授权。</p>
             <p>Windows 10 / 11 与 macOS 可点击顶栏新版本提示升级。Windows 7 SP1 兼容版从 2026.12.10 版起会自动检查更新，默认询问是否下载并重启。在「帮助」中勾选「空闲时自动安装更新」后，远控结束且本机共享已暂停时会自动安装并重启。</p>
             <p>Mac 通过 Wi-Fi 控制 Windows 时，邻桌会根据接收缓冲调整发包节奏。AMD 硬件编码定期发送关键帧，帮助画面在丢包后恢复。</p><p>Ubuntu 可在首次接入时选择「允许并记住」。Wayland 被控端会在编码前限制帧率，减少旧笔记本处理多余帧的开销。Mac 与 Ubuntu 之间支持双向复制中文及多行纯文本。</p>
-            <p>Linux 退出旧版后安装同架构、同格式新包，便携版解压到新目录启动；Android 使用同签名新版 APK 覆盖安装即可。</p>
+            <p>通过联网脚本安装的 Ubuntu 和 Debian 电脑默认通过签名 APT 仓库自动更新。手动安装的 Linux 版可退出后安装同架构、同格式的新包，便携版解压到新目录启动。Android 使用同签名新版 APK 覆盖安装即可。</p>
           </div>
         </div>
 

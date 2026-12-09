@@ -1,7 +1,6 @@
 const header = document.getElementById("site-header");
 const heroCta = document.getElementById("hero-primary-cta");
 const heroMetaRelease = document.getElementById("hero-meta-release");
-const linuxPrimaryCta = document.getElementById("linux-primary-cta");
 const platformList = document.querySelector(".platform-tabs");
 const platformTabs = platformList ? Array.from(platformList.querySelectorAll("a")) : [];
 const platformPanels = platformTabs.map(tab => document.getElementById(tab.hash.slice(1)));
@@ -17,13 +16,15 @@ function syncHeaderScroll() {
   header.classList.toggle("is-scrolled", window.scrollY > 12);
 }
 
-function normalizeLinuxArch(raw) {
+function normalizeLinuxArch(raw, bits) {
   const value = (raw || "").toLowerCase();
+  if (bits === "32") return null;
   if (/loongarch64|loong64/.test(value)) return "loong64";
-  if (/aarch64|arm64|\barm\b/.test(value)) return "arm64";
-  if (/mips64el|mips64le|mips64/.test(value)) return "mips64le";
+  if (/aarch64|arm64/.test(value) || (value === "arm" && bits === "64")) return "arm64";
+  if (/mips64el|mips64le/.test(value)) return "mips64le";
   if (/riscv64/.test(value)) return "riscv64";
-  return "amd64";
+  if (/x86_64|amd64|\bx64\b/.test(value) || (value === "x86" && bits === "64")) return "amd64";
+  return null;
 }
 
 function detectLinuxPackage(ua) {
@@ -33,7 +34,8 @@ function detectLinuxPackage(ua) {
   if (/\b(?:UOS|UnionTech|Arch|Manjaro|Alpine)\b/i.test(ua)) {
     return { ext: "tar.gz", label: "便携包" };
   }
-  return { ext: "deb", label: "DEB" };
+  if (/\b(?:Deepin|Kylin|Mint)\b/i.test(ua)) return { ext: "deb", label: "DEB" };
+  return null;
 }
 
 function detectEnvironment() {
@@ -62,20 +64,24 @@ function detectEnvironment() {
   return {
     os,
     linuxArch: normalizeLinuxArch(combined),
-    linuxPkg: detectLinuxPackage(ua)
+    linuxPkg: detectLinuxPackage(ua),
+    linuxOnline: /\b(?:Ubuntu[ /-]+(?:24\.04|26\.04)|Debian[ /-]+13)\b/i.test(ua)
+      && !/Mint|Deepin|Kylin|UnionTech|UOS/i.test(ua)
   };
 }
 
 function configureDownloadsForEnv(env) {
-  const linuxHref = `${DOWNLOAD_BASE}Linzhuo-${DESKTOP_VERSION}-linux-${env.linuxArch}.${env.linuxPkg.ext}`;
-  const linuxLabel = `下载 Linux 版（${env.linuxArch} ${env.linuxPkg.label}）`;
-
-  if (linuxPrimaryCta && env.os === "linux") {
-    linuxPrimaryCta.href = linuxHref;
-    linuxPrimaryCta.innerHTML = `${linuxLabel} <span aria-hidden="true">↓</span>`;
-  }
-
   if (!heroCta) return;
+  let linux = { label: "选择 Linux 安装方式", href: "#linux",
+    meta: "Ubuntu 24.04 / 26.04、Debian 13 可联网安装 · 其他发行版可按架构选包" };
+  if (env.linuxOnline && ["amd64", "arm64"].includes(env.linuxArch)) {
+    linux = { label: "下载 Linux 联网安装脚本", href: DOWNLOAD_BASE + "linzhuo-linux-install.sh",
+      meta: `Ubuntu 24.04 / 26.04、Debian 13 · ${env.linuxArch} · APT 自动更新` };
+  } else if (env.linuxPkg && env.linuxArch) {
+    linux = { label: `下载 Linux 版（${env.linuxArch} ${env.linuxPkg.label}）`,
+      href: `${DOWNLOAD_BASE}Linzhuo-${DESKTOP_VERSION}-linux-${env.linuxArch}.${env.linuxPkg.ext}`,
+      meta: `已识别 Linux（${env.linuxArch}）· 桌面版 v${DESKTOP_VERSION}` };
+  }
   const presets = {
     windows: {
       label: "下载 Windows 联网安装器",
@@ -87,11 +93,7 @@ function configureDownloadsForEnv(env) {
       href: `${DOWNLOAD_BASE}Linzhuo-${MACOS_VERSION}-macos-universal.dmg`,
       meta: `已识别 macOS · Apple 芯片与 Intel 通用（v${MACOS_VERSION}）· MIT 开源`
     },
-    linux: {
-      label: linuxLabel,
-      href: linuxHref,
-      meta: `已识别 Linux（${env.linuxArch}）· 桌面版 v${DESKTOP_VERSION} · MIT 开源`
-    },
+    linux,
     android: {
       label: "下载 Android APK",
       href: ANDROID_APK_URL,
@@ -213,10 +215,10 @@ configureDownloadsForEnv(detectedEnv);
 
 // Refine Linux architecture asynchronously when Client Hints API is available
 if (detectedEnv.os === "linux" && typeof navigator.userAgentData?.getHighEntropyValues === "function") {
-  navigator.userAgentData.getHighEntropyValues(["architecture"]).then(hints => {
+  navigator.userAgentData.getHighEntropyValues(["architecture", "bitness"]).then(hints => {
     if (!hints?.architecture) return;
-    const refined = normalizeLinuxArch(hints.architecture);
-    if (refined !== detectedEnv.linuxArch) {
+    const refined = normalizeLinuxArch(hints.architecture, hints.bitness);
+    if ((refined || hints.bitness === "32") && refined !== detectedEnv.linuxArch) {
       detectedEnv.linuxArch = refined;
       configureDownloadsForEnv(detectedEnv);
     }

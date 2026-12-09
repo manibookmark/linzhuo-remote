@@ -1,0 +1,12 @@
+[Unit]
+Description=Retry APT publication after delayed release assets and renew repository signatures
+
+[Timer]
+OnBootSec=2min
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+Unit=linzhuo-apt-refresh.service
+
+[Install]
+WantedBy=timers.target
