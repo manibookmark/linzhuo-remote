@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${VERSION:-0.9.4}"
+VERSION="${VERSION:-0.9.5}"
 PUBLIC_KEY="${PUBLIC_KEY:-}"
 MANIFEST_URL="${MANIFEST_URL:-https://yl.zj-ai.cn/linzhuo/updates/darwin-universal.json}"
 MACOS_ADHOC_BUILD="${MACOS_ADHOC_BUILD:-0}"

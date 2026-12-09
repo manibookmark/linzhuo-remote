@@ -63,7 +63,7 @@ Ubuntu 主控可以在首页右上角「键鼠设置」切换映射。默认情�
 
 **选择安装包**
 
-Ubuntu 用户可以直接下载 [x86-64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-amd64.deb) 或 [ARM64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-arm64.deb)。也可在[完整下载列表](https://yl.zj-ai.cn/linzhuo/)中选择对应架构和格式。
+Ubuntu 用户可以直接下载 [x86-64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.5-linux-amd64.deb) 或 [ARM64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.5-linux-arm64.deb)。也可在[完整下载列表](https://yl.zj-ai.cn/linzhuo/)中选择对应架构和格式。
 
 **Ubuntu 26.04 LTS 桌面版**默认使用 GNOME 50 与 Wayland。在下载目录运行下面的命令即可安装邻桌。APT 默认会一并安装屏幕共享所需的 GStreamer、PipeWire 插件和 H.264 编码器。部分组件来自 Ubuntu 的 `universe` 软件源。只用主控功能时，可在安装命令中加入 `--no-install-recommends`。[Ubuntu 26.04 LTS 发行说明](https://documentation.ubuntu.com/release-notes/26.04/summary-for-lts-users/)
 
@@ -80,7 +80,7 @@ GNOME 高分屏可保留原有缩放。邻桌通过系统桌面门户将键鼠�
 | 系统或硬件 | 选包与安装方式 |
 | --- | --- |
 | Ubuntu、Debian、Linux Mint、deepin、使用 APT 的银河麒麟版本、openKylin | 使用与系统架构一致的 `.deb`。例如在下载目录运行 `sudo apt install ./Linzhuo-*-linux-amd64.deb`。 |
-| 统信 UOS V20 专业版 1070（x86-64） | 推荐下载 [amd64 便携包](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.4-linux-amd64.tar.gz)，解压后进入目录，以普通用户运行 `./linzhuo`。该系统的默认签名验证会拒绝安装邻桌 0.9.0 的 DEB。 |
+| 统信 UOS V20 专业版 1070（x86-64） | 推荐下载 [amd64 便携包](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.5-linux-amd64.tar.gz)，解压后进入目录，以普通用户运行 `./linzhuo`。该系统的默认签名验证会拒绝安装邻桌 0.9.0 的 DEB。 |
 | Fedora、RHEL、Rocky Linux、AlmaLinux、openEuler、使用 RPM 的麒麟版本 | 使用对应架构的 `.rpm`。例如 `sudo dnf install ./Linzhuo-*-linux-amd64.rpm`；openSUSE 可用 `zypper install`。 |
 | Arch、Manjaro、Alpine 及其他发行版；希望免安装的用户 | 解压对应架构的 `.tar.gz`，在解压目录运行 `./linzhuo`。 |
 
@@ -181,7 +181,7 @@ go build ./cmd/lanremote
   ```
 - **构建 macOS 通用版**。默认使用钥匙串中的 Developer ID Application 证书。将下面的团队 ID 替换为发布团队的实际值，后续版本沿用同一团队。
   ```bash
-  MACOS_TEAM_ID=YOURTEAMID VERSION=0.9.4 bash scripts/build-macos.sh
+  MACOS_TEAM_ID=YOURTEAMID VERSION=0.9.5 bash scripts/build-macos.sh
   ```
   GitHub Actions 读取仓库变量 `MACOS_TEAM_ID`。将含证书与私钥的加密 P12 文件编码为 Base64，存为仓库密钥 `MACOS_CERTIFICATE_P12_BASE64`，将 P12 密码存为 `MACOS_CERTIFICATE_PASSWORD`。
 
@@ -192,8 +192,8 @@ go build ./cmd/lanremote
   本机可用同一张证书测试两个版本。先将证书和私钥导入构建钥匙串，再运行
   ```bash
   export MACOS_SIGNING_MODE=project MACOS_PROJECT_CERT_SHA1=你的证书指纹
-  VERSION=0.9.4 bash scripts/build-macos.sh
-  VERSION=0.9.4 bash scripts/build-macos.sh
+  VERSION=0.9.5 bash scripts/build-macos.sh
+  VERSION=0.9.5 bash scripts/build-macos.sh
   ```
   未设置 `PUBLIC_KEY` 的本机试验包写入 `dist/trial-macos/`。把第一版安装到「应用程序」，授予屏幕录制和辅助功能权限，再用第二版覆盖同一路径。重新连接后分别检查能否看到画面和控制键鼠。构建时提供 `PUBLIC_KEY` 即可启用官网在线升级并输出到 `dist/`。独立试验更新源可通过 `MANIFEST_URL` 和对应的 `PUBLIC_KEY` 指定。
 - **构建 Linux 开发包**（Bash、Go、GNU tar 与 gzip）。在仓库根目录运行；默认构建宿主机架构的便携包。安装 nFPM 后加 `--native` 可同时生成带应用菜单入口的 DEB 和 RPM。产物写入 `dist/`，可用 `OUT_DIR` 指定目录。

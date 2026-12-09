@@ -27,6 +27,17 @@ func AudioAvailable() bool { return true }
 
 // StreamAudio captures the default Windows playback endpoint and emits Opus RTP.
 func StreamAudio(parent context.Context, ffmpeg string, write func([]byte) error) error {
+	defer beginLowLatencyTimer()()
+	err := streamWindowsAudio(parent, ffmpeg, write, true)
+	// Older user-supplied FFmpeg builds lack the WAV demuxer's max_size option.
+	if err != nil && parent.Err() == nil && isUnsupportedWavMaxSize(err) {
+		slog.Info("using raw loopback PCM with older FFmpeg")
+		return streamWindowsAudio(parent, ffmpeg, write, false)
+	}
+	return err
+}
+
+func streamWindowsAudio(parent context.Context, ffmpeg string, write func([]byte) error, framed bool) error {
 	if err := parent.Err(); err != nil {
 		return err
 	}
@@ -60,12 +71,19 @@ func StreamAudio(parent context.Context, ffmpeg string, write func([]byte) error
 	closeSocket := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer closeSocket()
 
-	args := []string{"-hide_banner", "-loglevel", "warning", "-nostdin", "-f", endpoint.format,
-		"-ar", strconv.Itoa(endpoint.rate), "-ac", strconv.Itoa(endpoint.channels),
+	args := []string{"-hide_banner", "-loglevel", "warning", "-nostdin", "-fflags", "nobuffer"}
+	if framed {
+		packetBytes := endpoint.rate / 50 * loopbackWaveFrameBytes(endpoint.format, endpoint.channels)
+		slog.Info("starting Windows system audio encoder", "input", "wav", "pcmPacketBytes", packetBytes, "opusFrameMs", 20)
+		args = append(args, "-f", "wav", "-ignore_length", "1", "-max_size", strconv.Itoa(packetBytes))
+	} else {
+		args = append(args, "-f", endpoint.format, "-ar", strconv.Itoa(endpoint.rate), "-ac", strconv.Itoa(endpoint.channels))
+	}
+	args = append(args,
 		"-probesize", "32", "-analyzeduration", "0", "-i", "pipe:0", "-ar", "48000", "-ac", "2",
 		"-c:a", "libopus", "-b:a", "96k", "-application", "lowdelay", "-frame_duration", "20",
 		"-flush_packets", "1", "-rtpflags", "skip_rtcp", "-payload_type", strconv.Itoa(audioPayloadType),
-		"-f", "rtp", fmt.Sprintf("rtp://%s?pkt_size=%d", conn.LocalAddr().String(), packetSize)}
+		"-f", "rtp", fmt.Sprintf("rtp://%s?pkt_size=%d", conn.LocalAddr().String(), packetSize))
 	cmd := ffmpegCommand(ctx, ffmpeg, args...)
 	var diagnostics diagnosticTail
 	cmd.Stderr = &diagnostics
@@ -92,7 +110,17 @@ func StreamAudio(parent context.Context, ffmpeg string, write func([]byte) error
 		transmit <- transmitAudio(ctx, conn, write)
 		cancel()
 	}()
-	readErr := endpoint.copyPCM(ctx, pipe)
+	var out io.Writer = pipe
+	var readErr error
+	if framed {
+		_, readErr = pipe.Write(loopbackWaveHeader(endpoint.rate, endpoint.channels, endpoint.format))
+		if endpoint.format[0] == 's' {
+			out = &floatPCMWriter{dst: pipe, sampleBytes: endpoint.frameBytes / endpoint.channels}
+		}
+	}
+	if readErr == nil {
+		readErr = endpoint.copyPCM(ctx, out)
+	}
 	cancel()
 	_ = pipe.Close()
 	processErr, transmitErr := <-process, <-transmit
@@ -245,7 +273,9 @@ func audioPCMFormat(wave *wca.WAVEFORMATEX) (string, error) {
 }
 
 func (a *audioEndpoint) copyPCM(ctx context.Context, output io.Writer) error {
-	ticker := time.NewTicker(8 * time.Millisecond)
+	// 5 ms divides the 20 ms Opus cadence evenly so silence keepalive packets do
+	// not alternate between 16 ms and 24 ms intervals in NetEq.
+	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
 	var pcm []byte
 	// WASAPI loopback emits zero packets when no host app plays sound. Feed
@@ -282,7 +312,10 @@ func (a *audioEndpoint) copyPCM(ctx context.Context, output io.Writer) error {
 			return err
 		}
 		if frames == 0 {
-			if !idle && now.Sub(lastPCM) >= 50*time.Millisecond {
+			// WASAPI shared-mode periods are ~10 ms; waiting 25 ms avoids inserting
+			// silence between active packets while preventing a 50+ ms gap that
+			// inflates WebRTC NetEq's audio jitter buffer when playback stops.
+			if !idle && now.Sub(lastPCM) >= 25*time.Millisecond {
 				idle = true
 				nextSilence = now
 			}

@@ -26,6 +26,15 @@ func AudioAvailable() bool {
 // StreamAudio captures macOS system playback via ScreenCaptureKit (excludesCurrentProcessAudio=true)
 // and streams low-latency 48 kHz stereo Opus RTP packets.
 func StreamAudio(parent context.Context, ffmpeg string, write func([]byte) error) error {
+	err := streamDarwinAudio(parent, ffmpeg, write, true)
+	if err != nil && parent.Err() == nil && isUnsupportedWavMaxSize(err) {
+		slog.Info("using raw loopback PCM with older FFmpeg on macOS")
+		return streamDarwinAudio(parent, ffmpeg, write, false)
+	}
+	return err
+}
+
+func streamDarwinAudio(parent context.Context, ffmpeg string, write func([]byte) error, framed bool) error {
 	if err := parent.Err(); err != nil {
 		return err
 	}
@@ -56,9 +65,14 @@ func StreamAudio(parent context.Context, ffmpeg string, write func([]byte) error
 	closeSCK := context.AfterFunc(ctx, func() { sck.Close() })
 	defer closeSCK()
 
-	args := []string{
-		"-hide_banner", "-loglevel", "warning", "-nostdin",
-		"-f", "f32le", "-ar", "48000", "-ac", "2",
+	args := []string{"-hide_banner", "-loglevel", "warning", "-nostdin", "-fflags", "nobuffer"}
+	if framed {
+		const packetBytes = (48000 / 50) * 8 // 20 ms stereo f32le
+		args = append(args, "-f", "wav", "-ignore_length", "1", "-max_size", strconv.Itoa(packetBytes))
+	} else {
+		args = append(args, "-f", "f32le", "-ar", "48000", "-ac", "2")
+	}
+	args = append(args,
 		"-probesize", "32", "-analyzeduration", "0",
 		"-i", "pipe:0",
 		"-ar", "48000", "-ac", "2",
@@ -66,7 +80,7 @@ func StreamAudio(parent context.Context, ffmpeg string, write func([]byte) error
 		"-flush_packets", "1", "-rtpflags", "skip_rtcp",
 		"-payload_type", strconv.Itoa(audioPayloadType),
 		"-f", "rtp", fmt.Sprintf("rtp://%s?pkt_size=%d", conn.LocalAddr().String(), packetSize),
-	}
+	)
 	cmd := ffmpegCommand(ctx, ffmpeg, args...)
 	var diagnostics diagnosticTail
 	cmd.Stderr = &diagnostics
@@ -95,12 +109,19 @@ func StreamAudio(parent context.Context, ffmpeg string, write func([]byte) error
 	// Pump SCK PCM into FFmpeg stdin while injecting 20 ms silence keepalive frames
 	// during quiet periods so WebRTC NetEq maintains a steady RTP clock.
 	var writeMu sync.Mutex
+	var readErr error
+	if framed {
+		_, readErr = pipe.Write(loopbackWaveHeader(48000, 2, "f32le"))
+	}
 	var lastRealPCM atomic.Int64
 	lastRealPCM.Store(time.Now().UnixNano())
 
 	keepaliveDone := make(chan struct{})
 	go func() {
 		defer close(keepaliveDone)
+		if readErr != nil {
+			return
+		}
 		silence := make([]byte, (48000/50)*8) // 20 ms stereo f32le
 		ticker := time.NewTicker(20 * time.Millisecond)
 		defer ticker.Stop()
@@ -109,7 +130,7 @@ func StreamAudio(parent context.Context, ffmpeg string, write func([]byte) error
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
-				if now.UnixNano()-lastRealPCM.Load() < int64(60*time.Millisecond) {
+				if now.UnixNano()-lastRealPCM.Load() < int64(25*time.Millisecond) {
 					continue
 				}
 				writeMu.Lock()
@@ -124,8 +145,7 @@ func StreamAudio(parent context.Context, ffmpeg string, write func([]byte) error
 	}()
 
 	buf := make([]byte, 32*1024)
-	var readErr error
-	for ctx.Err() == nil {
+	for readErr == nil && ctx.Err() == nil {
 		n, rErr := sck.reader.Read(buf)
 		if n > 0 {
 			lastRealPCM.Store(time.Now().UnixNano())

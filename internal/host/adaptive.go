@@ -16,14 +16,27 @@ import (
 // discard frames as stale or wait on a huge sequence gap, which shows up as a
 // frozen picture.
 type rtpRewriter struct {
-	started  bool
-	inSSRC   uint32
-	seqOff   uint16
-	tsOff    uint32
-	lastSeq  uint16
-	lastTS   uint32
-	lastWall time.Time
-	restarts int
+	started      bool
+	inSSRC       uint32
+	seqOff       uint16
+	tsOff        uint32
+	lastRawTS    uint32
+	lastSeq      uint16
+	lastTS       uint32
+	lastWall     time.Time
+	restarts     int
+	anchorFrames int
+	anchorOutTS  uint32
+	anchorWall   time.Time
+}
+
+func ticks90k(d time.Duration) uint32 {
+	if d <= 0 {
+		return 0
+	}
+	sec := uint64(d / time.Second)
+	rem := uint64(d % time.Second)
+	return uint32(sec*90000 + (rem*90)/uint64(time.Millisecond))
 }
 
 func (r *rtpRewriter) rewrite(packet []byte, now time.Time) {
@@ -33,6 +46,7 @@ func (r *rtpRewriter) rewrite(packet []byte, now time.Time) {
 	ssrc := binary.BigEndian.Uint32(packet[8:12])
 	seq := binary.BigEndian.Uint16(packet[2:4])
 	ts := binary.BigEndian.Uint32(packet[4:8])
+	newFrame := !r.started || ssrc != r.inSSRC || ts != r.lastRawTS
 	switch {
 	case !r.started:
 		r.started, r.inSSRC = true, ssrc
@@ -44,12 +58,43 @@ func (r *rtpRewriter) rewrite(packet []byte, now time.Time) {
 		if elapsed < time.Millisecond {
 			elapsed = time.Millisecond
 		}
-		r.tsOff = r.lastTS + uint32(elapsed.Milliseconds()*90) - ts
+		r.tsOff = r.lastTS + ticks90k(elapsed) - ts
+		r.anchorFrames = 3
+		r.anchorOutTS = ts + r.tsOff
+		r.anchorWall = now
+	case r.anchorFrames > 0 && newFrame:
+		// Hardware encoders such as Windows ddagrab + h264_amf can take ~60-80 ms
+		// to initialize and emit the first IDR, while ddagrab stamps subsequent
+		// frames with real capture time. If the new stream's timestamps jump ahead
+		// of elapsed wall time on the first steady-state frames, re-anchor so
+		// WebRTC's TimestampExtrapolator does not hold frames in the jitter buffer
+		// for minutes.
+		r.anchorFrames--
+		sinceAnchor := now.Sub(r.anchorWall)
+		if sinceAnchor > 5*time.Second {
+			r.anchorFrames = 0
+		} else {
+			if sinceAnchor < time.Millisecond {
+				sinceAnchor = time.Millisecond
+			}
+			expectedTS := r.anchorOutTS + ticks90k(sinceAnchor)
+			projOutTS := ts + r.tsOff
+			if int32(projOutTS-expectedTS) > 25*90 {
+				targetTS := expectedTS
+				if int32(targetTS-r.lastTS) < 90 {
+					targetTS = r.lastTS + 90
+				}
+				r.tsOff = targetTS - ts
+			}
+		}
 	}
 	outSeq, outTS := seq+r.seqOff, ts+r.tsOff
 	binary.BigEndian.PutUint16(packet[2:4], outSeq)
 	binary.BigEndian.PutUint32(packet[4:8], outTS)
-	r.lastSeq, r.lastTS, r.lastWall = outSeq, outTS, now
+	r.lastSeq, r.lastTS, r.lastRawTS = outSeq, outTS, ts
+	if newFrame {
+		r.lastWall = now
+	}
 }
 
 // bitrateLevels scale the preset bitrate cap. Level 0 is the full preset.

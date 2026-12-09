@@ -48,6 +48,21 @@ func TestLoopbackSession(t *testing.T) {
 	})
 }
 
+func assertRemoteTrack(t *testing.T, peer *webrtc.PeerConnection, track *webrtc.TrackRemote, wantGroup, wantID string) {
+	t.Helper()
+	if track.ID() != wantID || track.StreamID() != wantGroup {
+		t.Errorf("got track %q in group %q, want %q in %q", track.ID(), track.StreamID(), wantID, wantGroup)
+	}
+	ssrc := fmt.Sprintf("a=ssrc:%d ", track.SSRC())
+	msid := wantGroup + " " + wantID
+	answer := peer.RemoteDescription().SDP
+	for _, line := range []string{"a=msid:" + msid, ssrc + "msid:" + msid, ssrc + "mslabel:" + wantGroup, ssrc + "cname:lanremote"} {
+		if !strings.Contains(answer, "\r\n"+line+"\r\n") {
+			t.Errorf("signaled answer missing %q", line)
+		}
+	}
+}
+
 func testLoopbackSession(t *testing.T, options Options, closeViewer bool) {
 	approvals, requireInvite := options.approvals, options.requireInvite
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -162,8 +177,10 @@ func testLoopbackSession(t *testing.T, options Options, closeViewer bool) {
 		packet, _, err := track.ReadRTP()
 		if err == nil && len(packet.Payload) > 0 {
 			if track.Kind() == webrtc.RTPCodecTypeAudio {
+				assertRemoteTrack(t, peer, track, "lanremote-audio", "system-audio")
 				audioRTP <- packet.Payload[0]
 			} else {
+				assertRemoteTrack(t, peer, track, "lanremote", "desktop")
 				video <- packet.Payload[0]
 			}
 		}

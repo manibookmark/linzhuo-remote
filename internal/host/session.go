@@ -217,6 +217,9 @@ func (s *session) negotiate(parent context.Context, offer webrtc.SessionDescript
 		local := *pc.LocalDescription()
 		s.playoutDelayExt = videoExtMapID(local, playoutDelayURI)
 		s.logNegotiatedVideo(local)
+		if s.audioTrack != nil {
+			return separateSystemAudioStream(local, s.audioTrack)
+		}
 		return local, nil
 	case <-timer.C:
 		return empty, errors.New("ICE gathering timed out")

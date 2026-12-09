@@ -50,6 +50,64 @@ func TestRTPRewriterKeepsSequenceAcrossEncoderRestart(t *testing.T) {
 	}
 }
 
+func TestRTPRewriterCancelsEncoderStartupTimestampSkew(t *testing.T) {
+	var r rtpRewriter
+	now := time.Now()
+	for i := range 5 {
+		p := rtpPacket(111, uint16(100+i), 10_000+uint32(i)*1500)
+		r.rewrite(p, now.Add(time.Duration(i)*16667*time.Microsecond))
+	}
+
+	// Simulate an FFmpeg restart where ddagrab grabs frame 0 at startup, AMF
+	// takes ~70 ms to initialize and emit frame 0 (2 packets), and frame 1
+	// arrives 16.7 ms later with a raw RTP timestamp +86.7 ms ahead of frame 0.
+	restart := now.Add(350 * time.Millisecond)
+	f0a := rtpPacket(222, 500, 900_000)
+	f0b := rtpPacket(222, 501, 900_000)
+	r.rewrite(f0a, restart)
+	r.rewrite(f0b, restart.Add(time.Millisecond))
+	ts0a := binary.BigEndian.Uint32(f0a[4:8])
+	ts0b := binary.BigEndian.Uint32(f0b[4:8])
+	if ts0a != ts0b {
+		t.Fatalf("multi-packet restart frame split timestamps: %d vs %d", ts0a, ts0b)
+	}
+
+	// Frame 1 arrives 16.7 ms after frame 0 in wall time, but raw TS jumped by 86.7 ms (7800 ticks).
+	f1a := rtpPacket(222, 502, 900_000+7800)
+	f1b := rtpPacket(222, 503, 900_000+7800)
+	r.rewrite(f1a, restart.Add(16667*time.Microsecond))
+	r.rewrite(f1b, restart.Add(17667*time.Microsecond))
+	ts1a := binary.BigEndian.Uint32(f1a[4:8])
+	ts1b := binary.BigEndian.Uint32(f1b[4:8])
+	if ts1a != ts1b {
+		t.Fatalf("multi-packet calibrated frame split timestamps: %d vs %d", ts1a, ts1b)
+	}
+	// Frame 1 must track actual elapsed wall time (~1500 ticks), not +7800 ticks (+70 ms future skew).
+	if delta := int32(ts1a - ts0a); delta < 1300 || delta > 1700 {
+		t.Fatalf("re-anchored frame 1 delta = %d ticks (%.1f ms), want ~1500 ticks", delta, float64(delta)/90)
+	}
+
+	// Frame 2 arrives 16.7 ms after frame 1 with normal +1500 tick spacing and must stay aligned.
+	f2 := rtpPacket(222, 504, 900_000+7800+1500)
+	r.rewrite(f2, restart.Add(33334*time.Microsecond))
+	ts2 := binary.BigEndian.Uint32(f2[4:8])
+	if delta := int32(ts2 - ts1a); delta != 1500 {
+		t.Fatalf("steady frame 2 delta = %d ticks, want 1500", delta)
+	}
+
+	// A second rapid restart must also stay strictly monotonic without stacking skew.
+	restart2 := restart.Add(200 * time.Millisecond)
+	g0 := rtpPacket(333, 900, 100)
+	r.rewrite(g0, restart2)
+	g0ts := binary.BigEndian.Uint32(g0[4:8])
+	g1 := rtpPacket(333, 901, 100+7500)
+	r.rewrite(g1, restart2.Add(16667*time.Microsecond))
+	g1ts := binary.BigEndian.Uint32(g1[4:8])
+	if delta := int32(g1ts - g0ts); delta < 1300 || delta > 1700 {
+		t.Fatalf("second restart frame 1 delta = %d ticks, want ~1500", delta)
+	}
+}
+
 func TestBitrateControllerStepsDownOnLossAndRecovers(t *testing.T) {
 	start := time.Now()
 	c := newBitrateController(0, start)

@@ -38,6 +38,51 @@ func (s *session) negotiateAudio(offer webrtc.SessionDescription) {
 	go drainRTCP(sender)
 }
 
+// WebRTC receivers use the advertised MediaStream ID to group tracks for lip
+// sync. System audio can build a large playout buffer, so give it its own group
+// to keep the interactive desktop responsive across all host platforms. Pion
+// derives both CNAME and MSID from Track.StreamID. Change only the stream
+// associations in the gathered answer sent to the viewer, keeping Pion and
+// RTCP's CNAME intact.
+func separateSystemAudioStream(answer webrtc.SessionDescription, track *webrtc.TrackLocalStaticRTP) (webrtc.SessionDescription, error) {
+	desc, err := answer.Unmarshal()
+	if err != nil {
+		return webrtc.SessionDescription{}, err
+	}
+	stream := track.StreamID()
+	group := stream + "-audio"
+	oldMSID, newMSID := stream+" "+track.ID(), group+" "+track.ID()
+	for _, media := range desc.MediaDescriptions {
+		msid, _ := media.Attribute("msid")
+		if media.MediaName.Media != "audio" || media.MediaName.Port.Value == 0 || msid != oldMSID {
+			continue
+		}
+		// Unified Plan carries one outgoing track per media section. Keep the
+		// media-level and legacy SSRC-level stream associations consistent.
+		for i := range media.Attributes {
+			attr := &media.Attributes[i]
+			switch attr.Key {
+			case "msid":
+				attr.Value = newMSID
+			case "ssrc":
+				ssrc, value, _ := strings.Cut(attr.Value, " ")
+				switch value {
+				case "msid:" + oldMSID:
+					attr.Value = ssrc + " msid:" + newMSID
+				case "mslabel:" + stream:
+					attr.Value = ssrc + " mslabel:" + group
+				}
+			}
+		}
+		data, err := desc.Marshal()
+		if err != nil {
+			return webrtc.SessionDescription{}, err
+		}
+		return webrtc.SessionDescription{Type: answer.Type, SDP: string(data)}, nil
+	}
+	return answer, nil
+}
+
 func offersOpus(offer webrtc.SessionDescription) bool {
 	description, err := offer.Unmarshal()
 	if err != nil {
