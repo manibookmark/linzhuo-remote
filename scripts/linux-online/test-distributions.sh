@@ -76,8 +76,20 @@ install_online() {
 }
 
 echo "== Fresh installation ($mode) =="
+if [[ $(apt-config shell V APT::Periodic::Enable) == "V='0'" ]]; then
+    # Ubuntu container images deliberately disable all periodic APT jobs.
+    # First exercise that policy as shipped, then opt in for the upgrade test.
+    rc=0
+    bash ./linzhuo-linux-install.sh 2>&1 | tee image-policy.log || rc=${PIPESTATUS[0]}
+    test "$rc" = 2
+    grep -Fxq '  APT::Periodic::Enable=0' image-policy.log
+    test "$(apt-config shell V APT::Periodic::Enable)" = "V='0'"
+    test "$(dpkg-query -W -f='${db:Status-Status}' linzhuo)" = installed
+    echo 'APT::Periodic::Enable "1";' >/etc/apt/apt.conf.d/zz-qa-enable-periodic
+    test "$(apt-config shell V APT::Periodic::Enable)" = "V='1'"
+fi
 install_online
-release=$(python3 - "$VERSION_CODENAME" "$arch" <<'PY'
+release=$(/usr/bin/python3 - "$VERSION_CODENAME" "$arch" <<'PY'
 import sys
 import apt
 candidate = apt.Cache()["linzhuo"].candidate
@@ -119,7 +131,7 @@ echo '== Upgrade a previous official release unattended =='
 asset="Linzhuo-0.9.5-linux-$arch.deb"
 fetch "https://github.com/manibookmark/linzhuo-remote/releases/download/v0.9.5/$asset" "$asset"
 printf '%s  %s\n' "$old_sha" "$asset" | sha256sum -c -
-apt-get -y --allow-downgrades install "./$asset"
+dpkg -i "./$asset"
 test "$(installed_version)" = 0.9.5
 test "$(apt-cache policy linzhuo | awk '$1 == "Candidate:" { print $2 }')" = "$release"
 # Scope this QA run to linzhuo; retain the installer's real allowed origins.
