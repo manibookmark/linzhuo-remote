@@ -306,6 +306,13 @@ func TestApplyAdaptiveConfig(t *testing.T) {
 	if p2.Width != 1920 || p2.Height != 1080 || p2.FPS != 30 || p2.BitrateKbps != 6000 || p2.H264Level != 40 {
 		t.Fatalf("2K perfLevel 2 = %+v", p2)
 	}
+	base25K := capture.Config{Width: 2560, Height: 1600, FPS: 60, BitrateKbps: 10000, H264Level: 52}
+	if r1 := applyAdaptiveConfig(base25K, 0, 1); r1.Width != 2560 || r1.Height != 1600 || r1.FPS != 30 || r1.BitrateKbps != 10000 || r1.H264Level != 52 {
+		t.Fatalf("2.5K perfLevel 1 = %+v", r1)
+	}
+	if r2 := applyAdaptiveConfig(base25K, 0, 2); r2.Width != 1920 || r2.Height != 1080 || r2.FPS != 30 || r2.BitrateKbps != 6000 || r2.H264Level != 40 {
+		t.Fatalf("2.5K perfLevel 2 = %+v", r2)
+	}
 	base1080 := capture.Config{Width: 1920, Height: 1080, FPS: 60, BitrateKbps: 10000, H264Level: 42}
 	q2 := applyAdaptiveConfig(base1080, 1, 2)
 	if q2.Width != 1280 || q2.Height != 720 || q2.FPS != 30 || q2.BitrateKbps != 6000 || q2.H264Level != 31 {

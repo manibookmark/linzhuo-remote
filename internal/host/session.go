@@ -528,7 +528,7 @@ func (s *session) viewerLinkName() string {
 
 func isValidPreset(preset string) bool {
 	switch preset {
-	case "auto", "auto-wifi", "quality", "balanced", "wired", "wifi":
+	case "auto", "auto-wifi", "quality", "qhd", "balanced", "wired", "wifi":
 		return true
 	default:
 		return false
@@ -1031,10 +1031,10 @@ func (s *session) run(config capture.Config) {
 				)
 				allowPerf := autoMode
 				maxPerf := maxPerfLevel(baseConfig)
-				if !autoMode && currentPreset == "quality" && baseConfig.Width >= 2560 && baseConfig.FPS > 30 {
-					// Preserve full native 4K resolution in manual quality mode, but
-					// step 60 -> 30 fps if the viewer decoder (e.g. software FFmpeg)
-					// or Wi-Fi link cannot sustain 4K@60 without dropping frames.
+				if !autoMode && (currentPreset == "quality" || currentPreset == "qhd") && baseConfig.Width >= 2560 && baseConfig.FPS > 30 {
+					// Preserve full native 4K/2.5K resolution in manual high-res mode,
+					// but step 60 -> 30 fps if the host encoder, viewer decoder, or Wi-Fi
+					// link cannot sustain 60fps without dropping frames.
 					allowPerf = true
 					maxPerf = 1
 				}

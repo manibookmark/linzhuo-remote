@@ -244,6 +244,52 @@ func TestChooseAutoProfile(t *testing.T) {
 	if got.Width != 1280 || got.Height != 720 || got.FPS != 30 || got.BitrateKbps != 3000 {
 		t.Fatalf("software wifi = %+v", got)
 	}
+	// Apple Silicon Retina over wired gigabit: native 4K60.
+	got = chooseAutoProfile(netinfo.Wired, netinfo.Wired, 3456, 2234, "apple")
+	if got.Width != 3840 || got.Height != 2160 || got.FPS != 60 || got.BitrateKbps != 16000 || got.H264Level != 52 {
+		t.Fatalf("apple Retina wired = %+v", got)
+	}
+	// Apple Silicon Retina over Wi-Fi: crisp 2.5K60 without 4K Wi-Fi IDR spikes.
+	got = chooseAutoProfile(netinfo.WiFi, netinfo.Wired, 3456, 2234, "apple")
+	if got.Width != 2560 || got.Height != 1600 || got.FPS != 60 || got.BitrateKbps != 10000 || got.H264Level != 52 {
+		t.Fatalf("apple Retina wifi = %+v", got)
+	}
+	// Apple Silicon MacBook Air 2560x1600 over Wi-Fi: native 2560x1600@60.
+	got = chooseAutoProfile(netinfo.WiFi, netinfo.WiFi, 2560, 1600, "apple")
+	if got.Width != 2560 || got.Height != 1600 || got.FPS != 60 || got.BitrateKbps != 10000 || got.H264Level != 52 {
+		t.Fatalf("apple MBA wifi = %+v", got)
+	}
+	// 4+ core Skylake+ Intel Mac (e.g. 2016 MBP 15" i7-6700HQ, 3360x2100 Retina): 2.5K60 on both Wi-Fi and wired.
+	got = chooseAutoProfile(netinfo.WiFi, netinfo.Wired, 3360, 2100, "macos-mid")
+	if got.Width != 2560 || got.Height != 1600 || got.FPS != 60 || got.BitrateKbps != 10000 || got.H264Level != 52 {
+		t.Fatalf("macos-mid Retina wifi = %+v", got)
+	}
+	got = chooseAutoProfile(netinfo.Wired, netinfo.Wired, 3360, 2100, "macos-mid")
+	if got.Width != 2560 || got.Height != 1600 || got.FPS != 60 || got.BitrateKbps != 12000 || got.H264Level != 52 {
+		t.Fatalf("macos-mid Retina wired = %+v", got)
+	}
+	// Older / dual-core Intel Mac: stays at smooth 1080p60 even on a Retina screen.
+	got = chooseAutoProfile(netinfo.WiFi, netinfo.Wired, 2560, 1600, "macos-low")
+	if got.Width != 1920 || got.Height != 1080 || got.FPS != 60 || got.BitrateKbps != 8000 || got.H264Level != 42 {
+		t.Fatalf("macos-low Retina wifi = %+v", got)
+	}
+	// Mac on a 1080p external display: never upscale.
+	got = chooseAutoProfile(netinfo.Wired, netinfo.Wired, 1920, 1080, "apple")
+	if got.Width != 1920 || got.Height != 1080 || got.FPS != 60 || got.BitrateKbps != 12000 || got.H264Level != 42 {
+		t.Fatalf("apple 1080p wired = %+v", got)
+	}
+	// Manual 2.5K preset ("qhd") on wired and Wi-Fi.
+	if !isValidPreset("qhd") {
+		t.Fatal("qhd preset should be valid")
+	}
+	hWired := &host{link: netinfo.Wired}
+	if cfg, err := hWired.profile("qhd"); err != nil || cfg.Width != 2560 || cfg.Height != 1600 || cfg.FPS != 60 || cfg.BitrateKbps != 12000 || cfg.H264Level != 52 {
+		t.Fatalf("qhd wired = %+v, err=%v", cfg, err)
+	}
+	hWiFi := &host{link: netinfo.WiFi}
+	if cfg, err := hWiFi.profile("qhd"); err != nil || cfg.Width != 2560 || cfg.Height != 1600 || cfg.FPS != 60 || cfg.BitrateKbps != 10000 || cfg.H264Level != 52 {
+		t.Fatalf("qhd wifi = %+v, err=%v", cfg, err)
+	}
 	// Log live display/GPU probe on the local host.
 	w, h, gpu := capture.PrimaryDisplayInfo()
 	t.Logf("PrimaryDisplayInfo: %dx%d gpu=%q", w, h, gpu)

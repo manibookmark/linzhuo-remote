@@ -797,7 +797,7 @@ static VTCompressionSessionRef linzhuoCreateVTSession(
     sess->_llrcEnabled = llrcEnabled;
     // Allow 3 in-flight frames at 2.5K/4K (or when non-LLRC holds 1 buffered frame)
     // so hardware pipelines sustain 50-60 fps without artificial half-rate drops.
-    sess->_maxInFlight = (!llrcEnabled || outW >= 2560) ? 3 : 2;
+    sess->_maxInFlight = (!llrcEnabled || outW >= 2560 || outH >= 1440) ? 3 : 2;
 
     // Ultra-low-latency real-time H.264 configuration (0 B-frames, prioritize speed, 2s GOP).
     VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
@@ -829,9 +829,9 @@ static VTCompressionSessionRef linzhuoCreateVTSession(
     VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_ProfileLevel, prof);
 
     // WebRTC is an interactive 1:1 link with RTCP PLI/FIR on-demand keyframe
-    // recovery. Avoid periodic 3-5s 4K IDR bursts (300-400 packets each) which
-    // inflate Chromium's jitter buffer (jbMin ~85ms) and cause periodic hitches.
-    int gopSec = (outW >= 2560) ? 60 : 15;
+    // recovery. Avoid periodic 3-5s 4K/2.5K IDR bursts (200-400 packets each)
+    // which inflate Chromium's jitter buffer (jbMin ~85ms) and cause periodic hitches.
+    int gopSec = (outW >= 2560 || outH >= 1440) ? 60 : 15;
     sess->_keyIntervalActiveMs = (uint64_t)gopSec * 1000ULL;
     sess->_keyIntervalIdleMs = (uint64_t)gopSec * 1000ULL;
     int32_t gop = fps * gopSec;

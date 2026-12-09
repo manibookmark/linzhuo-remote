@@ -65,6 +65,7 @@ const hudSendSas = document.querySelector("#hud-send-sas");
 const PRESET_NAMES = {
   auto: "自动（推荐）",
   quality: "原画优先",
+  qhd: "超清 2.5K",
   wired: "高清流畅",
   balanced: "均衡",
   wifi: "流畅省资源",
@@ -72,6 +73,7 @@ const PRESET_NAMES = {
 const PRESET_SHORT = {
   auto: "自动",
   quality: "原画",
+  qhd: "2.5K",
   wired: "高清",
   balanced: "均衡",
   wifi: "省流",
@@ -1432,6 +1434,11 @@ async function connect(invite, preset, meta = {}) {
       // Backwards compatibility with <= v0.5.4 hosts that do not know "auto".
       logClient("connect", `host rejected preset=${requestedPreset} (400), retrying legacy preset`, session.name, "warn");
       response = await postOffer(session.viewerLink === "wifi" ? "balanced" : "wired");
+      result = await response.json();
+    } else if (response.status === 400 && requestedPreset === "qhd") {
+      // Backwards compatibility with <= v0.9.6 hosts that do not know "qhd".
+      logClient("connect", "host rejected preset=qhd (400), retrying wired", session.name, "warn");
+      response = await postOffer("wired");
       result = await response.json();
     }
     if (!response.ok) {

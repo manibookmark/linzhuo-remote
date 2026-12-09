@@ -481,6 +481,12 @@ func (h *host) profile(preset string) (capture.Config, error) {
 		} else {
 			config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 3840, 2160, 60, 14000, 52
 		}
+	case "qhd":
+		if h.link == netinfo.WiFi {
+			config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 2560, 1600, 60, 10000, 52
+		} else {
+			config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 2560, 1600, 60, 12000, 52
+		}
 	case "balanced":
 		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 1920, 1080, 30, 5000, 40
 	case "wired":
@@ -507,6 +513,11 @@ func chooseAutoProfile(hostLink, viewerLink netinfo.Link, dispW, dispH int, gpuV
 			return capture.Config{Width: 1280, Height: 720, FPS: 30, BitrateKbps: 3000, H264Level: 31}
 		}
 		return capture.Config{Width: 1920, Height: 1080, FPS: 30, BitrateKbps: 5000, H264Level: 40}
+	}
+
+	switch gpuVendor {
+	case "apple", "macos-mid", "macos-low", "macos":
+		return chooseMacAutoProfile(hostLink, viewerLink, dispW, dispH, gpuVendor)
 	}
 
 	if dispW > 0 && dispH > 0 {
@@ -546,4 +557,71 @@ func chooseAutoProfile(hostLink, viewerLink netinfo.Link, dispW, dispH int, gpuV
 		return capture.Config{Width: 1920, Height: 1080, FPS: 60, BitrateKbps: 8000, H264Level: 42}
 	}
 	return capture.Config{Width: 1920, Height: 1080, FPS: 60, BitrateKbps: 10000, H264Level: 42}
+}
+
+func chooseMacAutoProfile(hostLink, viewerLink netinfo.Link, dispW, dispH int, tier string) capture.Config {
+	anyWiFi := hostLink == netinfo.WiFi || viewerLink == netinfo.WiFi
+	bothWired := hostLink == netinfo.Wired && (viewerLink == netinfo.Wired || viewerLink == netinfo.Unknown)
+
+	// Never upscale a <= 1080p display regardless of Mac chip tier.
+	if dispW > 0 && dispH > 0 && dispW <= 1920 && dispH <= 1080 {
+		kbps := 10000
+		if bothWired {
+			kbps = 12000
+		} else if anyWiFi {
+			kbps = 8000
+		}
+		return capture.Config{Width: 1920, Height: 1080, FPS: 60, BitrateKbps: kbps, H264Level: 42}
+	}
+
+	switch tier {
+	case "apple":
+		// Apple Silicon (M1/M2/M3/M4) dedicated Media Engine:
+		//   - <= 2.5K display (e.g. MacBook Air 2560x1600 / 2K monitor): native 60fps
+		//   - > 2.5K Retina / 4K+ display: native 4K60 on wired gigabit, 2.5K60 on Wi-Fi
+		//     (keeps text crisp without 4K Wi-Fi IDR bursts or software-decode stalls).
+		if dispW > 0 && dispH > 0 && dispW <= 2560 && dispH <= 1600 {
+			kbps := 12000
+			if bothWired {
+				kbps = 14000
+			} else if anyWiFi {
+				kbps = 10000
+			}
+			return capture.Config{Width: max(dispW, 1920), Height: max(dispH, 1080), FPS: 60, BitrateKbps: kbps, H264Level: 52}
+		}
+		if bothWired {
+			kbps := 16000
+			if dispW == 0 || dispH == 0 {
+				kbps = 14000
+			}
+			return capture.Config{Width: 3840, Height: 2160, FPS: 60, BitrateKbps: kbps, H264Level: 52}
+		}
+		if anyWiFi {
+			return capture.Config{Width: 2560, Height: 1600, FPS: 60, BitrateKbps: 10000, H264Level: 52}
+		}
+		return capture.Config{Width: 2560, Height: 1600, FPS: 60, BitrateKbps: 12000, H264Level: 52}
+
+	case "macos-mid":
+		// 4+ core Skylake (2016+) Intel Mac / Xeon W: VideoToolbox easily sustains
+		// 2560x1600@60fps (~12.5ms/frame) while native 4K Retina exceeds 16.67ms/frame.
+		// Auto targets 2.5K60 on Retina/4K displays for both crisp text and smooth 60fps.
+		w, h := 2560, 1600
+		if dispW > 0 && dispH > 0 && dispW <= 2560 && dispH <= 1600 {
+			w, h = max(dispW, 1920), max(dispH, 1080)
+		}
+		kbps := 12000
+		if anyWiFi {
+			kbps = 10000
+		}
+		return capture.Config{Width: w, Height: h, FPS: 60, BitrateKbps: kbps, H264Level: 52}
+
+	default:
+		// Older / dual-core / Core m Intel Mac ("macos-low") or unknown fallback:
+		// prioritize steady 60fps at 1080p over higher-pixel Retina scaling.
+		kbps := 10000
+		if anyWiFi {
+			kbps = 8000
+		}
+		return capture.Config{Width: 1920, Height: 1080, FPS: 60, BitrateKbps: kbps, H264Level: 42}
+	}
 }

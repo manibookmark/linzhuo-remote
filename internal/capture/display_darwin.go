@@ -8,10 +8,36 @@ import (
 	"os/exec"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/ebitengine/purego"
+	"golang.org/x/sys/unix"
 )
+
+type macHardwareInfo struct {
+	tier         string
+	cpuBrand     string
+	model        string
+	physicalCPUs int
+}
+
+var detectMacHardware = sync.OnceValue(func() macHardwareInfo {
+	brand, _ := unix.Sysctl("machdep.cpu.brand_string")
+	brand = strings.TrimRight(strings.TrimSpace(brand), "\x00")
+	model, _ := unix.Sysctl("hw.model")
+	model = strings.TrimRight(strings.TrimSpace(model), "\x00")
+	cpus := 0
+	if n, err := unix.SysctlUint32("hw.physicalcpu"); err == nil && n > 0 {
+		cpus = int(n)
+	}
+	return macHardwareInfo{
+		tier:         classifyMacHardware(runtime.GOARCH, brand, cpus),
+		cpuBrand:     brand,
+		model:        model,
+		physicalCPUs: cpus,
+	}
+})
 
 type macDisplayAPI struct {
 	mainDisplay       func() uint32
@@ -53,12 +79,10 @@ var loadMacDisplayAPI = sync.OnceValues(func() (*macDisplayAPI, error) {
 	return api, nil
 })
 
-// PrimaryDisplayInfo reports physical Retina pixel dimensions and GPU vendor on macOS.
+// PrimaryDisplayInfo reports physical Retina pixel dimensions and hardware
+// encoder performance tier ("apple", "macos-mid", "macos-low", or "macos").
 func PrimaryDisplayInfo() (width, height int, gpuVendor string) {
-	vendor := "macos"
-	if runtime.GOARCH == "arm64" {
-		vendor = "apple"
-	}
+	vendor := detectMacHardware().tier
 	api, err := loadMacDisplayAPI()
 	if err != nil || api == nil || api.mainDisplay == nil {
 		return 0, 0, vendor
@@ -140,9 +164,21 @@ func DesktopDiagnostics() DesktopDiag {
 	if !screenOK && ScreenPermissionPendingRestart() {
 		screenText = "pending-restart"
 	}
+	hw := detectMacHardware()
 	var adapters []string
 	if vendor != "" {
-		adapters = append(adapters, fmt.Sprintf("%s (screen=%s, access=%v)", vendor, screenText, accessOK))
+		detail := fmt.Sprintf("screen=%s, access=%v", screenText, accessOK)
+		if hw.cpuBrand != "" {
+			if hw.physicalCPUs > 0 {
+				detail = fmt.Sprintf("%s, %dc; %s", hw.cpuBrand, hw.physicalCPUs, detail)
+			} else {
+				detail = fmt.Sprintf("%s; %s", hw.cpuBrand, detail)
+			}
+		}
+		if hw.model != "" {
+			detail = hw.model + " / " + detail
+		}
+		adapters = append(adapters, fmt.Sprintf("%s (%s)", vendor, detail))
 	}
 	return DesktopDiag{
 		Width:    w,
