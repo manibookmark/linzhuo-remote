@@ -65,6 +65,14 @@ Ubuntu 主控可以在首页右上角「键鼠设置」切换映射。默认情�
 
 **选择安装包**
 
+Ubuntu 24.04 / 26.04 和 Debian 13 的 amd64、arm64 电脑可下载同一个 [Linux 联网安装脚本](https://yl.zj-ai.cn/linzhuo/downloads/linzhuo-linux-install.sh)，在下载目录运行：
+
+```bash
+sudo bash ./linzhuo-linux-install.sh
+```
+
+脚本识别系统版本和架构，从邻桌签名 APT 仓库安装，后续默认自动更新。已装过离线版的电脑恢复联网后也可运行一次该脚本，启用同一更新方式。
+
 Ubuntu 用户可以直接下载 [x86-64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.6-linux-amd64.deb) 或 [ARM64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.6-linux-arm64.deb)。也可在[完整下载列表](https://yl.zj-ai.cn/linzhuo/)中选择对应架构和格式。
 
 **Ubuntu 26.04 LTS 桌面版**默认使用 GNOME 50 与 Wayland。在下载目录运行下面的命令即可安装邻桌。APT 默认会一并安装屏幕共享所需的 GStreamer、PipeWire 插件和 H.264 编码器。部分组件来自 Ubuntu 的 `universe` 软件源。只用主控功能时，可在安装命令中加入 `--no-install-recommends`。[Ubuntu 26.04 LTS 发行说明](https://documentation.ubuntu.com/release-notes/26.04/summary-for-lts-users/)
@@ -99,7 +107,7 @@ sudo apt install gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-b
 
 1. 从应用菜单启动「邻桌」，或在终端运行 `linzhuo`。启动器打开本机浏览器；也可以复制终端显示的完整本机地址。
 2. 在同一局域网的 Mac 上打开「附近设备」，点击已开启被控的 Ubuntu。两端使用 v0.9.4 或更新版本时，第一次在 Ubuntu 页面点击「允许并记住」。下次再点设备名就能连，重启后也一样。若只想开放这一次，可选择仅允许本次。旧版主控仍可逐次确认。
-3. 要撤销记住的授权，在 Ubuntu 的共享设置中点击「清除已记住的设备」。要停止当前共享，点击「暂停被控」。如果网络阻止局域网广播，仍可使用本次共享的配对链接。Linux 被控端支持双向纯文本剪贴板，文件传输、远程麦克风和在线升级暂未集成。
+3. 要撤销记住的授权，在 Ubuntu 的共享设置中点击「清除已记住的设备」。要停止当前共享，点击「暂停被控」。如果网络阻止局域网广播，仍可使用本次共享的配对链接。Linux 被控端支持双向纯文本剪贴板，文件传输和远程麦克风暂未集成。
 
 Linux v0.9.2 可在页面顶部打开「本机日志」，查看摘要或原始日志，并导出为文本文件。
 

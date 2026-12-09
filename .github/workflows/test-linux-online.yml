@@ -1,0 +1,37 @@
+name: Test Linux online installation and updates
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/test-linux-online.yml"
+      - "scripts/linux-online/**"
+      - "scripts/linux-apt/**"
+
+permissions:
+  contents: read
+
+jobs:
+  install-and-update:
+    name: ${{ matrix.image }} / ${{ matrix.machine.arch }}
+    runs-on: ${{ matrix.machine.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "ubuntu:26.04", "debian:13"]
+        machine:
+          - { runner: ubuntu-24.04, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install and update from the public signed repository in a disposable container
+        env:
+          IMAGE: ${{ matrix.image }}
+          ARCH: ${{ matrix.machine.arch }}
+        run: |
+          docker run --rm --platform "linux/$ARCH" \
+            --mount "type=bind,source=$PWD/scripts/linux-online,target=/qa,readonly" \
+            "$IMAGE" bash /qa/test-distributions.sh "$IMAGE" "$ARCH"
