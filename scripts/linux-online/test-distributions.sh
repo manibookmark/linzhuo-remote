@@ -24,6 +24,17 @@ work=$(mktemp -d)
 cd "$work"
 apt-get -o Acquire::Retries=3 update
 apt-get install -y --no-install-recommends ca-certificates curl gpgv cron procps
+if [[ $ID:$VERSION_ID:$arch == ubuntu:26.04:amd64 ]]; then
+    # The default HTTP mirror served stale security package URLs on hosted
+    # runners. Refresh the image's signed indexes from Ubuntu's Azure mirror.
+    sources=/etc/apt/sources.list.d/ubuntu.sources
+    sed -Ei 's#https?://(archive|security)\.ubuntu\.com/ubuntu/?#https://azure.archive.ubuntu.com/ubuntu/#g' "$sources"
+    grep -Fxq 'URIs: https://azure.archive.ubuntu.com/ubuntu/' "$sources"
+    grep -Fxq 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' "$sources"
+    lists=/var/lib/apt/lists
+    find "$lists" "$lists/partial" -maxdepth 1 -type f ! -name lock -delete
+    apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
+fi
 # Docker images do not boot systemd. Use a real cron daemon for images that
 # provide apt-compat and run unattended-upgrade itself for deterministic QA.
 start-stop-daemon --start --oknodo --exec /usr/sbin/cron
