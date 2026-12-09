@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>离线完整安装包 · 邻桌 Linzhuo</title>
+  <meta name="description" content="按系统下载邻桌的独立离线安装包，可通过 U 盘或局域网复制到设备上安装。">
+  <link rel="canonical" href="https://lz.zj-ai.cn/offline/">
+  <link rel="icon" type="image/png" href="/assets/linzhuo-app-icon.png">
+  <link rel="stylesheet" href="/styles.css?v=0.9.5">
+  <link rel="stylesheet" href="./offline.css?v=1">
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到下载列表</a>
+  <header class="offline-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="/" aria-label="邻桌 Linzhuo 首页">
+        <img src="/assets/linzhuo-app-icon.png" width="38" height="38" alt="">
+        <span class="brand-wordmark"><span class="brand-cn">邻桌</span> <span class="brand-en" lang="en">Linzhuo</span></span>
+      </a>
+      <a class="inline-link" href="/#download">普通版下载</a>
+    </div>
+  </header>
+  <main id="main" class="offline-main wrap">
+    <h1>离线完整安装包</h1>
+    <p class="lede">在有网的设备上选择一个安装文件，通过 U 盘或局域网复制到目标设备即可安装。各平台的联网更新方式见下方说明。</p>
+    <div class="downloads">
+      <section>
+        <div>
+          <h2>Windows 10 / 11</h2>
+          <p>v0.9.5 · 64 位 Intel / AMD。自带 FFmpeg 和 WebView2，联网后可在邻桌内检查更新。</p>
+          <p>无显示器主机如需虚拟屏，请在断网前从 <a href="https://support.parsec.app/hc/en-us/articles/32381178803604-VDD-Overview-Prerequisites-and-Installation">Parsec 官网</a>另存可选驱动安装器。</p>
+        </div>
+        <div class="files"><a href="https://yl.zj-ai.cn/linzhuo/downloads/offline/0.9.5-r1/Linzhuo-0.9.5-windows-x64-public-offline-setup.exe">x64 .exe</a></div>
+      </section>
+      <section>
+        <div>
+          <h2>macOS</h2>
+          <p>v0.9.5 · macOS 12 及以上，Intel 与 Apple 芯片通用。安装后可在邻桌内检查更新。</p>
+          <p>需要将远端麦克风用作本机输入时，请提前从 <a href="https://existential.audio/blackhole/">BlackHole 官网</a>取得 2ch 驱动。此 PKG 未经 Apple 公证。</p>
+        </div>
+        <div class="files"><a href="https://yl.zj-ai.cn/linzhuo/downloads/offline/0.9.5-r1/Linzhuo-0.9.5-macos-universal-public-offline.pkg">通用 .pkg</a></div>
+      </section>
+      <section>
+        <div>
+          <h2>Linux</h2>
+          <p>v0.9.5 · 选择与发行版和处理器匹配的文件，运行 <code>sudo bash ./文件名.run</code>。包内含 Chromium、FFmpeg 和 GStreamer。联网后可在应用菜单中选择「检查邻桌更新」。</p>
+        </div>
+        <dl class="linux-files">
+          <div><dt>Ubuntu 24.04</dt><dd class="files"><a href="https://yl.zj-ai.cn/linzhuo/downloads/offline/0.9.5-r1/Linzhuo-0.9.5-ubuntu-24.04-amd64-full.run" aria-label="ubuntu 24.04 x64 安装包">x64 .run</a><a href="https://yl.zj-ai.cn/linzhuo/downloads/offline/0.9.5-r1/Linzhuo-0.9.5-ubuntu-24.04-arm64-full.run" aria-label="ubuntu 24.04 ARM64 安装包">ARM64 .run</a></dd></div>
+          <div><dt>Ubuntu 26.04</dt><dd class="files"><a href="https://yl.zj-ai.cn/linzhuo/downloads/offline/0.9.5-r1/Linzhuo-0.9.5-ubuntu-26.04-amd64-full.run" aria-label="ubuntu 26.04 x64 安装包">x64 .run</a><a href="https://yl.zj-ai.cn/linzhuo/downloads/offline/0.9.5-r1/Linzhuo-0.9.5-ubuntu-26.04-arm64-full.run" aria-label="ubuntu 26.04 ARM64 安装包">ARM64 .run</a></dd></div>
+          <div><dt>Debian 13</dt><dd class="files"><a href="https://yl.zj-ai.cn/linzhuo/downloads/offline/0.9.5-r1/Linzhuo-0.9.5-debian-13-amd64-full.run" aria-label="debian 13 x64 安装包">x64 .run</a><a href="https://yl.zj-ai.cn/linzhuo/downloads/offline/0.9.5-r1/Linzhuo-0.9.5-debian-13-arm64-full.run" aria-label="debian 13 ARM64 安装包">ARM64 .run</a></dd></div>
+        </dl>
+      </section>
+      <section>
+        <div>
+          <h2>Android</h2>
+          <p>v0.2.0 · Android 10 及以上。官方签名 APK 自带 WebRTC，使用系统 WebView。联网后可用新版官方 APK 覆盖安装。</p>
+        </div>
+        <div class="files"><a href="https://yl.zj-ai.cn/linzhuo/downloads/offline/0.9.5-r1/Linzhuo-android-0.2.0.apk">通用 .apk</a></div>
+      </section>
+      <section>
+        <div>
+          <h2>Windows 7 SP1</h2>
+          <p>兼容预览版 · 按系统位数选择。在「帮助」中检查适用于 Windows 7 的预览版更新。</p>
+        </div>
+        <div class="files"><a aria-label="Windows 7 64 位安装包" href="https://yl.zj-ai.cn/linzhuo/downloads/offline/0.9.5-r1/Linzhuo-windows7-SP1-x64-preview-public-offline-setup.exe">64 位 .exe</a><a aria-label="Windows 7 32 位安装包" href="https://yl.zj-ai.cn/linzhuo/downloads/offline/0.9.5-r1/Linzhuo-windows7-SP1-x86-preview-public-offline-setup.exe">32 位 .exe</a></div>
+      </section>
+    </div>
+    <footer class="offline-footer">
+      <a href="https://yl.zj-ai.cn/linzhuo/downloads/offline/0.9.5-r1/SHA256SUMS.txt">SHA-256 校验值</a>
+      <a href="./sources.html">组件源码与许可</a>
+    </footer>
+  </main>
+</body>
+</html>

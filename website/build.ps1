@@ -38,6 +38,11 @@ with Image.open(source / name) as image:
 if ($LASTEXITCODE -ne 0) { throw 'Could not resize the site artwork. Install the Python package Pillow.' }
 
 Copy-Item -LiteralPath $html -Destination $outputPath
+$offlinePath = Join-Path $outputPath 'offline'
+New-Item -ItemType Directory -Path $offlinePath -Force | Out-Null
+foreach ($file in 'index.html', 'offline.css', 'sources.html') {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "offline/$file") -Destination $offlinePath
+}
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'platforms.js') -Destination $outputPath
 Copy-Item -LiteralPath (Join-Path $brand 'OFL-Yongle.txt') -Destination $siteAssets
 foreach ($oldAsset in 'Yongle-SCCommon.woff2', 'linzhuo-logo.png', 'connected-devices.webp') {
