@@ -12,6 +12,16 @@ if [[ ${1:-} == --fixture ]]; then
     os_release=$fixture/os-release
     apt_helper=$fixture/apt-helper
     key_sha=$(printf fixture-key | sha256sum | cut -d' ' -f1)
+    if [[ -n ${TEST_HELPER:-} ]]; then
+        cat >"$apt_helper" <<'HELPER'
+#!/usr/bin/env bash
+set -eu
+[[ $1 == -o && $2 == Acquire::https::AllowRedirect=false && $3 == download-file ]]
+[[ $4 == https://yl.zj-ai.cn/linzhuo/apt/linzhuo-archive-keyring.gpg && $6 == SHA256:* ]]
+printf fixture-key >"$5"
+HELPER
+        chmod +x "$apt_helper"
+    fi
     flock() { :; }
     id() { echo "${TEST_UID:-0}"; }
     dpkg() {
@@ -19,7 +29,13 @@ if [[ ${1:-} == --fixture ]]; then
         [[ $1 == --compare-versions && $3 == gt ]] || return 1
         [[ $2 > $4 ]]
     }
-    dpkg-query() { [[ -n ${TEST_INSTALLED:-} ]] && printf 'installed %s\n' "$TEST_INSTALLED"; }
+    dpkg-query() {
+        if [[ ${!#} == unattended-upgrades ]]; then
+            [[ -n ${TEST_UNATTENDED_INSTALLED:-} ]] && printf 'installed\n'
+        else
+            [[ -n ${TEST_INSTALLED:-} ]] && printf 'installed %s\n' "$TEST_INSTALLED"
+        fi
+    }
     apt-mark() { [[ $1 == showhold ]] && printf '%s\n' "${TEST_HOLD:-}"; }
     curl() {
         echo curl >>"$fixture/calls"
@@ -105,6 +121,14 @@ run_case 0 TEST_INSTALLED=0.9.6
 
 fresh; run_case 0 TEST_INSTALLED=9.9.9
 if grep -Fq 'linzhuo:amd64=' "$fixture/calls"; then exit 1; fi
+grep -Fq 'install unattended-upgrades' "$fixture/calls"
+fresh; run_case 0 TEST_INSTALLED=0.9.5 TEST_UNATTENDED_INSTALLED=yes
+grep -Fq 'install linzhuo:amd64=0.9.6' "$fixture/calls"
+if grep -Fq unattended-upgrades "$fixture/calls"; then exit 1; fi
+fresh; run_case 0 TEST_INSTALLED=9.9.9 TEST_UNATTENDED_INSTALLED=yes
+if grep -Fq ' -y install ' "$fixture/calls"; then exit 1; fi
+fresh; run_case 0 TEST_HELPER=yes
+if grep -Fxq curl "$fixture/calls"; then exit 1; fi
 
 fresh ubuntu 22.04 jammy; run_case 1
 [[ ! -s $fixture/calls && ! -e $fixture/run/linzhuo-online-install.lock ]]

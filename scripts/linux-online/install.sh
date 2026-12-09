@@ -139,7 +139,7 @@ EOF
 
 install_packages() {
     local package="linzhuo:$arch" candidate installed remote uri installed_status
-    local packages=(unattended-upgrades)
+    local packages=()
     local apt_options=(-o DPkg::Lock::Timeout=60 -o APT::Get::AllowUnauthenticated=false)
     apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
     remote=$(apt-cache madison "$package" | awk -F '|' -v url="$repo" -v suite="$suite/main" -v arch="$arch" '
@@ -162,9 +162,13 @@ install_packages() {
     if grep -Fxq -e linzhuo -e "$package" "$work/holds"; then
         die "管理员已锁定 linzhuo 软件包。请确认 hold 策略后重试。"
     fi
+    installed_status=$(dpkg-query -W -f='${db:Status-Status}' unattended-upgrades 2>/dev/null) || installed_status=
+    if [[ $installed_status != installed ]]; then packages+=(unattended-upgrades); fi
     # Once dpkg starts, leave the verified archive available to repair or retry.
     keep_files=true
-    DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" --no-remove -y install "${packages[@]}"
+    if ((${#packages[@]})); then
+        DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" --no-remove -y install "${packages[@]}"
+    fi
 }
 
 check_unattended_policy() {
