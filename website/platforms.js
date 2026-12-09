@@ -78,9 +78,9 @@ function configureDownloadsForEnv(env) {
   if (!heroCta) return;
   const presets = {
     windows: {
-      label: "下载 Windows 安装程序",
-      href: `${DOWNLOAD_BASE}Linzhuo-${DESKTOP_VERSION}-windows-x64-setup.exe`,
-      meta: `已识别 Windows · 安装程序 x64（v${DESKTOP_VERSION}）· MIT 开源`
+      label: "下载 Windows 联网安装器",
+      href: `${DOWNLOAD_BASE}Linzhuo-${DESKTOP_VERSION}-windows-online-setup.exe`,
+      meta: "Windows 10 / 11 x64 正式版 · Windows 7 SP1 32 / 64 位兼容预览版"
     },
     macos: {
       label: "下载 macOS 通用版",

@@ -314,20 +314,20 @@
           <section class="platform-panel" id="windows" aria-labelledby="tab-windows">
             <div class="platform-summary">
               <h3>Windows 桌面客户端</h3>
-              <p class="platform-release">桌面版 v0.9.7 · Windows 10 / 11（64 位 x64）</p>
-              <p>完整支持主控与被控。内置 DXGI + NVENC / QSV / AMF 零拷贝硬件编码、无人值守服务与 Parsec 虚拟显示器支持。</p>
+              <p class="platform-release">Windows 10 / 11 x64 正式版 v0.9.7 · Windows 7 SP1 兼容预览版</p>
+              <p>在目标电脑上运行联网安装器，它会识别 Windows 版本和系统位数，下载对应版本。Windows 7 SP1 提供 32 位和 64 位预览版。</p>
               <div class="platform-actions">
-                <a class="btn-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.7-windows-x64-setup.exe">下载安装程序（Setup）<span aria-hidden="true">↓</span></a>
+                <a class="btn-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.7-windows-online-setup.exe">下载 Windows 联网安装器 <span aria-hidden="true">↓</span></a>
                 <div class="secondary-links">
-                  <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.7-windows-x64.exe">免安装绿色单文件版</a>
+                  <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.7-windows-x64.exe">Windows 10 / 11 x64 绿色版</a>
                   <a href="https://yl.zj-ai.cn/linzhuo/downloads/SHA256SUMS.txt">SHA-256 校验清单</a>
                 </div>
               </div>
             </div>
             <dl class="platform-facts">
               <div><dt>双向互联</dt><dd>可控制 Windows、macOS、Linux 与已授权的 Android 手机；开启被控后也可由电脑或手机接入。</dd></div>
-              <div><dt>运行依赖</dt><dd>桌面界面基于系统自带的 Edge WebView2。首次运行若缺少 FFmpeg，会自动下载并校验约 39 MB 轻量组件，就绪后纯离线局域网运行。</dd></div>
-              <div><dt>高级能力</dt><dd>可选启用 <code>LinzhuoService</code> 支持锁屏登录、发送 <code>Ctrl+Alt+Del</code> 与 UAC 窗口；无显示器时可安装 Parsec VDD（需 Win10 1903+ 或 Win11）。</dd></div>
+              <div><dt>正式版运行依赖</dt><dd>Windows 10 / 11 桌面界面使用 Edge WebView2。首次运行若缺少 FFmpeg，会自动下载并校验约 39 MB 视频组件。组件就绪后即可断网在局域网内使用。</dd></div>
+              <div><dt>正式版高级能力</dt><dd>Windows 10 / 11 可启用 <code>LinzhuoService</code> 支持锁屏登录、发送 <code>Ctrl+Alt+Del</code> 与操作 UAC 窗口。无显示器时可安装 Parsec VDD（需 Win10 1903+ 或 Win11）。</dd></div>
             </dl>
           </section>
 
@@ -695,7 +695,8 @@
           <div class="update-summary">
             <h3>各平台更新</h3>
             <p>Mac 版从 v0.9.3 起使用固定的项目自签证书，应用内更新不再主动清除「屏幕录制」和「辅助功能」授权。从旧版首次升级时，系统可能仍会要求重新授权。</p>
-            <p>Windows 与 macOS 可点击顶栏新版本提示升级。Mac 通过 Wi-Fi 控制 Windows 时，邻桌会根据接收缓冲调整发包节奏。AMD 硬件编码定期发送关键帧，帮助画面在丢包后恢复。</p><p>Ubuntu 可在首次接入时选择「允许并记住」。Wayland 被控端会在编码前限制帧率，减少旧笔记本处理多余帧的开销。Mac 与 Ubuntu 之间支持双向复制中文及多行纯文本。</p>
+            <p>Windows 10 / 11 与 macOS 可点击顶栏新版本提示升级。Windows 7 SP1 兼容版从 2026.12.10 版起会自动检查更新，默认询问是否下载并重启。在「帮助」中勾选「空闲时自动安装更新」后，远控结束且本机共享已暂停时会自动安装并重启。</p>
+            <p>Mac 通过 Wi-Fi 控制 Windows 时，邻桌会根据接收缓冲调整发包节奏。AMD 硬件编码定期发送关键帧，帮助画面在丢包后恢复。</p><p>Ubuntu 可在首次接入时选择「允许并记住」。Wayland 被控端会在编码前限制帧率，减少旧笔记本处理多余帧的开销。Mac 与 Ubuntu 之间支持双向复制中文及多行纯文本。</p>
             <p>Linux 退出旧版后安装同架构、同格式新包，便携版解压到新目录启动；Android 使用同签名新版 APK 覆盖安装即可。</p>
           </div>
         </div>
@@ -734,7 +735,7 @@
 
           <details>
             <summary>第一次打开 Windows 版需要联网吗？</summary>
-            <p>Windows 客户端依赖系统自带的 Microsoft Edge WebView2（Windows 11 与已更新的 Windows 10 默认内置）。首次运行时，如果本机尚无 FFmpeg，邻桌会自动联网下载并校验轻量版视频组件（约 39 MB）；组件就绪后，完全断开互联网也能在纯局域网内正常使用。</p>
+            <p>联网安装器需要在目标电脑上联网下载对应版本。Windows 10 / 11 正式版使用 Microsoft Edge WebView2，首次运行若缺少 FFmpeg，还会下载并校验约 39 MB 视频组件。纯内网环境可在其他电脑下载<a href="/offline/">对应系统的离线完整安装包</a>，再复制到目标电脑安装。</p>
           </details>
         </div>
       </div>
