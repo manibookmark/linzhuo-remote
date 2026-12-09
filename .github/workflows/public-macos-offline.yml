@@ -1,0 +1,59 @@
+name: macOS public offline media and installer
+on:
+  push:
+    branches: [codex/public-macos-offline-095]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  media:
+    name: macOS media (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test native H.264 and Opus
+        run: |
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          if test "$(uname -m)" = x86_64 && ! command -v nasm >/dev/null; then brew install nasm; fi
+          bash scripts/public-macos/build-media.sh sources "$RUNNER_TEMP/media" slice
+      - uses: actions/upload-artifact@v4
+        with:
+          name: media-${{ matrix.arch }}
+          path: slice/
+          if-no-files-found: error
+      - if: matrix.arch == 'arm64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: corresponding-sources
+          path: sources/
+          if-no-files-found: error
+  package:
+    needs: media
+    runs-on: macos-15
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: inputs
+      - name: Create and install native product
+        run: bash scripts/public-macos/package.sh inputs "$RUNNER_TEMP/product" output
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Linzhuo-0.9.5-macOS-public-offline
+          path: output/
+          if-no-files-found: error
+
