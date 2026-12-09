@@ -529,9 +529,10 @@ static void linzhuoVTOutputCallback(
     double uptime = [[NSProcessInfo processInfo] systemUptime];
     uint64_t nowMs = (uint64_t)(uptime * 1000.0);
     uint64_t lastKeyMs = atomic_load(&_lastKeyMs);
-    // Honor RTCP PLI/FIR on-demand keyframe requests (rate-limited to >=400ms).
+    // Honor RTCP PLI/FIR on-demand keyframe requests (rate-limited to >=1000ms
+    // so repeated PLIs during a Wi-Fi stall do not emit back-to-back IDR bursts).
     if (!forceKey && atomic_load(&_keyFramePending) != 0) {
-        if (lastKeyMs == 0 || (nowMs >= lastKeyMs && nowMs - lastKeyMs >= 400)) {
+        if (lastKeyMs == 0 || (nowMs >= lastKeyMs && nowMs - lastKeyMs >= 1000)) {
             atomic_store(&_keyFramePending, 0);
             forceKey = YES;
         }

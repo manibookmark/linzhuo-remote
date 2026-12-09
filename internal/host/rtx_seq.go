@@ -4,9 +4,15 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"sync"
+	"time"
 
 	"github.com/pion/interceptor"
 	"github.com/pion/rtp"
+)
+
+const (
+	rtxBurstWindow = 20 * time.Millisecond
+	rtxBurstMax    = 24
 )
 
 // rtxSeqFactory rewrites sequence numbers on actually transmitted RFC 4588 RTX
@@ -54,6 +60,8 @@ func (r *rtxSeqInterceptor) BindLocalStream(info *interceptor.StreamInfo, writer
 	rtxSSRC := info.SSRCRetransmission
 	var mu sync.Mutex
 	nextSeq := r.initialSeq()
+	var windowStart time.Time
+	var windowSent int
 
 	return interceptor.RTPWriterFunc(func(header *rtp.Header, payload []byte, attributes interceptor.Attributes) (int, error) {
 		if header == nil || header.SSRC != rtxSSRC {
@@ -63,6 +71,16 @@ func (r *rtxSeqInterceptor) BindLocalStream(info *interceptor.StreamInfo, writer
 		// packet header retained inside nack.Responder's ring buffer.
 		hdr := header.Clone()
 		mu.Lock()
+		now := time.Now()
+		if windowStart.IsZero() || now.Sub(windowStart) >= rtxBurstWindow {
+			windowStart = now
+			windowSent = 0
+		}
+		if windowSent >= rtxBurstMax {
+			mu.Unlock()
+			return len(payload), nil
+		}
+		windowSent++
 		hdr.SequenceNumber = nextSeq
 		nextSeq++
 		n, err := writer.Write(&hdr, payload, attributes)

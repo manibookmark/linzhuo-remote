@@ -217,3 +217,33 @@ func TestRTXSeqInterceptorNormalMediaZeroAlloc(t *testing.T) {
 		t.Fatalf("normal media pass-through allocated %.2f times/op, want 0", allocs)
 	}
 }
+
+func TestRTXSeqInterceptorCapsNACKStormBurst(t *testing.T) {
+	i, err := (&rtxSeqFactory{initialSeq: func() uint16 { return 100 }}).NewInterceptor("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seqs []uint16
+	base := interceptor.RTPWriterFunc(func(h *rtp.Header, payload []byte, _ interceptor.Attributes) (int, error) {
+		seqs = append(seqs, h.SequenceNumber)
+		return len(payload), nil
+	})
+	wrapped := i.BindLocalStream(&interceptor.StreamInfo{
+		SSRC:               0x11111111,
+		SSRCRetransmission: 0x22222222,
+	}, base)
+	payload := []byte{0, 1, 2, 3}
+	for k := range 80 {
+		if _, err := wrapped.Write(&rtp.Header{SSRC: 0x22222222, SequenceNumber: uint16(k)}, payload, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(seqs) != rtxBurstMax {
+		t.Fatalf("RTX burst emitted %d packets, want cap %d", len(seqs), rtxBurstMax)
+	}
+	for idx, seq := range seqs {
+		if seq != uint16(100+idx) {
+			t.Fatalf("seqs[%d] = %d, want %d (strictly monotonic)", idx, seq, 100+idx)
+		}
+	}
+}

@@ -563,8 +563,12 @@ function renderQualityHud(session) {
     return;
   }
   const key = normalizePresetKey(session?.preset);
-  const adapted = key === "auto" && Boolean((session?.bitrateLevel || 0) > 0 || (session?.perfLevel || 0) > 0);
-  hudQualityLabel.textContent = adapted ? "自动·调节中" : (PRESET_SHORT[key] || "自动");
+  const perfAdapted = (session?.perfLevel || 0) > 0;
+  const bitrateAdapted = (session?.bitrateLevel || 0) > 0;
+  const adapted = key === "auto" && Boolean(perfAdapted || bitrateAdapted);
+  hudQualityLabel.textContent = adapted
+    ? (perfAdapted ? "自动·稳帧" : "自动·省流")
+    : (PRESET_SHORT[key] || "自动");
   hudQualityBtn.dataset.adapted = String(adapted);
   for (const opt of hudQualityOptions) {
     opt.setAttribute("aria-checked", String(opt.dataset.preset === key));
@@ -644,7 +648,23 @@ function showHome(message = "") {
   renderSessionTabs();
 }
 
-const BG_PAUSE_DELAY_MS = 8000;
+const BG_PAUSE_DELAY_MS = 30000;
+
+function applyLowLatencyReceiverHints(receiver) {
+  if (!receiver) {
+    return;
+  }
+  try {
+    if ("playoutDelayHint" in receiver) {
+      receiver.playoutDelayHint = 0;
+    }
+    if ("jitterBufferTarget" in receiver) {
+      receiver.jitterBufferTarget = 0;
+    }
+  } catch {
+    // Ignore unsupported low-latency receiver hints.
+  }
+}
 
 function syncSessionVisibility() {
   const pageHidden = document.visibilityState === "hidden";
@@ -657,6 +677,7 @@ function syncSessionVisibility() {
       }
       if (s.bgPaused) {
         s.bgPaused = false;
+        applyLowLatencyReceiverHints(s.videoReceiver);
         send(s.control, { type: "visibility", hidden: false });
       }
       if (s.video?.paused && s.stream) {
@@ -1087,20 +1108,12 @@ function monitorSession(session) {
       return;
     }
     if (event.receiver) {
-      try {
-        if ("playoutDelayHint" in event.receiver) {
-          event.receiver.playoutDelayHint = 0;
-        }
-        if ("jitterBufferTarget" in event.receiver) {
-          event.receiver.jitterBufferTarget = 0;
-        }
-      } catch {
-        // Ignore unsupported low-latency receiver hints.
-      }
+      applyLowLatencyReceiverHints(event.receiver);
     }
     if (event.track.kind === "audio") {
       receiveAudio(session, event.track, event.receiver);
     } else if (event.track.kind === "video") {
+      session.videoReceiver = event.receiver || null;
       session.stream = new MediaStream([event.track]);
       session.video.srcObject = session.stream;
       void session.video.play().catch((err) => {
@@ -1737,6 +1750,7 @@ form.addEventListener("submit", (event) => {
 
 new ResizeObserver(sizePicture).observe(screen);
 document.addEventListener("visibilitychange", syncSessionVisibility);
+window.addEventListener("focus", syncSessionVisibility);
 stats?.addEventListener("click", () => {
   telemetryVisible = !telemetryVisible;
   syncTelemetry(active);

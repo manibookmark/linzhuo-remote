@@ -522,6 +522,15 @@ func (s *session) viewerLinkName() string {
 	return ""
 }
 
+func isValidPreset(preset string) bool {
+	switch preset {
+	case "auto", "auto-wifi", "quality", "balanced", "wired", "wifi":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *session) handleQuality(msgType string, data []byte) bool {
 	if msgType != "quality-set" {
 		return false
@@ -532,10 +541,7 @@ func (s *session) handleQuality(msgType string, data []byte) bool {
 	var req struct {
 		Preset string `json:"preset"`
 	}
-	if json.Unmarshal(data, &req) != nil || req.Preset == "" {
-		return true
-	}
-	if _, err := s.host.profile(req.Preset); err != nil {
+	if json.Unmarshal(data, &req) != nil || !isValidPreset(req.Preset) {
 		return true
 	}
 	s.qualityMu.Lock()
@@ -831,14 +837,23 @@ func (s *session) run(config capture.Config) {
 			if s.ctx.Err() != nil {
 				break
 			}
-			lastLog = time.Now()
+			resumeNow := time.Now()
+			lastLog = resumeNow
 			winPkts, winBytes, winFrames, winGaps = 0, 0, 0, 0
 			prevNack = s.rtcpStats.nack.Load()
 			prevPLI = s.rtcpStats.pli.Load()
 			prevFIR = s.rtcpStats.fir.Load()
 			prevRR = s.rtcpStats.rrCount.Load()
 			freezeBaseline, dropBaseline = false, false
-			controller.warmupEnd = time.Now().Add(4 * time.Second)
+			// Clear stale pre-pause network metrics and restore full preset
+			// bitrate on resume so an old Wi-Fi blip never leaves the resumed
+			// session trapped in a degraded adaptive tier.
+			s.viewerRTTMs.Store(-1)
+			s.viewerDecMs.Store(-1)
+			s.viewerBuffer.Store(nil)
+			controller = newBitrateController(0, resumeNow)
+			config = applyAdaptiveConfig(baseConfig, 0, 0)
+			s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, 0, 0, "")
 			continue
 		}
 		pendingEarly := s.qualityReq
@@ -963,6 +978,9 @@ func (s *session) run(config capture.Config) {
 				curDropped := s.viewerDropped.Load()
 				rttMs := int(s.viewerRTTMs.Load())
 				decMs := int(s.viewerDecMs.Load())
+				if lastTel := s.lastTelemetry.Load(); lastTel == 0 || now.UnixNano()-lastTel > int64(6*time.Second) {
+					rttMs, decMs = -1, -1
+				}
 				if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 					report := s.viewerBuffer.Load()
 					smooth := (report.fresh(now) && report.smooth) ||
@@ -1069,14 +1087,23 @@ func (s *session) run(config capture.Config) {
 			// Rapid hidden=true -> hidden=false arrived before capture finished
 			// tearing down: restart cleanly instead of treating context.Canceled
 			// as a fatal capture error.
-			lastLog = time.Now()
+			resumeNow := time.Now()
+			lastLog = resumeNow
 			winPkts, winBytes, winFrames, winGaps = 0, 0, 0, 0
 			prevNack = s.rtcpStats.nack.Load()
 			prevPLI = s.rtcpStats.pli.Load()
 			prevFIR = s.rtcpStats.fir.Load()
 			prevRR = s.rtcpStats.rrCount.Load()
 			freezeBaseline, dropBaseline = false, false
-			controller.warmupEnd = time.Now().Add(4 * time.Second)
+			// Clear stale pre-pause network metrics and restore full preset
+			// bitrate on resume so an old Wi-Fi blip never leaves the resumed
+			// session trapped in a degraded adaptive tier.
+			s.viewerRTTMs.Store(-1)
+			s.viewerDecMs.Store(-1)
+			s.viewerBuffer.Store(nil)
+			controller = newBitrateController(0, resumeNow)
+			config = applyAdaptiveConfig(baseConfig, 0, 0)
+			s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, 0, 0, "")
 			continue
 		}
 		if !pausedNow {

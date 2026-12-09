@@ -207,9 +207,17 @@ func (c *bitrateController) observeSample(s adaptSample) (bitrateLevel, perfLeve
 			c.perfBadWindows++
 			c.perfCleanSince = s.now
 		} else {
-			c.perfBadWindows = 0
+			if s.targetFPS >= 45 && s.decMs >= 15 {
+				// Borderline 60fps decode (15-17ms) should decay slowly rather
+				// than resetting a real 4K decode overload streak back to zero.
+				if c.perfBadWindows > 0 {
+					c.perfBadWindows--
+				}
+			} else {
+				c.perfBadWindows = 0
+			}
 			if lowTraffic || (activeCapture && s.actualFPS < float64(s.targetFPS)*0.85) ||
-				s.decMs >= 16 || s.viewerDropped {
+				s.decMs >= 15 || s.viewerDropped {
 				c.perfCleanSince = s.now
 			}
 		}

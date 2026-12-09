@@ -152,7 +152,7 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 	// Register before NACK responder so RTX retransmissions emitted by
 	// nack.Responder pass through rtxSeqInterceptor before SRTP encryption.
 	interceptorRegistry.Add(newRTXSeqFactory())
-	if err := webrtc.ConfigureNackWithOptions(mediaEngine, interceptorRegistry, nil, nack.ResponderSize(4096)); err != nil {
+	if err := webrtc.ConfigureNackWithOptions(mediaEngine, interceptorRegistry, nil, nack.ResponderSize(512)); err != nil {
 		return err
 	}
 	if err := webrtc.ConfigureRTCPReports(interceptorRegistry); err != nil {
@@ -470,7 +470,14 @@ func (h *host) profile(preset string) (capture.Config, error) {
 		}
 		return chosen, nil
 	case "quality":
-		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 3840, 2160, 60, 14000, 52
+		if h.link == netinfo.WiFi {
+			// Over Wi-Fi (especially Intel Macs / software-decoded viewers),
+			// native 4K@30fps gives a 33.3ms frame budget so 4K stays razor-sharp
+			// with zero jitter-buffer backlog instead of saturating 16.6ms.
+			config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 3840, 2160, 30, 10000, 51
+		} else {
+			config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 3840, 2160, 60, 14000, 52
+		}
 	case "balanced":
 		config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 1920, 1080, 30, 5000, 40
 	case "wired":
