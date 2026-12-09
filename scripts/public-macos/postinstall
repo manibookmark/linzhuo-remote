@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+# The released app checks both paths even when Finder gives it a minimal PATH.
+# Check executability without running a third-party program as root.
+volume=${3:-/}
+root=${volume%/}
+command_path="$root/usr/local/bin/ffmpeg"
+usable() {
+    [ -f "$1" ] && [ -x "$1" ]
+}
+if usable "$root/opt/homebrew/bin/ffmpeg" || usable "$command_path"; then
+    exit 0
+fi
+if [ -e "$command_path" ] || [ -L "$command_path" ]; then
+    echo "无法接入内置媒体组件：/usr/local/bin/ffmpeg 已被占用，但不是可执行文件。请修复该文件或链接，再运行邻桌安装器。" >&2
+    exit 1
+fi
+mkdir -p "$root/usr/local/bin"
+ln -s '/Library/Application Support/Linzhuo/runtime/ffmpeg' "$command_path" ||
+    usable "$command_path"
