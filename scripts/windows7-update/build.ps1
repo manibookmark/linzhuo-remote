@@ -28,6 +28,9 @@ foreach ($arch in $Architecture) {
         throw "The Windows 7 $arch base does not match the published 0.9.5-r1 installer."
     }
     $helper = (Get-Item -LiteralPath (Join-Path $HelperDirectory "$arch/win7-update.exe")).FullName
+    if ([Diagnostics.FileVersionInfo]::GetVersionInfo($helper).FileVersion -ne "$Version.0") {
+        throw "Build the Windows 7 $arch updater with the release version $Version before packaging."
+    }
     $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($helper))
     try {
         $reader.BaseStream.Position = 0x3c
