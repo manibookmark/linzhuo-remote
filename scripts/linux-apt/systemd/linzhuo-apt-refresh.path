@@ -1,0 +1,10 @@
+[Unit]
+Description=Publish Linux packages when the signed desktop release changes
+
+[Path]
+PathChanged=/srv/linzhuo/updates/windows-amd64.json
+PathChanged=/srv/linzhuo/downloads/SHA256SUMS.txt
+Unit=linzhuo-apt-refresh.service
+
+[Install]
+WantedBy=multi-user.target

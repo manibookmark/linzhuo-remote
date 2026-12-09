@@ -26,15 +26,17 @@
 
 ## 快速上手
 
-### 1. Windows 桌面版（Windows 10 / 11，64 位）
+### 1. Windows 桌面版与 Windows 7 SP1 兼容预览版
 
-> 系统要求：64 位 Windows 10 / Windows 11（不支持 Windows 7 / 8 / 8.1 及 32 位系统）；依赖 Microsoft Edge WebView2 Runtime（Windows 11 及已更新的 Windows 10 默认内置）。可选的「无显示器虚拟屏（Parsec VDD）」需 Windows 10 1903 及以上或 Windows 11。
+Windows 10 / 11 x64 使用正式版，桌面界面依赖 Microsoft Edge WebView2。可选的 Parsec 虚拟显示器需 Windows 10 1903 及以上或 Windows 11。Windows 7 SP1 使用独立的 32 位或 64 位兼容预览版，自带桌面界面和视频组件，支持在已登录的桌面上远控。Windows 8 / 8.1 暂无对应版本。
 
-1. 从 [邻桌官网](https://lz.zj-ai.cn/) 或 [GitHub Releases](https://github.com/manibookmark/linzhuo-remote/releases) 下载 `Linzhuo-*-windows-x64-setup.exe`（或免安装绿色单文件 `Linzhuo-*-windows-x64.exe`）。
-2. 两台电脑接入同一局域网并打开「邻桌」；首次运行如系统尚无 FFmpeg，应用会自动联网下载并校验轻量版视频组件（约 39 MB），就绪后即可纯离线局域网远控。
+1. 在目标电脑上运行 [Windows 联网安装器](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.7-windows-online-setup.exe)，由安装器识别系统版本和位数。也可选 [Windows 10 / 11 x64 绿色单文件版](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.7-windows-x64.exe)或[各系统离线完整安装包](https://lz.zj-ai.cn/offline/)。
+2. 两台电脑接入同一局域网并打开「邻桌」。Windows 10 / 11 正式版首次运行若缺少 FFmpeg，会联网下载并校验约 39 MB 视频组件。组件就绪后即可断网在局域网内使用。
 3. 在被控机上点击「开启被控」，然后在主控机的「附近设备」点选目标电脑。两端均升级到 v0.9.4 后，Ubuntu 机主第一次可点「允许并记住」，以后同一台电脑从「附近设备」点选即可直接连接。Windows 无人值守服务使用机主分享的配对链接。
 
 Windows 无人值守服务在局域网地址不变时，原配对链接可在电脑重启后继续使用。地址变更或服务证书到期时，从被控机复制新链接。要撤销已分享的服务链接，请在设置中卸载并重新安装无人值守服务。
+
+Windows 7 SP1 兼容预览版从 2026.12.10 版起会自动检查同位数的更新。默认发现新版后询问是否「下载并重启」。在「帮助」中勾选「空闲时自动安装更新」后，邻桌会记住选择，在远控结束且本机共享已暂停时自动下载、校验、安装并重新打开。可在同一菜单关闭自动安装或手动检查。
 
 ### 2. macOS 通用版（macOS 12.0+，Apple Silicon & Intel）
 
@@ -62,6 +64,16 @@ Ubuntu 主控可以在首页右上角「键鼠设置」切换映射。默认情�
 可用 `echo "$XDG_SESSION_TYPE"` 查看当前会话。Wayland 桌面即使设置了 `DISPLAY`，邻桌仍通过系统门户申请授权。仅提供录屏的门户无法接收远程键鼠。系统声音回传另需 `pactl`、PulseAudio 或 PipeWire 的 PulseAudio 服务，以及带 `pulse` 输入和 `libopus` 的 FFmpeg。
 
 **选择安装包**
+
+Ubuntu 24.04 / 26.04 和 Debian 13 的 amd64、arm64 电脑可使用同一个 [Linux 联网安装脚本](https://yl.zj-ai.cn/linzhuo/downloads/linzhuo-linux-install.sh)。下载后，在该目录运行以下命令。
+
+```bash
+sudo bash ./linzhuo-linux-install.sh
+```
+
+脚本识别系统版本和架构，添加邻桌签名 APT 软件源，并按系统的无人值守更新策略配置后续升级。已安装官方 DEB 或 v0.9.5 完整离线包的用户无需卸载，运行一次脚本即可为现有的 `linzhuo` 主程序接入 APT。离线包随附的「检查邻桌更新」菜单仍可手动使用。
+
+从 `.tar.gz` 解压后直接运行的便携副本需要手动更新。要改用 APT 管理的版本，请运行联网安装脚本，以后从系统应用菜单启动「邻桌」。
 
 Ubuntu 用户可以直接下载 [x86-64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.7-linux-amd64.deb) 或 [ARM64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.7-linux-arm64.deb)。也可在[完整下载列表](https://yl.zj-ai.cn/linzhuo/)中选择对应架构和格式。
 
@@ -97,7 +109,7 @@ sudo apt install gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-b
 
 1. 从应用菜单启动「邻桌」，或在终端运行 `linzhuo`。启动器打开本机浏览器；也可以复制终端显示的完整本机地址。
 2. 在同一局域网的 Mac 上打开「附近设备」，点击已开启被控的 Ubuntu。两端使用 v0.9.4 或更新版本时，第一次在 Ubuntu 页面点击「允许并记住」。下次再点设备名就能连，重启后也一样。若只想开放这一次，可选择仅允许本次。旧版主控仍可逐次确认。
-3. 要撤销记住的授权，在 Ubuntu 的共享设置中点击「清除已记住的设备」。要停止当前共享，点击「暂停被控」。如果网络阻止局域网广播，仍可使用本次共享的配对链接。Linux 被控端支持双向纯文本剪贴板，文件传输、远程麦克风和在线升级暂未集成。
+3. 要撤销记住的授权，在 Ubuntu 的共享设置中点击「清除已记住的设备」。要停止当前共享，点击「暂停被控」。如果网络阻止局域网广播，仍可使用本次共享的配对链接。Linux 被控端支持双向纯文本剪贴板，文件传输和远程麦克风暂未集成。
 
 Linux v0.9.2 可在页面顶部打开「本机日志」，查看摘要或原始日志，并导出为文本文件。
 

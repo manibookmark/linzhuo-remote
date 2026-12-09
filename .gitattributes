@@ -1,2 +1,6 @@
 scripts/build-linux.sh text eol=lf
 scripts/linux/*.desktop text eol=lf
+scripts/linux-online/*.sh text eol=lf
+scripts/linux-apt/*.py text eol=lf
+scripts/linux-apt/*.conf text eol=lf
+scripts/linux-apt/systemd/* text eol=lf
