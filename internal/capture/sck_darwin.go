@@ -230,9 +230,12 @@ static void linzhuoCalcScaledSize(size_t srcW, size_t srcH, int maxW, int maxH, 
     IOSurfaceRef _lastSurface;
     uint64_t _frameCount;
     uint64_t _lastFrameMs;
+    uint64_t _lastKeyMs;
     int64_t _lastPTS90k;
     int _targetFPS;
     int _bitrateKbps;
+    int _llrcEnabled;
+    int _maxInFlight;
     uint8_t *_copyBuf;
     size_t _copyCap;
 }
@@ -244,7 +247,7 @@ static void linzhuoCalcScaledSize(size_t srcW, size_t srcH, int maxW, int maxH, 
 @property (nonatomic, assign) float *interleaveBuf;
 @property (nonatomic, assign) size_t interleaveCap;
 - (void)stopAndClose;
-- (void)encodePixelBuffer:(CVPixelBufferRef)img backingSurface:(IOSurfaceRef)surface forceKey:(BOOL)forceKey;
+- (void)encodePixelBuffer:(CVPixelBufferRef)img backingSurface:(IOSurfaceRef)surface forceKey:(BOOL)forceKey isHeartbeat:(BOOL)isHeartbeat;
 @end
 
 static void linzhuoVTOutputCallback(
@@ -397,8 +400,11 @@ static void linzhuoVTOutputCallback(
         _lastSurface = NULL;
         _frameCount = 0;
         _lastFrameMs = 0;
+        _lastKeyMs = 0;
         _lastPTS90k = 0;
         _targetFPS = 60;
+        _llrcEnabled = 0;
+        _maxInFlight = 3;
         _copyBuf = NULL;
         _copyCap = 0;
     }
@@ -497,16 +503,24 @@ static void linzhuoVTOutputCallback(
     }
 }
 
-- (void)encodePixelBuffer:(CVPixelBufferRef)img backingSurface:(IOSurfaceRef)surface forceKey:(BOOL)forceKey {
+- (void)encodePixelBuffer:(CVPixelBufferRef)img backingSurface:(IOSurfaceRef)surface forceKey:(BOOL)forceKey isHeartbeat:(BOOL)isHeartbeat {
     if (!img || !_vtSession || atomic_load(&_stopped)) {
         return;
     }
-    // Drop unencoded frames cleanly if VideoToolbox already has 2 frames in flight
-    // so encoder backpressure never builds multi-frame glass-to-glass latency.
-    if (!forceKey && atomic_load(&_inFlight) >= 2) {
+    // Drop unencoded frames cleanly if VideoToolbox already has enough frames
+    // in flight so encoder backpressure never builds multi-frame latency.
+    int maxIF = _maxInFlight > 0 ? _maxInFlight : 2;
+    if (!forceKey && atomic_load(&_inFlight) >= maxIF) {
         return;
     }
     double uptime = [[NSProcessInfo processInfo] systemUptime];
+    uint64_t nowMs = (uint64_t)(uptime * 1000.0);
+    // Low-latency rate control uses infinite GOP on Apple Silicon unless an
+    // explicit keyframe is requested, so enforce periodic IDRs here too.
+    uint64_t keyIntervalMs = isHeartbeat ? 4000 : 2000;
+    if (!forceKey && _llrcEnabled && (_lastKeyMs == 0 || (nowMs >= _lastKeyMs && nowMs - _lastKeyMs >= keyIntervalMs))) {
+        forceKey = YES;
+    }
     int64_t pts90k = (int64_t)(uptime * 90000.0);
     if (pts90k <= _lastPTS90k) {
         pts90k = _lastPTS90k + 1;
@@ -540,7 +554,10 @@ static void linzhuoVTOutputCallback(
         return;
     }
     _frameCount++;
-    _lastFrameMs = (uint64_t)(uptime * 1000.0);
+    _lastFrameMs = nowMs;
+    if (forceKey) {
+        _lastKeyMs = nowMs;
+    }
 }
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type API_AVAILABLE(macos(12.3)) {
@@ -673,7 +690,7 @@ static void linzhuoVTOutputCallback(
         CVPixelBufferRelease(prev);
     }
     BOOL forceKey = (_frameCount == 0);
-    [self encodePixelBuffer:img backingSurface:NULL forceKey:forceKey];
+    [self encodePixelBuffer:img backingSurface:NULL forceKey:forceKey isHeartbeat:NO];
 }
 
 @end
@@ -681,28 +698,60 @@ static void linzhuoVTOutputCallback(
 static VTCompressionSessionRef linzhuoCreateVTSession(
     LinzhuoSCKSession *sess, size_t outW, size_t outH, int fps, int bitrateKbps, int profileCode, char **errOut
 ) {
-    NSDictionary *encSpec = @{
-        (__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder : @YES,
-    };
     VTCompressionSessionRef vtSession = NULL;
-    OSStatus vtSt = VTCompressionSessionCreate(
-        kCFAllocatorDefault,
-        (int32_t)outW,
-        (int32_t)outH,
-        kCMVideoCodecType_H264,
-        (__bridge CFDictionaryRef)encSpec,
-        NULL,
-        NULL,
-        linzhuoVTOutputCallback,
-        (__bridge void *)sess,
-        &vtSession
-    );
+    OSStatus vtSt = -1;
+    int llrcEnabled = 0;
+    // Prefer zero-frame-delay LowLatencyRateControl (macOS 11.3+) so hardware
+    // encoders (especially Intel QuickSync) emit every frame immediately (~10ms)
+    // instead of buffering 1 frame until the next frame arrives.
+    if (@available(macOS 11.3, *)) {
+        NSDictionary *llrcSpec = @{
+            (__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder : @YES,
+            (__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl : @YES,
+        };
+        vtSt = VTCompressionSessionCreate(
+            kCFAllocatorDefault,
+            (int32_t)outW,
+            (int32_t)outH,
+            kCMVideoCodecType_H264,
+            (__bridge CFDictionaryRef)llrcSpec,
+            NULL,
+            NULL,
+            linzhuoVTOutputCallback,
+            (__bridge void *)sess,
+            &vtSession
+        );
+        if (vtSt == noErr && vtSession) {
+            llrcEnabled = 1;
+        }
+    }
+    if (!vtSession) {
+        NSDictionary *encSpec = @{
+            (__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder : @YES,
+        };
+        vtSt = VTCompressionSessionCreate(
+            kCFAllocatorDefault,
+            (int32_t)outW,
+            (int32_t)outH,
+            kCMVideoCodecType_H264,
+            (__bridge CFDictionaryRef)encSpec,
+            NULL,
+            NULL,
+            linzhuoVTOutputCallback,
+            (__bridge void *)sess,
+            &vtSession
+        );
+    }
     if (vtSt != noErr || !vtSession) {
         char msgBuf[128];
         snprintf(msgBuf, sizeof(msgBuf), "VideoToolbox 创建硬件编码器失败 (OSStatus=%d)", (int)vtSt);
         *errOut = strdup(msgBuf);
         return NULL;
     }
+    sess->_llrcEnabled = llrcEnabled;
+    // Allow 3 in-flight frames at 2.5K/4K (or when non-LLRC holds 1 buffered frame)
+    // so hardware pipelines sustain 50-60 fps without artificial half-rate drops.
+    sess->_maxInFlight = (!llrcEnabled || outW >= 2560) ? 3 : 2;
 
     // Ultra-low-latency real-time H.264 configuration (0 B-frames, prioritize speed, 2s GOP).
     VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
@@ -747,11 +796,16 @@ static VTCompressionSessionRef linzhuoCreateVTSession(
         VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, gopDurNum);
         CFRelease(gopDurNum);
     }
-    int32_t fps32 = fps;
-    CFNumberRef fpsNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &fps32);
-    if (fpsNum) {
-        VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_ExpectedFrameRate, fpsNum);
-        CFRelease(fpsNum);
+    // Do not set ExpectedFrameRate under LowLatencyRateControl: Apple's LLRC
+    // rate controller drops alternating frames (kVTEncodeInfo_FrameDropped) when
+    // ExpectedFrameRate is combined with real-time VFR desktop timestamps.
+    if (!llrcEnabled) {
+        int32_t fps32 = fps;
+        CFNumberRef fpsNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &fps32);
+        if (fpsNum) {
+            VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_ExpectedFrameRate, fpsNum);
+            CFRelease(fpsNum);
+        }
     }
     if (linzhuoVTSetAverageBitrate(vtSession, bitrateKbps) == noErr) {
         sess->_bitrateKbps = bitrateKbps;
@@ -771,11 +825,14 @@ static VTCompressionSessionRef linzhuoCreateVTSession(
 }
 
 static void linzhuoAttachHeartbeat(LinzhuoSCKSession *sess) {
+    // Keep static desktop refresh at ~120ms (~8.3 fps, tiny skip P-frames) so
+    // Chromium WebRTC does not trigger false 150ms video-freeze alerts on idle
+    // transitions while consuming negligible LAN bandwidth.
     dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, sess.sampleQueue);
     dispatch_source_set_timer(timer,
-        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(400 * NSEC_PER_MSEC)),
-        (uint64_t)(400 * NSEC_PER_MSEC),
-        (uint64_t)(50 * NSEC_PER_MSEC));
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_MSEC)),
+        (uint64_t)(120 * NSEC_PER_MSEC),
+        (uint64_t)(15 * NSEC_PER_MSEC));
     __weak LinzhuoSCKSession *weakSess = sess;
     dispatch_source_set_event_handler(timer, ^{
         LinzhuoSCKSession *s = weakSess;
@@ -783,8 +840,8 @@ static void linzhuoAttachHeartbeat(LinzhuoSCKSession *sess) {
             return;
         }
         uint64_t nowMs = (uint64_t)([[NSProcessInfo processInfo] systemUptime] * 1000.0);
-        if (nowMs >= s->_lastFrameMs && nowMs - s->_lastFrameMs >= 350) {
-            [s encodePixelBuffer:s->_lastPixelBuf backingSurface:s->_lastSurface forceKey:NO];
+        if (nowMs >= s->_lastFrameMs && nowMs - s->_lastFrameMs >= 115) {
+            [s encodePixelBuffer:s->_lastPixelBuf backingSurface:s->_lastSurface forceKey:NO isHeartbeat:YES];
         }
     });
     sess.heartbeat = timer;
@@ -1030,7 +1087,7 @@ static uintptr_t linzhuoCGDSStartVideo(
                 CFRelease(prevSurf);
             }
             BOOL forceKey = (s->_frameCount == 0);
-            [s encodePixelBuffer:pb backingSurface:frameSurface forceKey:forceKey];
+            [s encodePixelBuffer:pb backingSurface:frameSurface forceKey:forceKey isHeartbeat:NO];
         };
 
         NSMutableDictionary *props = [NSMutableDictionary dictionary];
@@ -1044,7 +1101,7 @@ static uintptr_t linzhuoCGDSStartVideo(
             props[(__bridge NSString *)g_cgds.keyMinFrameTime] = @(1.0 / (double)fps);
         }
         if (g_cgds.keyQueueDepth) {
-            props[(__bridge NSString *)g_cgds.keyQueueDepth] = @4;
+            props[(__bridge NSString *)g_cgds.keyQueueDepth] = @6;
         }
         if (g_cgds.keyYCbCrMatrix && g_cgds.valYCbCr709) {
             props[(__bridge NSString *)g_cgds.keyYCbCrMatrix] = (__bridge id)g_cgds.valYCbCr709;
@@ -1096,16 +1153,18 @@ static uintptr_t linzhuoCGDSStartVideo(
 typedef struct {
     uint64_t capFrames;
     int vtLastErr;
+    int llrc;
 } LinzhuoNativeCaptureDiag;
 
 static LinzhuoNativeCaptureDiag linzhuoNativeCaptureDiag(uintptr_t handle) {
-    LinzhuoNativeCaptureDiag d = {0, 0};
+    LinzhuoNativeCaptureDiag d = {0, 0, 0};
     if (handle == 0) {
         return d;
     }
     LinzhuoSCKSession *sess = (__bridge LinzhuoSCKSession *)(void *)handle;
     d.capFrames = atomic_load(&sess->_capFrames);
     d.vtLastErr = atomic_load(&sess->_vtLastErr);
+    d.llrc = sess->_llrcEnabled;
     return d;
 }
 
@@ -1501,9 +1560,10 @@ func streamNativeDarwinVideo(ctx context.Context, config Config, encoder encoder
 
 		if !started {
 			started = true
+			diag := C.linzhuoNativeCaptureDiag(C.uintptr_t(handle))
 			slog.Info(label+" zero-copy capture started",
 				"size", fmt.Sprintf("%dx%d", int(actualW), int(actualH)),
-				"fps", config.FPS, "firstFrameMs", time.Since(startAt).Milliseconds())
+				"fps", config.FPS, "llrc", diag.llrc != 0, "firstFrameMs", time.Since(startAt).Milliseconds())
 		}
 		_ = r.SetReadDeadline(time.Now().Add(stallTimeout))
 
