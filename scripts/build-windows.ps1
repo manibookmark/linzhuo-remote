@@ -1,6 +1,6 @@
 ﻿param(
     [ValidatePattern('^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')]
-    [string]$Version = '0.9.5',
+    [string]$Version = '0.9.6',
     [string]$Output = 'dist/Linzhuo.exe',
     [string]$ManifestURL = 'https://yl.zj-ai.cn/linzhuo/updates/windows-amd64.json',
     [string]$PublicKey = ''
