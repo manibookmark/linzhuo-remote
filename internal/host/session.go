@@ -361,6 +361,9 @@ func (s *session) monitorVideoRTCP(sender *webrtc.RTPSender) {
 				s.rtcpStats.nack.Add(1)
 			case *rtcp.PictureLossIndication:
 				s.rtcpStats.pli.Add(1)
+				// Silence stale pre-PLI RTX bursts briefly so the fresh
+				// recovery keyframe gets clean Wi-Fi airtime.
+				s.host.rtx.suppressFor(600 * time.Millisecond)
 				if s.keyFrameReq != nil {
 					select {
 					case s.keyFrameReq <- struct{}{}:
@@ -369,6 +372,7 @@ func (s *session) monitorVideoRTCP(sender *webrtc.RTPSender) {
 				}
 			case *rtcp.FullIntraRequest:
 				s.rtcpStats.fir.Add(1)
+				s.host.rtx.suppressFor(600 * time.Millisecond)
 				if s.keyFrameReq != nil {
 					select {
 					case s.keyFrameReq <- struct{}{}:
@@ -815,6 +819,8 @@ func (s *session) run(config capture.Config) {
 	s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, controller.level, controller.perfLevel, "")
 	pacer := newBurstPacer(s.host.link == netinfo.Wired)
 	defer pacer.close()
+	s.host.rtx.reset()
+	var congestedUntil time.Time
 	var rewriter rtpRewriter
 	lastLog := time.Now()
 	var winPkts, winBytes, winFrames, winGaps uint64
@@ -851,6 +857,8 @@ func (s *session) run(config capture.Config) {
 			s.viewerRTTMs.Store(-1)
 			s.viewerDecMs.Store(-1)
 			s.viewerBuffer.Store(nil)
+			s.host.rtx.reset()
+			congestedUntil = time.Time{}
 			controller = newBitrateController(0, resumeNow)
 			config = applyAdaptiveConfig(baseConfig, 0, 0)
 			s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, 0, 0, "")
@@ -896,12 +904,14 @@ func (s *session) run(config capture.Config) {
 			attemptConfig.BitrateUpdates = capture.NewBitrateUpdates()
 		}
 		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+			now := time.Now()
 			wired := s.host.link == netinfo.Wired && s.viewerLinkName() != string(netinfo.WiFi)
 			smooth := config.Width >= 2560 || config.Height >= 1440
-			if report := s.viewerBuffer.Load(); report.fresh(time.Now()) && report.smooth {
+			if report := s.viewerBuffer.Load(); report.fresh(now) && report.smooth {
 				smooth = true
 			}
-			pacer.configure(wired, smooth)
+			congested := !wired && now.Before(congestedUntil)
+			pacer.configureLink(wired, smooth, congested)
 		}
 		adapt := func(sample adaptSample) {
 			if nextAdaptCfg != nil {
@@ -981,14 +991,6 @@ func (s *session) run(config capture.Config) {
 				if lastTel := s.lastTelemetry.Load(); lastTel == 0 || now.UnixNano()-lastTel > int64(6*time.Second) {
 					rttMs, decMs = -1, -1
 				}
-				if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-					report := s.viewerBuffer.Load()
-					smooth := (report.fresh(now) && report.smooth) ||
-						config.Width >= 2560 || config.Height >= 1440 ||
-						curNack > prevNack
-					wired := s.host.link == netinfo.Wired && s.viewerLinkName() != string(netinfo.WiFi)
-					pacer.configure(wired, smooth)
-				}
 				rrFrac := float64(s.rtcpStats.rrFrac.Load()) / 256.0
 				if curRR == prevRR {
 					rrFrac = 0 // no fresh receiver report in this window
@@ -997,6 +999,19 @@ func (s *session) run(config capture.Config) {
 				if winPkts > 0 {
 					// Each NACK lists at least one missing packet.
 					loss = max(loss, float64(curNack-prevNack)/float64(winPkts))
+				}
+				if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+					report := s.viewerBuffer.Load()
+					smooth := (report.fresh(now) && report.smooth) ||
+						config.Width >= 2560 || config.Height >= 1440 ||
+						curNack > prevNack
+					wired := s.host.link == netinfo.Wired && s.viewerLinkName() != string(netinfo.WiFi)
+					if !wired && (curNack > prevNack || loss >= 0.03 || rttMs >= 100) {
+						congestedUntil = now.Add(8 * time.Second)
+					}
+					congested := !wired && now.Before(congestedUntil)
+					s.host.rtx.setCongested(congested)
+					pacer.configureLink(wired, smooth, congested)
 				}
 				stalled := freezeBaseline && curFreezes > prevFreezes
 				prevFreezes, freezeBaseline = curFreezes, true
@@ -1101,6 +1116,8 @@ func (s *session) run(config capture.Config) {
 			s.viewerRTTMs.Store(-1)
 			s.viewerDecMs.Store(-1)
 			s.viewerBuffer.Store(nil)
+			s.host.rtx.reset()
+			congestedUntil = time.Time{}
 			controller = newBitrateController(0, resumeNow)
 			config = applyAdaptiveConfig(baseConfig, 0, 0)
 			s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, 0, 0, "")

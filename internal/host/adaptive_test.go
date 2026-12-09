@@ -378,3 +378,33 @@ func TestUpdateCaptureBitrateFallsBackAfterEncoderRejection(t *testing.T) {
 		t.Fatal("rejected bitrate change did not trigger the fallback")
 	}
 }
+
+func TestBitrateControllerFastReliefOnWiFiCollapse(t *testing.T) {
+	start := time.Now()
+	c := newBitrateController(0, start)
+	lvl, perf, reason, changed := c.observeSample(adaptSample{
+		now:        start.Add(6 * time.Second),
+		loss:       0.18,
+		winPkts:    180,
+		actualKbps: 1800,
+		capKbps:    10000,
+		rttMs:      1900,
+		decMs:      -1,
+	})
+	if !changed || lvl != 2 || perf != 0 {
+		t.Fatalf("expected 2-tier fast drop (lvl=2, perf=0) on Wi-Fi collapse, got lvl=%d perf=%d changed=%v reason=%q", lvl, perf, changed, reason)
+	}
+	// If collapse persists after 4s warmup, drop directly to the floor tier.
+	lvl, _, _, changed = c.observeSample(adaptSample{
+		now:        start.Add(11 * time.Second),
+		loss:       0.12,
+		winPkts:    120,
+		actualKbps: 1200,
+		capKbps:    5500,
+		rttMs:      1500,
+		decMs:      -1,
+	})
+	if !changed || lvl != len(bitrateLevels)-1 {
+		t.Fatalf("expected floor tier %d on sustained Wi-Fi collapse, got lvl=%d changed=%v", len(bitrateLevels)-1, lvl, changed)
+	}
+}

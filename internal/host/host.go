@@ -74,6 +74,7 @@ type host struct {
 	audio   audioCaptureFunc
 	logger  *log.Logger
 	link    netinfo.Link
+	rtx     *rtxSeqFactory
 	// routeAudio prepares host speakers and the virtual mic for a session and
 	// returns a function that restores them; nil when audio is simulated.
 	routeAudio func() func()
@@ -151,7 +152,8 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 	interceptorRegistry := &interceptor.Registry{}
 	// Register before NACK responder so RTX retransmissions emitted by
 	// nack.Responder pass through rtxSeqInterceptor before SRTP encryption.
-	interceptorRegistry.Add(newRTXSeqFactory())
+	rtxFactory := newRTXSeqFactory()
+	interceptorRegistry.Add(rtxFactory)
 	if err := webrtc.ConfigureNackWithOptions(mediaEngine, interceptorRegistry, nil, nack.ResponderSize(512)); err != nil {
 		return err
 	}
@@ -193,7 +195,7 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 			webrtc.WithSettingEngine(settings),
 		),
 		invite: invite, options: options, input: device, capture: runCapture, logger: logger,
-		link: netinfo.LinkOf(address.Addr()), deviceName: options.deviceName,
+		link: netinfo.LinkOf(address.Addr()), rtx: rtxFactory, deviceName: options.deviceName,
 	}
 	h.audio = options.audio
 	h.routeAudio = options.routing

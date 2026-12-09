@@ -25,16 +25,29 @@ func newBurstPacer(wired bool) *burstPacer {
 }
 
 func (p *burstPacer) configure(wired, smoothWiFi bool) {
+	p.configureLink(wired, smoothWiFi, false)
+}
+
+func (p *burstPacer) configureLink(wired, smoothWiFi, congestedWiFi bool) {
 	if wired {
 		p.firstWait, p.chunkSize, p.interval = 72, 24, 500*time.Microsecond
 		return
 	}
 	p.firstWait, p.chunkSize, p.interval = 26, 10, time.Millisecond
+	if congestedWiFi {
+		// Under active Wi-Fi packet loss or high RTT, pace large 4K recovery IDRs
+		// gently (~12 Mbps peak burst) so tail packets do not overflow single-stream
+		// Wi-Fi TX queues while keeping tiny 1-3 packet P-frames unthrottled.
+		p.firstWait = 4
+		p.chunkSize = 2
+		p.interval = 1500 * time.Microsecond
+		return
+	}
 	if smoothWiFi {
 		// Space medium P-frames after four packets and cap large 4K IDR bursts
-		// to 6 packets/ms (~55 Mbps) so Wi-Fi AP TX queues do not drop packets.
+		// to 3 packets/ms (~27 Mbps) so single-stream Wi-Fi + AWDL queues stay clean.
 		p.firstWait = 5
-		p.chunkSize = 6
+		p.chunkSize = 3
 	}
 }
 

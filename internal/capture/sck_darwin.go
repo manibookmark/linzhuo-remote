@@ -186,9 +186,11 @@ static OSStatus linzhuoVTSetAverageBitrate(VTCompressionSessionRef session, int 
 }
 
 static OSStatus linzhuoVTSetDataRateLimit(VTCompressionSessionRef session, int kbps) {
-    int64_t bytesPerSecond = (int64_t)kbps * 1000LL / 8LL * 5LL / 4LL;
+    // Allow a 1.5x burst allowance averaged over 2.0s so a 4K recovery IDR
+    // right after a live downward bitrate step is not dropped by VideoToolbox.
+    int64_t bytesPerWindow = (int64_t)kbps * 1000LL / 8LL * 3LL;
     return VTSessionSetProperty(session, kVTCompressionPropertyKey_DataRateLimits,
-                                (__bridge CFArrayRef)@[ @(bytesPerSecond), @(1.0) ]);
+                                (__bridge CFArrayRef)@[ @(bytesPerWindow), @(2.0) ]);
 }
 
 static void linzhuoCalcScaledSize(size_t srcW, size_t srcH, int maxW, int maxH, size_t *outW, size_t *outH) {
@@ -224,6 +226,7 @@ static void linzhuoCalcScaledSize(size_t srcW, size_t srcH, int maxW, int maxH, 
     _Atomic int _keyFramePending;
     _Atomic uint64_t _capFrames;
     _Atomic uint64_t _lastKeyMs;
+    _Atomic uint64_t _lastKeySubmitMs;
     pthread_mutex_t _writeLock;
     int _pipeFD;
     VTCompressionSessionRef _vtSession;
@@ -260,7 +263,6 @@ static void linzhuoVTOutputCallback(
     VTEncodeInfoFlags infoFlags,
     CMSampleBufferRef sampleBuffer
 ) {
-    (void)infoFlags;
     LinzhuoSCKSession *sess = (__bridge LinzhuoSCKSession *)outputCallbackRefCon;
     if (sess) {
         atomic_fetch_sub(&sess->_inFlight, 1);
@@ -277,7 +279,18 @@ static void linzhuoVTOutputCallback(
         }
         return;
     }
-    if (!sampleBuffer || !CMSampleBufferDataIsReady(sampleBuffer)) {
+    if ((infoFlags & kVTEncodeInfo_FrameDropped) != 0 || !sampleBuffer || !CMSampleBufferDataIsReady(sampleBuffer)) {
+        if (sess) {
+            uint64_t submitMs = atomic_load(&sess->_lastKeySubmitMs);
+            uint64_t emittedMs = atomic_load(&sess->_lastKeyMs);
+            if (submitMs > emittedMs) {
+                // VideoToolbox dropped a forced recovery keyframe (for example
+                // right after a live downward bitrate step); re-arm immediately
+                // so the viewer's PLI is never silently swallowed.
+                atomic_store(&sess->_lastKeySubmitMs, 0);
+                atomic_store(&sess->_keyFramePending, 1);
+            }
+        }
         return;
     }
     if (!sess || atomic_load(&sess->_stopped)) {
@@ -302,6 +315,8 @@ static void linzhuoVTOutputCallback(
         // never double-fires an extra 4K IDR right after VideoToolbox emits one.
         uint64_t keyNowMs = (uint64_t)([[NSProcessInfo processInfo] systemUptime] * 1000.0);
         atomic_store(&sess->_lastKeyMs, keyNowMs);
+        atomic_store(&sess->_lastKeySubmitMs, keyNowMs);
+        atomic_store(&sess->_keyFramePending, 0);
     }
 
     // Extract SPS/PPS parameter sets on keyframes and discover AVCC NAL length size.
@@ -404,6 +419,7 @@ static void linzhuoVTOutputCallback(
         atomic_store(&_keyFramePending, 0);
         atomic_store(&_capFrames, 0);
         atomic_store(&_lastKeyMs, 0);
+        atomic_store(&_lastKeySubmitMs, 0);
         pthread_mutex_init(&_writeLock, NULL);
         _pipeFD = -1;
         _vtSession = NULL;
@@ -529,9 +545,12 @@ static void linzhuoVTOutputCallback(
     double uptime = [[NSProcessInfo processInfo] systemUptime];
     uint64_t nowMs = (uint64_t)(uptime * 1000.0);
     uint64_t lastKeyMs = atomic_load(&_lastKeyMs);
+    uint64_t lastSubmitMs = atomic_load(&_lastKeySubmitMs);
+    BOOL keyInFlight = (lastSubmitMs > lastKeyMs) && (nowMs >= lastSubmitMs) && (nowMs - lastSubmitMs < 250);
     // Honor RTCP PLI/FIR on-demand keyframe requests (rate-limited to >=1000ms
-    // so repeated PLIs during a Wi-Fi stall do not emit back-to-back IDR bursts).
-    if (!forceKey && atomic_load(&_keyFramePending) != 0) {
+    // after an actually emitted IDR so repeated PLIs during a Wi-Fi stall do
+    // not emit back-to-back IDR bursts, while dropped IDRs retry immediately).
+    if (!forceKey && !keyInFlight && atomic_load(&_keyFramePending) != 0) {
         if (lastKeyMs == 0 || (nowMs >= lastKeyMs && nowMs - lastKeyMs >= 1000)) {
             atomic_store(&_keyFramePending, 0);
             forceKey = YES;
@@ -542,7 +561,7 @@ static void linzhuoVTOutputCallback(
     uint64_t keyIntervalMs = isHeartbeat
         ? (_keyIntervalIdleMs > 0 ? _keyIntervalIdleMs : 5000)
         : (_keyIntervalActiveMs > 0 ? _keyIntervalActiveMs : 3000);
-    if (!forceKey && _llrcEnabled && (lastKeyMs == 0 || (nowMs >= lastKeyMs && nowMs - lastKeyMs >= keyIntervalMs))) {
+    if (!forceKey && !keyInFlight && _llrcEnabled && (lastKeyMs == 0 || (nowMs >= lastKeyMs && nowMs - lastKeyMs >= keyIntervalMs))) {
         forceKey = YES;
     }
     int64_t pts90k = (int64_t)(uptime * 90000.0);
@@ -571,6 +590,9 @@ static void linzhuoVTOutputCallback(
         atomic_fetch_sub(&_inFlight, 1);
         int expected = 0;
         atomic_compare_exchange_strong(&_vtLastErr, &expected, (int)encSt);
+        if (forceKey) {
+            atomic_store(&_keyFramePending, 1);
+        }
         if (surface != NULL) {
             IOSurfaceDecrementUseCount(surface);
             CFRelease(surface);
@@ -580,7 +602,7 @@ static void linzhuoVTOutputCallback(
     _frameCount++;
     _lastFrameMs = nowMs;
     if (forceKey) {
-        atomic_store(&_lastKeyMs, nowMs);
+        atomic_store(&_lastKeySubmitMs, nowMs);
     }
 }
 
@@ -869,7 +891,8 @@ static void linzhuoAttachHeartbeat(LinzhuoSCKSession *sess) {
             return;
         }
         uint64_t nowMs = (uint64_t)([[NSProcessInfo processInfo] systemUptime] * 1000.0);
-        if (nowMs >= s->_lastFrameMs && nowMs - s->_lastFrameMs >= 115) {
+        BOOL wantKey = (atomic_load(&s->_keyFramePending) != 0);
+        if (wantKey || (nowMs >= s->_lastFrameMs && nowMs - s->_lastFrameMs >= 115)) {
             [s encodePixelBuffer:s->_lastPixelBuf backingSurface:s->_lastSurface forceKey:NO isHeartbeat:YES];
         }
     });

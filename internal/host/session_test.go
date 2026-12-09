@@ -194,6 +194,10 @@ func TestWiFiBurstPacingUsesFreshBufferReports(t *testing.T) {
 			}
 		}
 	}
+	p.configureLink(false, true, true)
+	if p.firstWait != 4 || p.chunkSize != 2 || p.interval != 1500*time.Microsecond {
+		t.Fatalf("congested Wi-Fi pacer = (%d, %d, %v), want (4, 2, 1.5ms)", p.firstWait, p.chunkSize, p.interval)
+	}
 	p.configure(true, true)
 	if p.firstWait != newBurstPacer(true).firstWait {
 		t.Fatal("Wi-Fi feedback changed the wired burst limit")

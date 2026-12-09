@@ -247,3 +247,50 @@ func TestRTXSeqInterceptorCapsNACKStormBurst(t *testing.T) {
 		}
 	}
 }
+
+func TestRTXSeqInterceptorSuppressesRTXOnPLIAndCongestion(t *testing.T) {
+	f := &rtxSeqFactory{initialSeq: func() uint16 { return 200 }}
+	i, err := f.NewInterceptor("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seqs []uint16
+	base := interceptor.RTPWriterFunc(func(h *rtp.Header, payload []byte, _ interceptor.Attributes) (int, error) {
+		seqs = append(seqs, h.SequenceNumber)
+		return len(payload), nil
+	})
+	wrapped := i.BindLocalStream(&interceptor.StreamInfo{
+		SSRC:               0x11111111,
+		SSRCRetransmission: 0x22222222,
+	}, base)
+	payload := []byte{0, 1, 2, 3}
+
+	// Suppressing RTX right after a PLI drops stale retransmissions cleanly
+	// without advancing nextSeq.
+	f.suppressFor(40 * time.Millisecond)
+	for k := range 20 {
+		if _, err := wrapped.Write(&rtp.Header{SSRC: 0x22222222, SequenceNumber: uint16(k)}, payload, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(seqs) != 0 {
+		t.Fatalf("suppressed RTX emitted %d packets, want 0", len(seqs))
+	}
+
+	// Under congestion, RTX bursts are further capped to rtxBurstCongested.
+	f.suppressFor(0)
+	f.setCongested(true)
+	for k := range 20 {
+		if _, err := wrapped.Write(&rtp.Header{SSRC: 0x22222222, SequenceNumber: uint16(k)}, payload, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(seqs) != rtxBurstCongested {
+		t.Fatalf("congested RTX emitted %d packets, want cap %d", len(seqs), rtxBurstCongested)
+	}
+	for idx, seq := range seqs {
+		if seq != uint16(200+idx) {
+			t.Fatalf("seqs[%d] = %d, want %d (monotonic after suppression)", idx, seq, 200+idx)
+		}
+	}
+}

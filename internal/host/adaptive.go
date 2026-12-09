@@ -174,7 +174,7 @@ func (c *bitrateController) observeSample(s adaptSample) (bitrateLevel, perfLeve
 	minTrafficKbps := max(800.0, float64(s.capKbps)*0.25)
 	lowTraffic := s.winPkts < 180 || (s.actualKbps > 0 && s.actualKbps < minTrafficKbps)
 
-	var netBad, netSevere bool
+	var netBad, netSevere, netCollapse bool
 	if lowTraffic {
 		netBad = (s.loss >= 0.25 && s.winPkts >= 80) || (s.rttMs >= 100 && s.winPkts >= 60)
 		netSevere = s.loss >= 0.35 && s.winPkts >= 120
@@ -182,6 +182,8 @@ func (c *bitrateController) observeSample(s adaptSample) (bitrateLevel, perfLeve
 		netBad = s.loss >= 0.04 || (s.stalled && s.loss >= 0.02) || s.rttMs >= 65
 		netSevere = s.loss >= 0.12 && s.winPkts >= 220
 	}
+	netCollapse = (s.rttMs >= 500 && s.loss >= 0.10 && s.winPkts >= 80) ||
+		(s.rttMs >= 1000 && s.loss >= 0.05 && s.winPkts >= 60)
 
 	if !netBad {
 		c.badWindows = 0
@@ -227,6 +229,16 @@ func (c *bitrateController) observeSample(s adaptSample) (bitrateLevel, perfLeve
 
 	lastBitrate := len(bitrateLevels) - 1
 	switch {
+	case c.level < lastBitrate && netCollapse:
+		// Under catastrophic Wi-Fi bufferbloat (e.g. RTT >= 500ms with >= 10%
+		// loss), step down two bitrate tiers at once so the next PLI recovery
+		// IDR shrinks immediately instead of stalling 10+ seconds waiting on
+		// single-step reductions.
+		c.level = min(c.level+2, lastBitrate)
+		c.badWindows = 0
+		c.lastChange, c.cleanSince, c.warmupEnd = s.now, s.now, s.now.Add(4*time.Second)
+		return c.level, c.perfLevel, fmt.Sprintf("严重拥塞快速降码率 丢包 %.1f%% RTT=%dms", s.loss*100, max(s.rttMs, 0)), true
+
 	case c.level < lastBitrate && (netSevere || c.badWindows >= 2):
 		c.level++
 		c.badWindows = 0
