@@ -4,10 +4,12 @@ export LC_ALL=C DEBIAN_FRONTEND=noninteractive
 
 # This test installs, downgrades and updates real packages. Only run it in
 # a fresh Docker container, with the QA scripts mounted separately from /etc.
-if [[ ! -f /.dockerenv || $(id -u) != 0 || ! -f /qa/install.sh || $# != 2 ]]; then
+if [[ ! -f /.dockerenv || $(id -u) != 0 || ! -f /qa/install.sh || $# != 3 ]]; then
     echo 'Run the release QA workflow with a disposable distribution container.' >&2
     exit 1
 fi
+mode=$3
+case "$mode" in candidate|release) ;; *) echo "Unknown QA mode: $mode" >&2; exit 1 ;; esac
 . /etc/os-release
 arch=$(dpkg --print-architecture)
 [[ "$ID:$VERSION_ID" == "$1" && "$arch" == "$2" ]]
@@ -21,15 +23,32 @@ test -z "$(dpkg-query -W -f='${db:Status-Status}' linzhuo 2>/dev/null || true)"
 work=$(mktemp -d)
 cd "$work"
 apt-get -o Acquire::Retries=3 update
-apt-get install -y --no-install-recommends ca-certificates curl gpgv cron
+apt-get install -y --no-install-recommends ca-certificates curl gpgv cron procps
 # Docker images do not boot systemd. Use a real cron daemon for images that
 # provide apt-compat and run unattended-upgrade itself for deterministic QA.
 start-stop-daemon --start --oknodo --exec /usr/sbin/cron
+pgrep -x cron >/dev/null
 mirror=https://yl.zj-ai.cn/linzhuo
 fetch() { curl -fsSL --proto '=https' --retry 3 --connect-timeout 20 --max-time 300 -o "$2" "$1"; }
-fetch "$mirror/downloads/linzhuo-linux-install.sh" linzhuo-linux-install.sh
-cmp /qa/install.sh linzhuo-linux-install.sh
-sha256sum linzhuo-linux-install.sh
+if [[ $mode == release ]]; then
+    fetch "$mirror/downloads/linzhuo-linux-install.sh" linzhuo-linux-install.sh
+    sha256sum /qa/install.sh linzhuo-linux-install.sh
+    cmp /qa/install.sh linzhuo-linux-install.sh
+    echo 'Testing the published installer. Bytes match this checkout.'
+else
+    cp /qa/install.sh linzhuo-linux-install.sh
+    sha256sum linzhuo-linux-install.sh
+    if fetch "$mirror/downloads/linzhuo-linux-install.sh" public.sh; then
+        sha256sum public.sh
+        if cmp -s linzhuo-linux-install.sh public.sh; then
+            echo 'The checkout candidate matches the published installer.'
+        else
+            echo 'The published installer differs. Testing the checkout candidate.'
+        fi
+    else
+        echo 'Public installer unavailable for comparison. Testing the checkout candidate.'
+    fi
+fi
 
 # Keep an administrator's independent origin and blacklist throughout setup.
 admin=/etc/apt/apt.conf.d/99qa-admin
@@ -39,18 +58,24 @@ Unattended-Upgrade::Package-Blacklist { "^example-admin-excluded$"; };
 EOF
 sha256sum "$admin" > admin.sha256
 
+assert_no_scheduler_warning() {
+    local reasons
+    reasons=$(awk '/自动更新尚未确认启用：/ { warning=1; next } warning { print }' "$1")
+    test "$reasons" = '  未检测到正在运行的 systemd APT 定时器或 cron 调度器'
+}
+
 install_online() {
     local rc=0
     bash ./linzhuo-linux-install.sh 2>&1 | tee install.log || rc=${PIPESTATUS[0]}
     if [[ $rc == 2 && ! -d /run/systemd/system && ! -x /etc/cron.daily/apt-compat ]]; then
-        grep -Fq 'apt-compat' install.log
+        assert_no_scheduler_warning install.log
         echo 'This image has no APT timer backend; exercising actual unattended-upgrade directly.'
     else
         test "$rc" = 0
     fi
 }
 
-echo '== Fresh public installation =='
+echo "== Fresh installation ($mode) =="
 install_online
 release=$(python3 - "$VERSION_CODENAME" "$arch" <<'PY'
 import sys
@@ -109,6 +134,21 @@ unattended-upgrade --verbose
 test "$(installed_version)" = "$release"
 sha256sum -c admin.sha256
 lanremote --help > /dev/null
+
+echo '== Detect a missing automatic scheduler without losing the installation =='
+if [[ -x /etc/cron.daily/apt-compat ]]; then
+    mode_bits=$(stat -c %a /etc/cron.daily/apt-compat)
+    chmod a-x /etc/cron.daily/apt-compat
+    rc=0
+    bash ./linzhuo-linux-install.sh 2>&1 | tee no-scheduler.log || rc=${PIPESTATUS[0]}
+    chmod "$mode_bits" /etc/cron.daily/apt-compat
+    test "$rc" = 2
+    assert_no_scheduler_warning no-scheduler.log
+else
+    # Fresh installation in this image already exercised this exact branch.
+    assert_no_scheduler_warning install.log
+fi
+test "$(installed_version)" = "$release"
 
 echo '== Preserve administrator opt-out =='
 disabled=/etc/apt/apt.conf.d/99qa-disabled

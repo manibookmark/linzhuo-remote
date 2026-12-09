@@ -31,7 +31,8 @@ jobs:
         env:
           IMAGE: ${{ matrix.image }}
           ARCH: ${{ matrix.machine.arch }}
+          MODE: ${{ github.event_name == 'workflow_dispatch' && 'release' || 'candidate' }}
         run: |
           docker run --rm --platform "linux/$ARCH" \
             --mount "type=bind,source=$PWD/scripts/linux-online,target=/qa,readonly" \
-            "$IMAGE" bash /qa/test-distributions.sh "$IMAGE" "$ARCH"
+            "$IMAGE" bash /qa/test-distributions.sh "$IMAGE" "$ARCH" "$MODE"
