@@ -483,7 +483,7 @@ func (s *session) handleTelemetry(msgType string, data []byte) bool {
 	if t.Link != "" && len(t.Link) <= 16 {
 		s.viewerLink.Store(t.Link)
 	}
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		var report *bufferPacingReport
 		if !t.Paused && !t.Hidden && t.FPS > 0 && (s.host.link == netinfo.WiFi || s.viewerLinkName() == string(netinfo.WiFi)) {
 			report = nextBufferPacing(s.viewerBuffer.Load(), now, t.JBMs, t.JBMinMs)
@@ -936,7 +936,7 @@ func (s *session) run(config capture.Config) {
 				curDropped := s.viewerDropped.Load()
 				rttMs := int(s.viewerRTTMs.Load())
 				decMs := int(s.viewerDecMs.Load())
-				if runtime.GOOS == "windows" {
+				if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 					report := s.viewerBuffer.Load()
 					smooth := report.fresh(now) && report.smooth
 					wired := s.host.link == netinfo.Wired && s.viewerLinkName() != string(netinfo.WiFi)

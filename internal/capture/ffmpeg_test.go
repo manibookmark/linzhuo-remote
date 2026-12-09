@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -80,19 +81,46 @@ func TestWindowsAMFCaptureForcesPeriodicIDR(t *testing.T) {
 
 func TestDarwinAVFoundationPixelFormatFallback(t *testing.T) {
 	cfg := Config{Display: "0", Width: 1920, Height: 1080, FPS: 30, BitrateKbps: 10000, H264Level: 42, H264Profile: "high"}
-	vt := encoderSettings{name: "h264_videotoolbox", options: []string{"-realtime", "1", "-allow_sw", "1"}}
+	vt := encoderSettings{name: "h264_videotoolbox", options: []string{"-realtime", "1", "-prio_speed", "1", "-allow_sw", "1"}}
 	primary := strings.Join(ffmpegArgs("darwin", cfg, vt, "127.0.0.1:50000"), " ")
-	for _, want := range []string{"-fflags nobuffer", "-flags low_delay", "-f avfoundation", "-pixel_format nv12", "-i Capture screen 0:none", "-c:v h264_videotoolbox", "-bufsize 2500k", "-level:v 4.2"} {
+	for _, want := range []string{"-filter_threads 4", "-fflags nobuffer", "-flags low_delay", "-f avfoundation", "-pixel_format nv12", "-i Capture screen 0:none", "-c:v h264_videotoolbox", "-prio_speed 1", "-bufsize 2500k", "-level:v 4.2"} {
 		if !strings.Contains(primary, want) {
 			t.Errorf("darwin primary avfoundation args missing %q: %s", want, primary)
 		}
 	}
-	vtCompat := vt
-	vtCompat.avfCompat = true
+	vtCompat := encoderSettings{name: "h264_videotoolbox", avfCompat: true, options: []string{"-realtime", "1", "-allow_sw", "1"}}
 	compat := strings.Join(ffmpegArgs("darwin", cfg, vtCompat, "127.0.0.1:50000"), " ")
 	for _, want := range []string{"-f avfoundation", "-pixel_format uyvy422", "format=nv12,setsar=1"} {
 		if !strings.Contains(compat, want) {
 			t.Errorf("darwin compat avfoundation args missing %q: %s", want, compat)
 		}
+	}
+	candidates := encoderCandidates("darwin")["h264_videotoolbox"]
+	var hasSCK, hasCGDS bool
+	for _, c := range candidates {
+		hasSCK = hasSCK || c.useSCK
+		hasCGDS = hasCGDS || c.useCGDS
+	}
+	if !hasSCK || !hasCGDS {
+		t.Fatalf("darwin VideoToolbox candidates missing native zero-copy paths: sck=%v cgds=%v", hasSCK, hasCGDS)
+	}
+}
+
+func TestDarwinScreenPermissionDeniedDetection(t *testing.T) {
+	for _, msg := range []string{
+		"The user declined TCCs for application, window, display capture",
+		"CGDisplayStream 创建失败（请确认已允许屏幕录制权限）",
+	} {
+		err := errors.New(msg)
+		if !isDarwinScreenPermissionDeniedError(err) {
+			t.Errorf("expected %q to be detected as darwin TCC denial", msg)
+		}
+		desc := describeCaptureFailure(DesktopDiag{}, err)
+		if !strings.Contains(desc, "屏幕录制") {
+			t.Errorf("unexpected failure description for %q: %q", msg, desc)
+		}
+	}
+	if isDarwinScreenPermissionDeniedError(errors.New("read |0: i/o timeout")) {
+		t.Error("timeout should not be treated as TCC denial")
 	}
 }

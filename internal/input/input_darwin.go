@@ -16,9 +16,12 @@ const (
 	macMouseMoved         = 5
 	macFlagsChanged       = 12
 	macClickState         = 1
+	macMouseEventDeltaX   = 4
+	macMouseEventDeltaY   = 5
 	macKeyboardAutorepeat = 8
 	macPixelScroll        = 0
 	macCombinedState      = 0
+	macHIDSystemState     = 1
 	macCapsLock           = 0x00010000
 	macShift              = 0x00020000
 	macControl            = 0x00040000
@@ -45,22 +48,26 @@ type macRect struct {
 }
 
 type macInputAPI struct {
-	canPost       func() bool
-	axTrusted     func() bool
-	requestPost   func() bool
-	mainDisplay   func() uint32
-	displayBounds func(uint32) macRect
-	newEvent      func(uintptr) uintptr
-	newMouse      func(uintptr, uint32, macPoint, uint32) uintptr
-	newKey        func(uintptr, uint16, bool) uintptr
-	newScroll     func(uintptr, uint32, uint32, int32, int32, int32) uintptr
-	location      func(uintptr) macPoint
-	setFlags      func(uintptr, uint64)
-	setType       func(uintptr, uint32)
-	setInt        func(uintptr, uint32, int64)
-	stateFlags    func(int32) uint64
-	post          func(uint32, uintptr)
-	release       func(uintptr)
+	canPost        func() bool
+	axTrusted      func() bool
+	requestPost    func() bool
+	mainDisplay    func() uint32
+	displayBounds  func(uint32) macRect
+	newEventSource func(int32) uintptr
+	setSuppression func(uintptr, float64)
+	associateMouse func(bool) int32
+	showCursor     func(uint32) int32
+	newEvent       func(uintptr) uintptr
+	newMouse       func(uintptr, uint32, macPoint, uint32) uintptr
+	newKey         func(uintptr, uint16, bool) uintptr
+	newScroll      func(uintptr, uint32, uint32, int32, int32, int32) uintptr
+	location       func(uintptr) macPoint
+	setFlags       func(uintptr, uint64)
+	setType        func(uintptr, uint32)
+	setInt         func(uintptr, uint32, int64)
+	stateFlags     func(int32) uint64
+	post           func(uint32, uintptr)
+	release        func(uintptr)
 }
 
 type macClick struct {
@@ -70,14 +77,18 @@ type macClick struct {
 }
 
 type nativeInput struct {
-	api            *macInputAPI
-	modifiers      map[uint16]uint64
-	capsLock       bool
-	postTrusted    bool
-	boundsCache    macRect
-	boundsAt       time.Time
-	clicks         [3]macClick
-	wheelX, wheelY float64
+	api               *macInputAPI
+	eventSource       uintptr
+	modifiers         map[uint16]uint64
+	capsLock          bool
+	postTrusted       bool
+	boundsCache       macRect
+	boundsAt          time.Time
+	lastPoint         macPoint
+	havePoint         bool
+	cursorMayBeHidden bool
+	clicks            [3]macClick
+	wheelX, wheelY    float64
 }
 
 var loadMacInput = sync.OnceValues(func() (*macInputAPI, error) {
@@ -121,6 +132,18 @@ var loadMacInput = sync.OnceValues(func() (*macInputAPI, error) {
 		}
 		purego.RegisterFunc(target, address)
 	}
+	// Optional CoreGraphics helpers that improve cursor visibility and remove
+	// the default 250ms post-event suppression window on synthetic input.
+	for name, target := range map[string]any{
+		"CGEventSourceCreate":                            &api.newEventSource,
+		"CGEventSourceSetLocalEventsSuppressionInterval": &api.setSuppression,
+		"CGAssociateMouseAndMouseCursorPosition":         &api.associateMouse,
+		"CGDisplayShowCursor":                            &api.showCursor,
+	} {
+		if address, err := purego.Dlsym(graphics, name); err == nil {
+			purego.RegisterFunc(target, address)
+		}
+	}
 	// Load live AXIsProcessTrusted from ApplicationServices so Accessibility grants
 	// activate immediately without waiting for CGPreflightPostEventAccess cache reset.
 	if appServices, err := purego.Dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", purego.RTLD_NOW|purego.RTLD_LOCAL); err == nil {
@@ -136,11 +159,26 @@ func openNativeInput() (nativeInput, error) {
 	if err != nil {
 		return nativeInput{}, err
 	}
+	var src uintptr
+	if api.newEventSource != nil {
+		src = api.newEventSource(macHIDSystemState)
+		if src != 0 && api.setSuppression != nil {
+			api.setSuppression(src, 0)
+		}
+	}
 	return nativeInput{
-		api:       api,
-		modifiers: make(map[uint16]uint64),
-		capsLock:  api.stateFlags(macCombinedState)&macCapsLock != 0,
+		api:         api,
+		eventSource: src,
+		modifiers:   make(map[uint16]uint64),
+		capsLock:    api.stateFlags(macCombinedState)&macCapsLock != 0,
 	}, nil
+}
+
+func (n *nativeInput) close() {
+	if n.eventSource != 0 && n.api != nil && n.api.release != nil {
+		n.api.release(n.eventSource)
+		n.eventSource = 0
+	}
 }
 
 // AccessibilityGranted reports whether macOS Accessibility (CGEvent posting) is enabled.
@@ -192,8 +230,9 @@ func (n *nativeInput) sendCmdChord(keyCode uint16, cmdHeld bool) error {
 	if n.capsLock {
 		cmdFlags |= macCapsLock
 	}
+	n.cursorMayBeHidden = true
 	if !cmdHeld {
-		modDown := n.api.newKey(0, cmdLeftCode, true)
+		modDown := n.api.newKey(n.eventSource, cmdLeftCode, true)
 		if modDown == 0 {
 			return errors.New("could not create macOS Command down event")
 		}
@@ -202,8 +241,8 @@ func (n *nativeInput) sendCmdChord(keyCode uint16, cmdHeld bool) error {
 		n.api.post(macHIDEventTap, modDown)
 		n.api.release(modDown)
 	}
-	down := n.api.newKey(0, keyCode, true)
-	up := n.api.newKey(0, keyCode, false)
+	down := n.api.newKey(n.eventSource, keyCode, true)
+	up := n.api.newKey(n.eventSource, keyCode, false)
 	if down == 0 || up == 0 {
 		if down != 0 {
 			n.api.release(down)
@@ -220,7 +259,7 @@ func (n *nativeInput) sendCmdChord(keyCode uint16, cmdHeld bool) error {
 	n.api.post(macHIDEventTap, up)
 	n.api.release(up)
 	if !cmdHeld {
-		modUp := n.api.newKey(0, cmdLeftCode, false)
+		modUp := n.api.newKey(n.eventSource, cmdLeftCode, false)
 		if modUp != 0 {
 			n.api.setType(modUp, macFlagsChanged)
 			var restFlags uint64
@@ -235,6 +274,85 @@ func (n *nativeInput) sendCmdChord(keyCode uint16, cmdHeld bool) error {
 	return nil
 }
 
+// macMouseDelta computes integer HID-style relative deltas for a pointer move.
+// macOS hides the system cursor while typing (NSCursor.setHiddenUntilMouseMoves)
+// and ignores zero-delta synthetic CGEventMouseMoved events for unhiding it.
+func macMouseDelta(prev, next macPoint, havePrev, forceNonZero bool) (dx, dy int64) {
+	if havePrev {
+		rawX := next.X - prev.X
+		rawY := next.Y - prev.Y
+		dx = int64(math.Round(rawX))
+		dy = int64(math.Round(rawY))
+		if dx == 0 && dy == 0 {
+			if math.Abs(rawX) >= math.Abs(rawY) && rawX != 0 {
+				if rawX > 0 {
+					dx = 1
+				} else {
+					dx = -1
+				}
+			} else if rawY != 0 {
+				if rawY > 0 {
+					dy = 1
+				} else {
+					dy = -1
+				}
+			}
+		}
+	}
+	if forceNonZero && dx == 0 && dy == 0 {
+		dx = 1
+	}
+	return dx, dy
+}
+
+func (n *nativeInput) ensureCursorVisible() {
+	if !n.cursorMayBeHidden {
+		return
+	}
+	if n.api.associateMouse != nil {
+		n.api.associateMouse(true)
+	}
+	if n.api.showCursor != nil && n.api.mainDisplay != nil {
+		n.api.showCursor(n.api.mainDisplay())
+	}
+	macUnhideCursor()
+}
+
+func (n *nativeInput) postPointerMove(point macPoint, dragButton int) error {
+	eventType, code := uint32(macMouseMoved), uint32(0)
+	if dragButton >= 0 {
+		drag := macButtons[dragButton]
+		eventType, code = drag.drag, drag.code
+	}
+	prev := n.lastPoint
+	if !n.havePoint && n.api.newEvent != nil && n.api.location != nil {
+		if current := n.api.newEvent(0); current != 0 {
+			prev = n.api.location(current)
+			n.api.release(current)
+			n.havePoint = true
+		}
+	}
+	dx, dy := macMouseDelta(prev, point, n.havePoint, n.cursorMayBeHidden)
+	n.ensureCursorVisible()
+	mouse := n.api.newMouse(n.eventSource, eventType, point, code)
+	if mouse == 0 {
+		return errors.New("could not create macOS pointer event")
+	}
+	if dx != 0 {
+		n.api.setInt(mouse, macMouseEventDeltaX, dx)
+	}
+	if dy != 0 {
+		n.api.setInt(mouse, macMouseEventDeltaY, dy)
+	}
+	n.post(mouse, 0)
+	n.lastPoint = point
+	n.havePoint = true
+	if dx != 0 || dy != 0 {
+		n.cursorMayBeHidden = false
+	}
+	return nil
+}
+
 func (n *nativeInput) move(event Event, dragButton int) error {
 	if err := n.ensureCanPost(); err != nil {
 		return err
@@ -243,17 +361,7 @@ func (n *nativeInput) move(event Event, dragButton int) error {
 	if err != nil {
 		return err
 	}
-	eventType, code := uint32(macMouseMoved), uint32(0)
-	if dragButton >= 0 {
-		drag := macButtons[dragButton]
-		eventType, code = drag.drag, drag.code
-	}
-	mouse := n.api.newMouse(0, eventType, point, code)
-	if mouse == 0 {
-		return errors.New("could not create macOS pointer event")
-	}
-	n.post(mouse, 0)
-	return nil
+	return n.postPointerMove(point, dragButton)
 }
 
 func (n *nativeInput) button(event Event, position bool) error {
@@ -266,6 +374,15 @@ func (n *nativeInput) button(event Event, position bool) error {
 		point, err = n.point(event)
 		if err != nil {
 			return err
+		}
+		// Keep pointer location, hover state, and cursor visibility aligned before
+		// clicking or ending a drag (matching Windows SendInput move+button order).
+		if !n.havePoint || point != n.lastPoint || n.cursorMayBeHidden {
+			dragBtn := -1
+			if !event.Down {
+				dragBtn = event.Button
+			}
+			_ = n.postPointerMove(point, dragBtn)
 		}
 	} else {
 		current := n.api.newEvent(0)
@@ -280,7 +397,7 @@ func (n *nativeInput) button(event Event, position bool) error {
 	if event.Down {
 		eventType = button.down
 	}
-	mouse := n.api.newMouse(0, eventType, point, button.code)
+	mouse := n.api.newMouse(n.eventSource, eventType, point, button.code)
 	if mouse == 0 {
 		return errors.New("could not create macOS mouse button event")
 	}
@@ -298,6 +415,8 @@ func (n *nativeInput) button(event Event, position bool) error {
 	}
 	n.api.setInt(mouse, macClickState, click.count)
 	n.post(mouse, 0)
+	n.lastPoint = point
+	n.havePoint = true
 	return nil
 }
 
@@ -333,9 +452,12 @@ func (n *nativeInput) key(event Event, repeat bool) error {
 	if repeat && (isModifier || event.Code == "CapsLock") {
 		return nil
 	}
-	key := n.api.newKey(0, code, event.Down)
+	key := n.api.newKey(n.eventSource, code, event.Down)
 	if key == 0 {
 		return errors.New("could not create macOS keyboard event")
+	}
+	if event.Down {
+		n.cursorMayBeHidden = true
 	}
 	if isModifier {
 		if event.Down {
@@ -371,7 +493,7 @@ func (n *nativeInput) wheel(event Event) error {
 	if vertical == 0 && horizontal == 0 {
 		return nil
 	}
-	scroll := n.api.newScroll(0, macPixelScroll, 2, vertical, horizontal, 0)
+	scroll := n.api.newScroll(n.eventSource, macPixelScroll, 2, vertical, horizontal, 0)
 	if scroll == 0 {
 		return errors.New("could not create macOS scroll event")
 	}

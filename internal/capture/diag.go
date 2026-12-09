@@ -101,6 +101,16 @@ func isNoRTPTimeoutError(err error) bool {
 	return strings.Contains(strings.ToLower(err.Error()), "no rtp packets within")
 }
 
+func isDarwinScreenPermissionDeniedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	low := strings.ToLower(msg)
+	return strings.Contains(low, "declined tcc") ||
+		strings.Contains(msg, "屏幕录制权限")
+}
+
 // DescribeCaptureFailure inspects the capture error alongside current local
 // desktop/session diagnostics and returns a clear, actionable Chinese message.
 func DescribeCaptureFailure(err error) string {
@@ -108,6 +118,9 @@ func DescribeCaptureFailure(err error) string {
 }
 
 func describeCaptureFailure(diag DesktopDiag, err error) string {
+	if isDarwinScreenPermissionDeniedError(err) {
+		return "无法采集画面：macOS 尚未授予邻桌「屏幕录制」权限。请在被控 Mac 的「系统设置/偏好设置 → 隐私与安全性 → 屏幕录制」中勾选「邻桌 Linzhuo」，并重启邻桌后重试。"
+	}
 	accessDenied := isAccessDeniedError(err)
 	noDXGI := isNoDXGIOutputError(err)
 	if diag.Disconnected {

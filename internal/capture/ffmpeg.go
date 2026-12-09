@@ -11,6 +11,7 @@ type encoderSettings struct {
 	cudaScale bool
 	useGDI    bool
 	useSCK    bool
+	useCGDS   bool
 	avfCompat bool
 	options   []string
 }
@@ -54,15 +55,16 @@ func encoderCandidates(platform string) map[string][]encoderSettings {
 			software.name: {software, softwareGDI},
 		}
 	case "darwin":
-		vt := encoderSettings{name: "h264_videotoolbox", options: []string{"-realtime", "1", "-allow_sw", "1"}}
+		vt := encoderSettings{name: "h264_videotoolbox", options: []string{"-realtime", "1", "-prio_speed", "1", "-allow_sw", "1"}}
 		vtSCK := vt
 		vtSCK.useSCK = true
-		vtCompat := vt
-		vtCompat.avfCompat = true
+		vtCGDS := vt
+		vtCGDS.useCGDS = true
+		vtCompat := encoderSettings{name: "h264_videotoolbox", avfCompat: true, options: []string{"-realtime", "1", "-allow_sw", "1"}}
 		swCompat := software
 		swCompat.avfCompat = true
 		return map[string][]encoderSettings{
-			vt.name:       {vtSCK, vt, vtCompat},
+			vt.name:       {vtSCK, vtCGDS, vt, vtCompat},
 			software.name: {software, swCompat},
 		}
 	default:
@@ -138,6 +140,7 @@ func ffmpegArgs(platform string, config Config, encoder encoderSettings, addr st
 			pixFmt = "uyvy422"
 		}
 		args = append(args,
+			"-filter_threads", "4",
 			"-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0",
 			"-f", "avfoundation", "-framerate", fps, "-capture_cursor", "1", "-pixel_format", pixFmt,
 			"-i", "Capture screen "+config.Display+":none", "-map", "0:v:0", "-vf", scale)

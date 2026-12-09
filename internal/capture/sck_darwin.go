@@ -4,15 +4,17 @@ package capture
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc
-#cgo LDFLAGS: -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework CoreAudio -framework VideoToolbox -framework Foundation
+#cgo LDFLAGS: -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework IOSurface -framework CoreAudio -framework VideoToolbox -framework Foundation
 
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <IOSurface/IOSurface.h>
 #import <CoreAudio/CoreAudio.h>
 #import <VideoToolbox/VideoToolbox.h>
 #import <Foundation/Foundation.h>
+#import <objc/message.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <math.h>
@@ -104,6 +106,77 @@ static int linzhuoSCKAudioSupported(void) {
     return 0;
 }
 
+// Dynamically load CGDisplayStream from CoreGraphics so macOS 12.x (where
+// ScreenCaptureKit v1.0 frequently stalls with zero frames on Intel dual-GPU
+// Macs) gets zero-copy GPU-scaled IOSurface -> VideoToolbox capture without
+// triggering macOS 14/15 SDK deprecation errors.
+typedef const void *LinzhuoCGDSRef;
+typedef void (^LinzhuoCGDSHandler)(int32_t status, uint64_t displayTime, IOSurfaceRef frameSurface, const void *updateRef);
+typedef LinzhuoCGDSRef (*LinzhuoCGDSCreateFn)(
+    CGDirectDisplayID display, size_t outputWidth, size_t outputHeight,
+    int32_t pixelFormat, CFDictionaryRef properties,
+    dispatch_queue_t queue, LinzhuoCGDSHandler handler);
+typedef CGError (*LinzhuoCGDSOpFn)(LinzhuoCGDSRef stream);
+
+static struct {
+    int loaded;
+    LinzhuoCGDSCreateFn create;
+    LinzhuoCGDSOpFn start;
+    LinzhuoCGDSOpFn stop;
+    CFStringRef keyShowCursor;
+    CFStringRef keyMinFrameTime;
+    CFStringRef keyQueueDepth;
+    CFStringRef keyPreserveAspect;
+    CFStringRef keyYCbCrMatrix;
+    CFStringRef valYCbCr709;
+} g_cgds;
+
+static CFStringRef loadCFStringSym(void *handle, const char *name) {
+    CFStringRef *sym = (CFStringRef *)dlsym(handle, name);
+    return (sym && *sym) ? *sym : NULL;
+}
+
+static int ensureCGDSLoaded(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        void *cg = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY | RTLD_LOCAL);
+        if (!cg) {
+            return;
+        }
+        g_cgds.create = (LinzhuoCGDSCreateFn)dlsym(cg, "CGDisplayStreamCreateWithDispatchQueue");
+        g_cgds.start = (LinzhuoCGDSOpFn)dlsym(cg, "CGDisplayStreamStart");
+        g_cgds.stop = (LinzhuoCGDSOpFn)dlsym(cg, "CGDisplayStreamStop");
+        g_cgds.keyShowCursor = loadCFStringSym(cg, "kCGDisplayStreamShowCursor");
+        g_cgds.keyMinFrameTime = loadCFStringSym(cg, "kCGDisplayStreamMinimumFrameTime");
+        g_cgds.keyQueueDepth = loadCFStringSym(cg, "kCGDisplayStreamQueueDepth");
+        g_cgds.keyPreserveAspect = loadCFStringSym(cg, "kCGDisplayStreamPreserveAspectRatio");
+        g_cgds.keyYCbCrMatrix = loadCFStringSym(cg, "kCGDisplayStreamYCbCrMatrix");
+        g_cgds.valYCbCr709 = loadCFStringSym(cg, "kCGDisplayStreamYCbCrMatrix_ITU_R_709_2");
+        if (g_cgds.create && g_cgds.start && g_cgds.stop) {
+            g_cgds.loaded = 1;
+        }
+    });
+    return g_cgds.loaded;
+}
+
+static int linzhuoCGDSVideoSupported(void) {
+    // macOS 15 Sequoia deprecates/blocks CGDisplayStream in favor of mature ScreenCaptureKit.
+    if (@available(macOS 15.0, *)) {
+        return 0;
+    }
+    return ensureCGDSLoaded();
+}
+
+static int linzhuoPreferCGDS(void) {
+    // Prefer ScreenCaptureKit on macOS 13.0+; on macOS 12.x prefer zero-copy
+    // CGDisplayStream which talks directly to WindowServer without Monterey's
+    // replayd/SLContentStream zero-frame stall.
+    if (@available(macOS 13.0, *)) {
+        return 0;
+    }
+    return ensureCGDSLoaded();
+}
+
 static const int sckMinimumBitrateKbps = 500;
 
 static OSStatus linzhuoVTSetAverageBitrate(VTCompressionSessionRef session, int kbps) {
@@ -118,14 +191,43 @@ static OSStatus linzhuoVTSetDataRateLimit(VTCompressionSessionRef session, int k
                                 (__bridge CFArrayRef)@[ @(bytesPerSecond), @(1.0) ]);
 }
 
-API_AVAILABLE(macos(12.3))
+static void linzhuoCalcScaledSize(size_t srcW, size_t srcH, int maxW, int maxH, size_t *outW, size_t *outH) {
+    double scale = 1.0;
+    if (maxW > 0 && (double)maxW / (double)srcW < scale) {
+        scale = (double)maxW / (double)srcW;
+    }
+    if (maxH > 0 && (double)maxH / (double)srcH < scale) {
+        scale = (double)maxH / (double)srcH;
+    }
+    size_t w = (size_t)llround((double)srcW * scale);
+    size_t h = (size_t)llround((double)srcH * scale);
+    size_t alignedW = (w + 8) & ~(size_t)15;
+    if (maxW > 0 && alignedW > (size_t)maxW) {
+        alignedW = ((size_t)maxW) & ~(size_t)15;
+    }
+    w = alignedW >= 16 ? alignedW : (w & ~(size_t)1);
+    h = h & ~(size_t)1;
+    if (maxH > 0 && h > (size_t)maxH) {
+        h = ((size_t)maxH) & ~(size_t)1;
+    }
+    if (w < 16) w = 16;
+    if (h < 16) h = 16;
+    *outW = w;
+    *outH = h;
+}
+
 @interface LinzhuoSCKSession : NSObject <SCStreamOutput, SCStreamDelegate> {
 @public
     _Atomic int _stopped;
+    _Atomic int _inFlight;
+    _Atomic int _vtLastErr;
+    _Atomic uint64_t _capFrames;
     pthread_mutex_t _writeLock;
     int _pipeFD;
     VTCompressionSessionRef _vtSession;
+    LinzhuoCGDSRef _cgdsStream;
     CVPixelBufferRef _lastPixelBuf;
+    IOSurfaceRef _lastSurface;
     uint64_t _frameCount;
     uint64_t _lastFrameMs;
     int64_t _lastPTS90k;
@@ -134,14 +236,15 @@ API_AVAILABLE(macos(12.3))
     uint8_t *_copyBuf;
     size_t _copyCap;
 }
-@property (nonatomic, strong) SCStream *stream;
+@property (nonatomic, strong) id stream;
 @property (nonatomic, strong) dispatch_queue_t sampleQueue;
 @property (nonatomic, strong) dispatch_source_t heartbeat;
+@property (nonatomic, strong) dispatch_semaphore_t cgdsStoppedSem;
 @property (nonatomic, assign) int audioOnly;
 @property (nonatomic, assign) float *interleaveBuf;
 @property (nonatomic, assign) size_t interleaveCap;
 - (void)stopAndClose;
-- (void)encodePixelBuffer:(CVPixelBufferRef)img forceKey:(BOOL)forceKey;
+- (void)encodePixelBuffer:(CVPixelBufferRef)img backingSurface:(IOSurfaceRef)surface forceKey:(BOOL)forceKey;
 @end
 
 static void linzhuoVTOutputCallback(
@@ -151,12 +254,26 @@ static void linzhuoVTOutputCallback(
     VTEncodeInfoFlags infoFlags,
     CMSampleBufferRef sampleBuffer
 ) {
-    (void)sourceFrameRefCon;
     (void)infoFlags;
-    if (status != noErr || !sampleBuffer || !CMSampleBufferDataIsReady(sampleBuffer)) {
+    LinzhuoSCKSession *sess = (__bridge LinzhuoSCKSession *)outputCallbackRefCon;
+    if (sess) {
+        atomic_fetch_sub(&sess->_inFlight, 1);
+    }
+    if (sourceFrameRefCon != NULL) {
+        IOSurfaceRef surf = (IOSurfaceRef)sourceFrameRefCon;
+        IOSurfaceDecrementUseCount(surf);
+        CFRelease(surf);
+    }
+    if (status != noErr) {
+        if (sess) {
+            int expected = 0;
+            atomic_compare_exchange_strong(&sess->_vtLastErr, &expected, (int)status);
+        }
         return;
     }
-    LinzhuoSCKSession *sess = (__bridge LinzhuoSCKSession *)outputCallbackRefCon;
+    if (!sampleBuffer || !CMSampleBufferDataIsReady(sampleBuffer)) {
+        return;
+    }
     if (!sess || atomic_load(&sess->_stopped)) {
         return;
     }
@@ -263,17 +380,21 @@ static void linzhuoVTOutputCallback(
     pthread_mutex_unlock(&sess->_writeLock);
 }
 
-API_AVAILABLE(macos(12.3))
 @implementation LinzhuoSCKSession
 
 - (instancetype)init {
     self = [super init];
     if (self) {
         atomic_store(&_stopped, 0);
+        atomic_store(&_inFlight, 0);
+        atomic_store(&_vtLastErr, 0);
+        atomic_store(&_capFrames, 0);
         pthread_mutex_init(&_writeLock, NULL);
         _pipeFD = -1;
         _vtSession = NULL;
+        _cgdsStream = NULL;
         _lastPixelBuf = NULL;
+        _lastSurface = NULL;
         _frameCount = 0;
         _lastFrameMs = 0;
         _lastPTS90k = 0;
@@ -288,6 +409,11 @@ API_AVAILABLE(macos(12.3))
     if (_lastPixelBuf) {
         CVPixelBufferRelease(_lastPixelBuf);
         _lastPixelBuf = NULL;
+    }
+    if (_lastSurface) {
+        IOSurfaceDecrementUseCount(_lastSurface);
+        CFRelease(_lastSurface);
+        _lastSurface = NULL;
     }
     if (_copyBuf) {
         free(_copyBuf);
@@ -308,21 +434,35 @@ API_AVAILABLE(macos(12.3))
         dispatch_source_cancel(_heartbeat);
         _heartbeat = nil;
     }
-    SCStream *s = _stream;
-    _stream = nil;
-    if (s) {
-        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-        [s stopCaptureWithCompletionHandler:^(NSError * _Nullable error) {
-            (void)error;
-            dispatch_semaphore_signal(sem);
-        }];
-        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)));
+    if (@available(macOS 12.3, *)) {
+        SCStream *s = (SCStream *)_stream;
+        _stream = nil;
+        if (s) {
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            [s stopCaptureWithCompletionHandler:^(NSError * _Nullable error) {
+                (void)error;
+                dispatch_semaphore_signal(sem);
+            }];
+            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)));
+        }
     }
-    // Wait for any in-flight sampleQueue encode work before invalidating VTCompressionSession.
+    if (_cgdsStream) {
+        LinzhuoCGDSRef cs = _cgdsStream;
+        _cgdsStream = NULL;
+        if (g_cgds.stop) {
+            g_cgds.stop(cs);
+        }
+        if (_cgdsStoppedSem) {
+            dispatch_semaphore_wait(_cgdsStoppedSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)));
+        }
+        CFRelease(cs);
+    }
+    // Wait for any in-flight sampleQueue encode work before completing/invalidating VTCompressionSession.
     if (_sampleQueue) {
         dispatch_sync(_sampleQueue, ^{});
     }
     if (_vtSession) {
+        VTCompressionSessionCompleteFrames(_vtSession, kCMTimeInvalid);
         VTCompressionSessionInvalidate(_vtSession);
         CFRelease(_vtSession);
         _vtSession = NULL;
@@ -337,9 +477,14 @@ API_AVAILABLE(macos(12.3))
         CVPixelBufferRelease(_lastPixelBuf);
         _lastPixelBuf = NULL;
     }
+    if (_lastSurface) {
+        IOSurfaceDecrementUseCount(_lastSurface);
+        CFRelease(_lastSurface);
+        _lastSurface = NULL;
+    }
 }
 
-- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error API_AVAILABLE(macos(12.3)) {
     (void)stream;
     (void)error;
     if (!atomic_exchange(&_stopped, 1)) {
@@ -352,8 +497,13 @@ API_AVAILABLE(macos(12.3))
     }
 }
 
-- (void)encodePixelBuffer:(CVPixelBufferRef)img forceKey:(BOOL)forceKey {
+- (void)encodePixelBuffer:(CVPixelBufferRef)img backingSurface:(IOSurfaceRef)surface forceKey:(BOOL)forceKey {
     if (!img || !_vtSession || atomic_load(&_stopped)) {
+        return;
+    }
+    // Drop unencoded frames cleanly if VideoToolbox already has 2 frames in flight
+    // so encoder backpressure never builds multi-frame glass-to-glass latency.
+    if (!forceKey && atomic_load(&_inFlight) >= 2) {
         return;
     }
     double uptime = [[NSProcessInfo processInfo] systemUptime];
@@ -365,19 +515,35 @@ API_AVAILABLE(macos(12.3))
     int fps = _targetFPS > 0 ? _targetFPS : 60;
     CMTime pts = CMTimeMake(pts90k, 90000);
     CMTime dur = CMTimeMake(90000 / fps, 90000);
-    CFDictionaryRef props = NULL;
+    void *refCon = NULL;
+    if (surface != NULL) {
+        CFRetain(surface);
+        IOSurfaceIncrementUseCount(surface);
+        refCon = (void *)surface;
+    }
+    atomic_fetch_add(&_inFlight, 1);
+    OSStatus encSt;
     if (forceKey) {
         NSDictionary *d = @{ (__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame : @YES };
-        props = (__bridge CFDictionaryRef)d;
-        VTCompressionSessionEncodeFrame(_vtSession, img, pts, dur, props, NULL, NULL);
+        encSt = VTCompressionSessionEncodeFrame(_vtSession, img, pts, dur, (__bridge CFDictionaryRef)d, refCon, NULL);
     } else {
-        VTCompressionSessionEncodeFrame(_vtSession, img, pts, dur, NULL, NULL, NULL);
+        encSt = VTCompressionSessionEncodeFrame(_vtSession, img, pts, dur, NULL, refCon, NULL);
+    }
+    if (encSt != noErr) {
+        atomic_fetch_sub(&_inFlight, 1);
+        int expected = 0;
+        atomic_compare_exchange_strong(&_vtLastErr, &expected, (int)encSt);
+        if (surface != NULL) {
+            IOSurfaceDecrementUseCount(surface);
+            CFRelease(surface);
+        }
+        return;
     }
     _frameCount++;
     _lastFrameMs = (uint64_t)(uptime * 1000.0);
 }
 
-- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type API_AVAILABLE(macos(12.3)) {
     (void)stream;
     if (atomic_load(&_stopped) || !CMSampleBufferIsValid(sampleBuffer) || !CMSampleBufferDataIsReady(sampleBuffer)) {
         return;
@@ -385,7 +551,8 @@ API_AVAILABLE(macos(12.3))
 
     if (_audioOnly) {
         if (@available(macOS 13.0, *)) {
-            if (type != SCStreamOutputTypeAudio) {
+            // SCStreamOutputTypeAudio == 1
+            if ((NSInteger)type != 1) {
                 return;
             }
             CMFormatDescriptionRef fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer);
@@ -499,16 +666,130 @@ API_AVAILABLE(macos(12.3))
         return;
     }
     // Retain GPU IOSurface pixel buffer directly (zero CPU copy) for static-screen heartbeat.
+    atomic_fetch_add(&_capFrames, 1);
     CVPixelBufferRef prev = _lastPixelBuf;
     _lastPixelBuf = CVPixelBufferRetain(img);
     if (prev) {
         CVPixelBufferRelease(prev);
     }
     BOOL forceKey = (_frameCount == 0);
-    [self encodePixelBuffer:img forceKey:forceKey];
+    [self encodePixelBuffer:img backingSurface:NULL forceKey:forceKey];
 }
 
 @end
+
+static VTCompressionSessionRef linzhuoCreateVTSession(
+    LinzhuoSCKSession *sess, size_t outW, size_t outH, int fps, int bitrateKbps, int profileCode, char **errOut
+) {
+    NSDictionary *encSpec = @{
+        (__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder : @YES,
+    };
+    VTCompressionSessionRef vtSession = NULL;
+    OSStatus vtSt = VTCompressionSessionCreate(
+        kCFAllocatorDefault,
+        (int32_t)outW,
+        (int32_t)outH,
+        kCMVideoCodecType_H264,
+        (__bridge CFDictionaryRef)encSpec,
+        NULL,
+        NULL,
+        linzhuoVTOutputCallback,
+        (__bridge void *)sess,
+        &vtSession
+    );
+    if (vtSt != noErr || !vtSession) {
+        char msgBuf[128];
+        snprintf(msgBuf, sizeof(msgBuf), "VideoToolbox 创建硬件编码器失败 (OSStatus=%d)", (int)vtSt);
+        *errOut = strdup(msgBuf);
+        return NULL;
+    }
+
+    // Ultra-low-latency real-time H.264 configuration (0 B-frames, prioritize speed, 2s GOP).
+    VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+    VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
+    VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_AllowOpenGOP, kCFBooleanFalse);
+    if (@available(macOS 11.0, *)) {
+        VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue);
+    }
+    int32_t zeroDelay = 0;
+    CFNumberRef delayNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &zeroDelay);
+    if (delayNum) {
+        OSStatus delaySt = VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_MaxFrameDelayCount, delayNum);
+        CFRelease(delayNum);
+        if (delaySt != noErr) {
+            int32_t oneDelay = 1;
+            CFNumberRef oneNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &oneDelay);
+            if (oneNum) {
+                VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_MaxFrameDelayCount, oneNum);
+                CFRelease(oneNum);
+            }
+        }
+    }
+    CFStringRef prof = kVTProfileLevel_H264_Main_AutoLevel;
+    if (profileCode == 0) {
+        prof = kVTProfileLevel_H264_Baseline_AutoLevel;
+    } else if (profileCode == 2) {
+        prof = kVTProfileLevel_H264_High_AutoLevel;
+    }
+    VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_ProfileLevel, prof);
+
+    int32_t gop = fps * 2;
+    if (gop < 60) gop = 60;
+    if (gop > 120) gop = 120;
+    CFNumberRef gopNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &gop);
+    if (gopNum) {
+        VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_MaxKeyFrameInterval, gopNum);
+        CFRelease(gopNum);
+    }
+    double gopDur = 2.0;
+    CFNumberRef gopDurNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &gopDur);
+    if (gopDurNum) {
+        VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, gopDurNum);
+        CFRelease(gopDurNum);
+    }
+    int32_t fps32 = fps;
+    CFNumberRef fpsNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &fps32);
+    if (fpsNum) {
+        VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_ExpectedFrameRate, fpsNum);
+        CFRelease(fpsNum);
+    }
+    if (linzhuoVTSetAverageBitrate(vtSession, bitrateKbps) == noErr) {
+        sess->_bitrateKbps = bitrateKbps;
+    }
+    linzhuoVTSetDataRateLimit(vtSession, bitrateKbps);
+
+    vtSt = VTCompressionSessionPrepareToEncodeFrames(vtSession);
+    if (vtSt != noErr) {
+        VTCompressionSessionInvalidate(vtSession);
+        CFRelease(vtSession);
+        char msgBuf[128];
+        snprintf(msgBuf, sizeof(msgBuf), "VideoToolbox 初始化编码会话失败 (OSStatus=%d)", (int)vtSt);
+        *errOut = strdup(msgBuf);
+        return NULL;
+    }
+    return vtSession;
+}
+
+static void linzhuoAttachHeartbeat(LinzhuoSCKSession *sess) {
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, sess.sampleQueue);
+    dispatch_source_set_timer(timer,
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(400 * NSEC_PER_MSEC)),
+        (uint64_t)(400 * NSEC_PER_MSEC),
+        (uint64_t)(50 * NSEC_PER_MSEC));
+    __weak LinzhuoSCKSession *weakSess = sess;
+    dispatch_source_set_event_handler(timer, ^{
+        LinzhuoSCKSession *s = weakSess;
+        if (!s || atomic_load(&s->_stopped) || !s->_lastPixelBuf) {
+            return;
+        }
+        uint64_t nowMs = (uint64_t)([[NSProcessInfo processInfo] systemUptime] * 1000.0);
+        if (nowMs >= s->_lastFrameMs && nowMs - s->_lastFrameMs >= 350) {
+            [s encodePixelBuffer:s->_lastPixelBuf backingSurface:s->_lastSurface forceKey:NO];
+        }
+    });
+    sess.heartbeat = timer;
+    dispatch_resume(timer);
+}
 
 static char* copyNSErrorMessage(NSError *err, const char *fallback) {
     if (err && err.localizedDescription) {
@@ -578,26 +859,8 @@ static uintptr_t linzhuoSCKStartVideo(
                     srcH = ph;
                 }
             }
-            double scale = 1.0;
-            if (maxW > 0 && (double)maxW / (double)srcW < scale) {
-                scale = (double)maxW / (double)srcW;
-            }
-            if (maxH > 0 && (double)maxH / (double)srcH < scale) {
-                scale = (double)maxH / (double)srcH;
-            }
-            size_t outW = (size_t)llround((double)srcW * scale);
-            size_t outH = (size_t)llround((double)srcH * scale);
-            size_t alignedW = (outW + 8) & ~(size_t)15;
-            if (maxW > 0 && alignedW > (size_t)maxW) {
-                alignedW = ((size_t)maxW) & ~(size_t)15;
-            }
-            outW = alignedW >= 16 ? alignedW : (outW & ~(size_t)1);
-            outH = outH & ~(size_t)1;
-            if (maxH > 0 && outH > (size_t)maxH) {
-                outH = ((size_t)maxH) & ~(size_t)1;
-            }
-            if (outW < 16) outW = 16;
-            if (outH < 16) outH = 16;
+            size_t outW = 0, outH = 0;
+            linzhuoCalcScaledSize(srcW, srcH, maxW, maxH, &outW, &outH);
             if (fps <= 0) fps = 30;
             if (bitrateKbps < sckMinimumBitrateKbps) bitrateKbps = 2000;
 
@@ -605,78 +868,8 @@ static uintptr_t linzhuoSCKStartVideo(
             sess->_targetFPS = fps;
             sess.audioOnly = 0;
 
-            NSDictionary *encSpec = @{
-                (__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder : @YES,
-            };
-            VTCompressionSessionRef vtSession = NULL;
-            OSStatus vtSt = VTCompressionSessionCreate(
-                kCFAllocatorDefault,
-                (int32_t)outW,
-                (int32_t)outH,
-                kCMVideoCodecType_H264,
-                (__bridge CFDictionaryRef)encSpec,
-                NULL,
-                NULL,
-                linzhuoVTOutputCallback,
-                (__bridge void *)sess,
-                &vtSession
-            );
-            if (vtSt != noErr || !vtSession) {
-                char msgBuf[128];
-                snprintf(msgBuf, sizeof(msgBuf), "VideoToolbox 创建硬件编码器失败 (OSStatus=%d)", (int)vtSt);
-                *errOut = strdup(msgBuf);
-                return 0;
-            }
-
-            // Ultra-low-latency real-time H.264 configuration (0 B-frames, 0 frame delay, 2s GOP).
-            VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
-            VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
-            int32_t zeroDelay = 0;
-            CFNumberRef delayNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &zeroDelay);
-            if (delayNum) {
-                VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_MaxFrameDelayCount, delayNum);
-                CFRelease(delayNum);
-            }
-            CFStringRef prof = kVTProfileLevel_H264_Main_AutoLevel;
-            if (profileCode == 0) {
-                prof = kVTProfileLevel_H264_Baseline_AutoLevel;
-            } else if (profileCode == 2) {
-                prof = kVTProfileLevel_H264_High_AutoLevel;
-            }
-            VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_ProfileLevel, prof);
-
-            int32_t gop = fps * 2;
-            if (gop < 60) gop = 60;
-            if (gop > 120) gop = 120;
-            CFNumberRef gopNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &gop);
-            if (gopNum) {
-                VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_MaxKeyFrameInterval, gopNum);
-                CFRelease(gopNum);
-            }
-            double gopDur = 2.0;
-            CFNumberRef gopDurNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &gopDur);
-            if (gopDurNum) {
-                VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, gopDurNum);
-                CFRelease(gopDurNum);
-            }
-            int32_t fps32 = fps;
-            CFNumberRef fpsNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &fps32);
-            if (fpsNum) {
-                VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_ExpectedFrameRate, fpsNum);
-                CFRelease(fpsNum);
-            }
-            if (linzhuoVTSetAverageBitrate(vtSession, bitrateKbps) == noErr) {
-                sess->_bitrateKbps = bitrateKbps;
-            }
-            linzhuoVTSetDataRateLimit(vtSession, bitrateKbps);
-
-            vtSt = VTCompressionSessionPrepareToEncodeFrames(vtSession);
-            if (vtSt != noErr) {
-                VTCompressionSessionInvalidate(vtSession);
-                CFRelease(vtSession);
-                char msgBuf[128];
-                snprintf(msgBuf, sizeof(msgBuf), "VideoToolbox 初始化编码会话失败 (OSStatus=%d)", (int)vtSt);
-                *errOut = strdup(msgBuf);
+            VTCompressionSessionRef vtSession = linzhuoCreateVTSession(sess, outW, outH, fps, bitrateKbps, profileCode, errOut);
+            if (!vtSession) {
                 return 0;
             }
             sess->_vtSession = vtSession;
@@ -693,7 +886,8 @@ static uintptr_t linzhuoSCKStartVideo(
             cfg.showsCursor = YES;
             cfg.queueDepth = 3;
 
-            sess.sampleQueue = dispatch_queue_create("cn.zj-ai.linzhuo.sck.video", DISPATCH_QUEUE_SERIAL);
+            dispatch_queue_attr_t qAttr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+            sess.sampleQueue = dispatch_queue_create("cn.zj-ai.linzhuo.sck.video", qAttr);
 
             Class clsStream = NSClassFromString(@"SCStream");
             SCStream *stream = [(SCStream *)[clsStream alloc] initWithFilter:filter configuration:cfg delegate:sess];
@@ -729,24 +923,7 @@ static uintptr_t linzhuoSCKStartVideo(
 
             // Re-encode the retained GPU pixel buffer every 400ms on completely static desktops
             // (zero CPU copy) so stallTimeout never triggers while static-screen bitrate stays minimal.
-            dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, sess.sampleQueue);
-            dispatch_source_set_timer(timer,
-                dispatch_time(DISPATCH_TIME_NOW, (int64_t)(400 * NSEC_PER_MSEC)),
-                (uint64_t)(400 * NSEC_PER_MSEC),
-                (uint64_t)(50 * NSEC_PER_MSEC));
-            __weak LinzhuoSCKSession *weakSess = sess;
-            dispatch_source_set_event_handler(timer, ^{
-                LinzhuoSCKSession *s = weakSess;
-                if (!s || atomic_load(&s->_stopped) || !s->_lastPixelBuf) {
-                    return;
-                }
-                uint64_t nowMs = (uint64_t)([[NSProcessInfo processInfo] systemUptime] * 1000.0);
-                if (nowMs >= s->_lastFrameMs && nowMs - s->_lastFrameMs >= 350) {
-                    [s encodePixelBuffer:s->_lastPixelBuf forceKey:NO];
-                }
-            });
-            sess.heartbeat = timer;
-            dispatch_resume(timer);
+            linzhuoAttachHeartbeat(sess);
 
             *actualW = (int)outW;
             *actualH = (int)outH;
@@ -755,6 +932,181 @@ static uintptr_t linzhuoSCKStartVideo(
     }
     *errOut = strdup("ScreenCaptureKit requires macOS 12.3+");
     return 0;
+}
+
+static uintptr_t linzhuoCGDSStartVideo(
+    int displayIdx, int maxW, int maxH, int fps, int bitrateKbps, int profileCode,
+    int pipeFD, int *actualW, int *actualH, uintptr_t *failedHandle, char **errOut
+) {
+    *errOut = NULL;
+    *failedHandle = 0;
+    if (!linzhuoCGDSVideoSupported()) {
+        *errOut = strdup("CGDisplayStream 不可用");
+        return 0;
+    }
+    @autoreleasepool {
+        CGDirectDisplayID targetID = CGMainDisplayID();
+        if (displayIdx > 0) {
+            CGDirectDisplayID displays[16];
+            uint32_t count = 0;
+            if (CGGetActiveDisplayList(16, displays, &count) == kCGErrorSuccess && (uint32_t)displayIdx < count) {
+                targetID = displays[displayIdx];
+            }
+        }
+        if (targetID == kCGNullDirectDisplay) {
+            *errOut = strdup("未检测到可用的 macOS 显示器");
+            return 0;
+        }
+
+        size_t srcW = CGDisplayPixelsWide(targetID);
+        size_t srcH = CGDisplayPixelsHigh(targetID);
+        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(targetID);
+        if (mode) {
+            size_t pw = CGDisplayModeGetPixelWidth(mode);
+            size_t ph = CGDisplayModeGetPixelHeight(mode);
+            CGDisplayModeRelease(mode);
+            if (pw > 0 && ph > 0) {
+                srcW = pw;
+                srcH = ph;
+            }
+        }
+        if (srcW == 0 || srcH == 0) {
+            *errOut = strdup("无法读取 macOS 显示器像素尺寸");
+            return 0;
+        }
+        size_t outW = 0, outH = 0;
+        linzhuoCalcScaledSize(srcW, srcH, maxW, maxH, &outW, &outH);
+        if (fps <= 0) fps = 30;
+        if (bitrateKbps < sckMinimumBitrateKbps) bitrateKbps = 2000;
+
+        LinzhuoSCKSession *sess = [[LinzhuoSCKSession alloc] init];
+        sess->_targetFPS = fps;
+        sess.audioOnly = 0;
+        sess.cgdsStoppedSem = dispatch_semaphore_create(0);
+
+        VTCompressionSessionRef vtSession = linzhuoCreateVTSession(sess, outW, outH, fps, bitrateKbps, profileCode, errOut);
+        if (!vtSession) {
+            return 0;
+        }
+        sess->_vtSession = vtSession;
+
+        dispatch_queue_attr_t qAttr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+        sess.sampleQueue = dispatch_queue_create("cn.zj-ai.linzhuo.cgds.video", qAttr);
+        sess->_pipeFD = pipeFD;
+
+        __weak LinzhuoSCKSession *weakSess = sess;
+        dispatch_semaphore_t stoppedSem = sess.cgdsStoppedSem;
+        LinzhuoCGDSHandler handler = ^(int32_t status, uint64_t displayTime, IOSurfaceRef frameSurface, const void *updateRef) {
+            (void)displayTime;
+            (void)updateRef;
+            // kCGDisplayStreamFrameStatusStopped == 3
+            if (status == 3) {
+                dispatch_semaphore_signal(stoppedSem);
+                return;
+            }
+            LinzhuoSCKSession *s = weakSess;
+            // kCGDisplayStreamFrameStatusFrameComplete == 0
+            if (!s || atomic_load(&s->_stopped) || status != 0 || !frameSurface) {
+                return;
+            }
+            CFRetain(frameSurface);
+            IOSurfaceIncrementUseCount(frameSurface);
+            CVPixelBufferRef pb = NULL;
+            if (CVPixelBufferCreateWithIOSurface(kCFAllocatorDefault, frameSurface, NULL, &pb) != kCVReturnSuccess || !pb) {
+                IOSurfaceDecrementUseCount(frameSurface);
+                CFRelease(frameSurface);
+                return;
+            }
+            atomic_fetch_add(&s->_capFrames, 1);
+            CVPixelBufferRef prevPB = s->_lastPixelBuf;
+            IOSurfaceRef prevSurf = s->_lastSurface;
+            s->_lastPixelBuf = pb;
+            s->_lastSurface = frameSurface;
+            if (prevPB) {
+                CVPixelBufferRelease(prevPB);
+            }
+            if (prevSurf) {
+                IOSurfaceDecrementUseCount(prevSurf);
+                CFRelease(prevSurf);
+            }
+            BOOL forceKey = (s->_frameCount == 0);
+            [s encodePixelBuffer:pb backingSurface:frameSurface forceKey:forceKey];
+        };
+
+        NSMutableDictionary *props = [NSMutableDictionary dictionary];
+        if (g_cgds.keyShowCursor) {
+            props[(__bridge NSString *)g_cgds.keyShowCursor] = @YES;
+        }
+        if (g_cgds.keyPreserveAspect) {
+            props[(__bridge NSString *)g_cgds.keyPreserveAspect] = @YES;
+        }
+        if (g_cgds.keyMinFrameTime) {
+            props[(__bridge NSString *)g_cgds.keyMinFrameTime] = @(1.0 / (double)fps);
+        }
+        if (g_cgds.keyQueueDepth) {
+            props[(__bridge NSString *)g_cgds.keyQueueDepth] = @4;
+        }
+        if (g_cgds.keyYCbCrMatrix && g_cgds.valYCbCr709) {
+            props[(__bridge NSString *)g_cgds.keyYCbCrMatrix] = (__bridge id)g_cgds.valYCbCr709;
+        }
+
+        LinzhuoCGDSRef cgds = g_cgds.create(
+            targetID, outW, outH,
+            (int32_t)kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            (__bridge CFDictionaryRef)props,
+            sess.sampleQueue,
+            handler
+        );
+        if (!cgds) {
+            if (g_cgds.keyYCbCrMatrix) {
+                [props removeObjectForKey:(__bridge NSString *)g_cgds.keyYCbCrMatrix];
+            }
+            cgds = g_cgds.create(
+                targetID, outW, outH,
+                (int32_t)kCVPixelFormatType_32BGRA,
+                (__bridge CFDictionaryRef)props,
+                sess.sampleQueue,
+                handler
+            );
+        }
+        if (!cgds) {
+            VTCompressionSessionInvalidate(vtSession);
+            CFRelease(vtSession);
+            sess->_vtSession = NULL;
+            *errOut = strdup("CGDisplayStream 创建失败（请确认已允许屏幕录制权限）");
+            return 0;
+        }
+        sess->_cgdsStream = cgds;
+        CGError startSt = g_cgds.start(cgds);
+        if (startSt != kCGErrorSuccess) {
+            char msgBuf[128];
+            snprintf(msgBuf, sizeof(msgBuf), "CGDisplayStream 启动失败 (CGError=%d)", (int)startSt);
+            *errOut = strdup(msgBuf);
+            *failedHandle = (uintptr_t)CFBridgingRetain(sess);
+            return 0;
+        }
+
+        linzhuoAttachHeartbeat(sess);
+        *actualW = (int)outW;
+        *actualH = (int)outH;
+        return (uintptr_t)CFBridgingRetain(sess);
+    }
+}
+
+typedef struct {
+    uint64_t capFrames;
+    int vtLastErr;
+} LinzhuoNativeCaptureDiag;
+
+static LinzhuoNativeCaptureDiag linzhuoNativeCaptureDiag(uintptr_t handle) {
+    LinzhuoNativeCaptureDiag d = {0, 0};
+    if (handle == 0) {
+        return d;
+    }
+    LinzhuoSCKSession *sess = (__bridge LinzhuoSCKSession *)(void *)handle;
+    d.capFrames = atomic_load(&sess->_capFrames);
+    d.vtLastErr = atomic_load(&sess->_vtLastErr);
+    return d;
 }
 
 static uintptr_t linzhuoSCKStartAudio(int pipeFD, uintptr_t *failedHandle, char **errOut) {
@@ -801,10 +1153,17 @@ static uintptr_t linzhuoSCKStartAudio(int pipeFD, uintptr_t *failedHandle, char 
             cfg.height = 2;
             cfg.minimumFrameInterval = CMTimeMake(1, 1);
             cfg.showsCursor = NO;
+#if defined(__MAC_13_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_13_0
             cfg.capturesAudio = YES;
             cfg.excludesCurrentProcessAudio = YES;
             cfg.sampleRate = 48000;
             cfg.channelCount = 2;
+#else
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(cfg, sel_registerName("setCapturesAudio:"), YES);
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(cfg, sel_registerName("setExcludesCurrentProcessAudio:"), YES);
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(cfg, sel_registerName("setSampleRate:"), 48000);
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(cfg, sel_registerName("setChannelCount:"), 2);
+#endif
 
             LinzhuoSCKSession *sess = [[LinzhuoSCKSession alloc] init];
             sess.audioOnly = 1;
@@ -813,7 +1172,7 @@ static uintptr_t linzhuoSCKStartAudio(int pipeFD, uintptr_t *failedHandle, char 
             Class clsStream = NSClassFromString(@"SCStream");
             SCStream *stream = [(SCStream *)[clsStream alloc] initWithFilter:filter configuration:cfg delegate:sess];
             NSError *addErr = nil;
-            if (![stream addStreamOutput:sess type:SCStreamOutputTypeAudio sampleHandlerQueue:sess.sampleQueue error:&addErr]) {
+            if (![stream addStreamOutput:sess type:(SCStreamOutputType)1 sampleHandlerQueue:sess.sampleQueue error:&addErr]) {
                 *errOut = copyNSErrorMessage(addErr, "无法添加 ScreenCaptureKit 系统声音输出");
                 return 0;
             }
@@ -852,32 +1211,33 @@ typedef struct {
 
 static LinzhuoSCKBitrateResult linzhuoSCKSetVideoBitrate(uintptr_t handle, int kbps) {
     __block LinzhuoSCKBitrateResult result = {0};
-    if (kbps < sckMinimumBitrateKbps) {
+    if (handle == 0 || kbps < sckMinimumBitrateKbps) {
         return result;
     }
-    if (@available(macOS 12.3, *)) {
-        LinzhuoSCKSession *sess = (__bridge LinzhuoSCKSession *)(void *)handle;
-        dispatch_sync(sess.sampleQueue, ^{
-            @autoreleasepool {
-                if (atomic_load(&sess->_stopped) || !sess->_vtSession) {
-                    return;
-                }
-                result.active = 1;
-                result.average = linzhuoVTSetAverageBitrate(sess->_vtSession, kbps);
-                if (result.average != noErr) {
-                    return;
-                }
-                result.limit = linzhuoVTSetDataRateLimit(sess->_vtSession, kbps);
-                if (result.limit != noErr) {
-                    result.rollback = sess->_bitrateKbps > 0
-                        ? linzhuoVTSetAverageBitrate(sess->_vtSession, sess->_bitrateKbps)
-                        : kVTPropertyNotSupportedErr;
-                    return;
-                }
-                sess->_bitrateKbps = kbps;
-            }
-        });
+    LinzhuoSCKSession *sess = (__bridge LinzhuoSCKSession *)(void *)handle;
+    if (!sess.sampleQueue) {
+        return result;
     }
+    dispatch_sync(sess.sampleQueue, ^{
+        @autoreleasepool {
+            if (atomic_load(&sess->_stopped) || !sess->_vtSession) {
+                return;
+            }
+            result.active = 1;
+            result.average = linzhuoVTSetAverageBitrate(sess->_vtSession, kbps);
+            if (result.average != noErr) {
+                return;
+            }
+            result.limit = linzhuoVTSetDataRateLimit(sess->_vtSession, kbps);
+            if (result.limit != noErr) {
+                result.rollback = sess->_bitrateKbps > 0
+                    ? linzhuoVTSetAverageBitrate(sess->_vtSession, sess->_bitrateKbps)
+                    : kVTPropertyNotSupportedErr;
+                return;
+            }
+            sess->_bitrateKbps = kbps;
+        }
+    });
     return result;
 }
 
@@ -885,11 +1245,9 @@ static void linzhuoSCKStop(uintptr_t handle) {
     if (handle == 0) {
         return;
     }
-    if (@available(macOS 12.3, *)) {
-        @autoreleasepool {
-            LinzhuoSCKSession *sess = (__bridge_transfer LinzhuoSCKSession *)(void *)handle;
-            [sess stopAndClose];
-        }
+    @autoreleasepool {
+        LinzhuoSCKSession *sess = (__bridge_transfer LinzhuoSCKSession *)(void *)handle;
+        [sess stopAndClose];
     }
 }
 */
@@ -915,6 +1273,14 @@ import (
 
 func sckVideoSupported() bool {
 	return C.linzhuoSCKVideoSupported() != 0
+}
+
+func cgdsVideoSupported() bool {
+	return C.linzhuoCGDSVideoSupported() != 0
+}
+
+func preferCGDisplayStream() bool {
+	return C.linzhuoPreferCGDS() != 0
 }
 
 func sckAudioSupported() bool {
@@ -985,11 +1351,26 @@ func (s *sckAudioStream) Close() {
 	})
 }
 
-// streamSCKVideo captures GPU-scaled frames via macOS ScreenCaptureKit and encodes
-// them zero-copy in hardware VideoToolbox (VTCompressionSession), packetizing H.264
-// NAL units directly to RFC 6184 RTP without CPU copies or an FFmpeg video subprocess.
+// streamSCKVideo captures GPU-scaled frames via macOS ScreenCaptureKit or
+// CGDisplayStream and encodes them zero-copy in hardware VideoToolbox
+// (VTCompressionSession), packetizing H.264 NAL units directly to RFC 6184 RTP
+// without CPU copies or an FFmpeg video subprocess.
 func streamSCKVideo(ctx context.Context, config Config, encoder encoderSettings, write func([]byte) error) (bool, error) {
-	if !sckVideoSupported() {
+	return streamNativeDarwinVideo(ctx, config, encoder, write, false)
+}
+
+func streamCGDSVideo(ctx context.Context, config Config, encoder encoderSettings, write func([]byte) error) (bool, error) {
+	return streamNativeDarwinVideo(ctx, config, encoder, write, true)
+}
+
+func streamNativeDarwinVideo(ctx context.Context, config Config, encoder encoderSettings, write func([]byte) error, useCGDS bool) (bool, error) {
+	label := "ScreenCaptureKit+VideoToolbox"
+	if useCGDS {
+		label = "CGDisplayStream+VideoToolbox"
+		if !cgdsVideoSupported() {
+			return false, errors.New("CGDisplayStream unavailable")
+		}
+	} else if !sckVideoSupported() {
 		return false, errors.New("ScreenCaptureKit unavailable")
 	}
 	r, fd, err := openSCKPipe()
@@ -1010,13 +1391,22 @@ func streamSCKVideo(ctx context.Context, config Config, encoder encoderSettings,
 	var actualW, actualH C.int
 	var cErr *C.char
 	var failedHandle C.uintptr_t
-	handle := uintptr(C.linzhuoSCKStartVideo(
-		C.int(displayIdx), C.int(config.Width), C.int(config.Height), C.int(config.FPS),
-		C.int(config.BitrateKbps), C.int(profileCode),
-		C.int(fd), &actualW, &actualH, &failedHandle, &cErr,
-	))
+	var handle uintptr
+	if useCGDS {
+		handle = uintptr(C.linzhuoCGDSStartVideo(
+			C.int(displayIdx), C.int(config.Width), C.int(config.Height), C.int(config.FPS),
+			C.int(config.BitrateKbps), C.int(profileCode),
+			C.int(fd), &actualW, &actualH, &failedHandle, &cErr,
+		))
+	} else {
+		handle = uintptr(C.linzhuoSCKStartVideo(
+			C.int(displayIdx), C.int(config.Width), C.int(config.Height), C.int(config.FPS),
+			C.int(config.BitrateKbps), C.int(profileCode),
+			C.int(fd), &actualW, &actualH, &failedHandle, &cErr,
+		))
+	}
 	if handle == 0 {
-		return false, sckStartError(r, fd, uintptr(failedHandle), cErr, "ScreenCaptureKit+VideoToolbox 视频启动失败")
+		return false, sckStartError(r, fd, uintptr(failedHandle), cErr, label+" 视频启动失败")
 	}
 
 	stopUpdates := config.BitrateUpdates.bind(ctx, func(kbps int) error {
@@ -1054,12 +1444,12 @@ func streamSCKVideo(ctx context.Context, config Config, encoder encoderSettings,
 		}
 	}()
 
-	slog.Info("starting ScreenCaptureKit + VideoToolbox zero-copy capture",
+	slog.Info("starting "+label+" zero-copy capture",
 		"encoder", encoder.name, "size", fmt.Sprintf("%dx%d", int(actualW), int(actualH)),
 		"fps", config.FPS, "bitrateKbps", config.BitrateKbps, "profile", config.H264Profile)
 
-	const sckStartupTimeout = 3 * time.Second
-	_ = r.SetReadDeadline(time.Now().Add(sckStartupTimeout))
+	const nativeStartupTimeout = 3 * time.Second
+	_ = r.SetReadDeadline(time.Now().Add(nativeStartupTimeout))
 
 	br := bufio.NewReaderSize(r, 256*1024)
 	packetizer := newH264RTPPacketizer()
@@ -1073,7 +1463,8 @@ func streamSCKVideo(ctx context.Context, config Config, encoder encoderSettings,
 			if ctx.Err() != nil {
 				return started, ctx.Err()
 			}
-			return started, fmt.Errorf("ScreenCaptureKit+VideoToolbox (%s): %w", encoder.name, err)
+			diag := C.linzhuoNativeCaptureDiag(C.uintptr_t(handle))
+			return started, fmt.Errorf("%s (%s) [capFrames=%d vtErr=%d]: %w", label, encoder.name, uint64(diag.capFrames), int(diag.vtLastErr), err)
 		}
 		pts90k := binary.BigEndian.Uint32(hdr[0:4])
 		flags := binary.BigEndian.Uint32(hdr[4:8])
@@ -1085,7 +1476,7 @@ func streamSCKVideo(ctx context.Context, config Config, encoder encoderSettings,
 		}
 		need := paramLen + avccLen
 		if paramLen < 0 || avccLen <= 0 || need > 16*1024*1024 {
-			return started, fmt.Errorf("ScreenCaptureKit+VideoToolbox: invalid frame sizes param=%d avcc=%d", paramLen, avccLen)
+			return started, fmt.Errorf("%s: invalid frame sizes param=%d avcc=%d", label, paramLen, avccLen)
 		}
 		if cap(payloadBuf) < need {
 			payloadBuf = make([]byte, need)
@@ -1095,7 +1486,8 @@ func streamSCKVideo(ctx context.Context, config Config, encoder encoderSettings,
 			if ctx.Err() != nil {
 				return started, ctx.Err()
 			}
-			return started, fmt.Errorf("ScreenCaptureKit+VideoToolbox (%s) payload: %w", encoder.name, err)
+			diag := C.linzhuoNativeCaptureDiag(C.uintptr_t(handle))
+			return started, fmt.Errorf("%s (%s) payload [capFrames=%d vtErr=%d]: %w", label, encoder.name, uint64(diag.capFrames), int(diag.vtLastErr), err)
 		}
 
 		nals = nals[:0]
@@ -1109,7 +1501,7 @@ func streamSCKVideo(ctx context.Context, config Config, encoder encoderSettings,
 
 		if !started {
 			started = true
-			slog.Info("ScreenCaptureKit+VideoToolbox zero-copy capture started",
+			slog.Info(label+" zero-copy capture started",
 				"size", fmt.Sprintf("%dx%d", int(actualW), int(actualH)),
 				"fps", config.FPS, "firstFrameMs", time.Since(startAt).Milliseconds())
 		}

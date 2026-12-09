@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -91,10 +92,12 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 		var ddaOrder, gdiOrder []encoderSettings
 		names := encoderOrder(runtime.GOOS, cfg.Encoder)
 		lastDXGIEncoder.Load().prefer(names, cfg.FFmpeg, target)
+		preferCGDS := runtime.GOOS == "darwin" && preferCGDisplayStream()
 		for _, name := range names {
 			if !available[name] {
 				continue
 			}
+			var perName []encoderSettings
 			for _, candidate := range candidates[name] {
 				if runtime.GOOS == "windows" {
 					if candidate.gpuFrames {
@@ -111,9 +114,28 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 						continue
 					}
 				}
-				if runtime.GOOS == "darwin" && candidate.useSCK && !sckVideoSupported() {
-					continue
+				if runtime.GOOS == "darwin" {
+					if candidate.useSCK && (!sckVideoSupported() || darwinSCKBroken.Load()) {
+						continue
+					}
+					if candidate.useCGDS && (!cgdsVideoSupported() || darwinCGDSBroken.Load()) {
+						continue
+					}
 				}
+				perName = append(perName, candidate)
+			}
+			if preferCGDS {
+				var cgdsFirst, rest []encoderSettings
+				for _, c := range perName {
+					if c.useCGDS {
+						cgdsFirst = append(cgdsFirst, c)
+					} else {
+						rest = append(rest, c)
+					}
+				}
+				perName = append(cgdsFirst, rest...)
+			}
+			for _, candidate := range perName {
 				if candidate.useGDI {
 					gdiOrder = append(gdiOrder, candidate)
 				} else {
@@ -260,6 +282,8 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 			iterConfig.BitrateKbps = config.BitrateUpdates.currentOr(config.BitrateKbps)
 			if encoder.useSCK {
 				started, err = streamSCKVideo(iterCtx, iterConfig, encoder, write)
+			} else if encoder.useCGDS {
+				started, err = streamCGDSVideo(iterCtx, iterConfig, encoder, write)
 			} else {
 				started, err = stream(iterCtx, iterConfig, encoder, targetDesktop, write)
 			}
@@ -307,6 +331,21 @@ func Start(ctx context.Context, config Config, write func([]byte) error) error {
 			if encoder.cudaScale {
 				cudaScaleBroken.Store(true)
 				slog.Warn("CUDA scaling unavailable, using CPU scaling from now on", "err", err)
+			}
+			if runtime.GOOS == "darwin" && isDarwinScreenPermissionDeniedError(err) {
+				if screenOK, _ := PlatformPermissions(); !screenOK || strings.Contains(strings.ToLower(err.Error()), "declined tcc") {
+					slog.Warn("macOS Screen Recording permission denied, stopping fallback to avoid repeated TCC prompts", "err", err)
+					break
+				}
+			}
+			if runtime.GOOS == "darwin" && (errors.Is(err, os.ErrDeadlineExceeded) || isNoRTPTimeoutError(err)) {
+				if encoder.useSCK {
+					darwinSCKBroken.Store(true)
+					slog.Warn("ScreenCaptureKit timed out with no frames, skipping on subsequent restarts", "err", err)
+				} else if encoder.useCGDS {
+					darwinCGDSBroken.Store(true)
+					slog.Warn("CGDisplayStream timed out with no frames, skipping on subsequent restarts", "err", err)
+				}
 			}
 		}
 		iterCancel()
@@ -446,7 +485,9 @@ var (
 	lastDXGIEncoder atomic.Pointer[dxgiEncoderChoice]
 	// cudaScaleBroken remembers that GPU scaling failed on this machine so
 	// later restarts go straight to the working pipeline.
-	cudaScaleBroken atomic.Bool
+	cudaScaleBroken  atomic.Bool
+	darwinSCKBroken  atomic.Bool
+	darwinCGDSBroken atomic.Bool
 )
 
 // Remember the hardware encoder that delivered desktop video before a normal
