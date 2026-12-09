@@ -881,6 +881,8 @@ func (s *session) run(config capture.Config) {
 				currentPreset = pendingEarly
 				autoMode = isAutoPreset(currentPreset)
 				baseConfig = nextBase
+				s.host.rtx.reset()
+				congestedUntil = time.Time{}
 				controller = newBitrateController(0, time.Now())
 				config = applyAdaptiveConfig(baseConfig, 0, 0)
 				restartAdaptReason = ""
@@ -1006,7 +1008,7 @@ func (s *session) run(config capture.Config) {
 						config.Width >= 2560 || config.Height >= 1440 ||
 						curNack > prevNack
 					wired := s.host.link == netinfo.Wired && s.viewerLinkName() != string(netinfo.WiFi)
-					if !wired && (curNack > prevNack || loss >= 0.03 || rttMs >= 100) {
+					if !wired && (curNack > prevNack || loss >= 0.03 || rttMs >= 200) {
 						congestedUntil = now.Add(8 * time.Second)
 					}
 					congested := !wired && now.Before(congestedUntil)
@@ -1081,6 +1083,8 @@ func (s *session) run(config capture.Config) {
 				currentPreset = pendingPreset
 				autoMode = isAutoPreset(currentPreset)
 				baseConfig = nextBase
+				s.host.rtx.reset()
+				congestedUntil = time.Time{}
 				controller = newBitrateController(0, time.Now())
 				config = applyAdaptiveConfig(baseConfig, 0, 0)
 				lastLog = time.Now()

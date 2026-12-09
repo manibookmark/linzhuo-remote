@@ -473,10 +473,11 @@ func (h *host) profile(preset string) (capture.Config, error) {
 		return chosen, nil
 	case "quality":
 		if h.link == netinfo.WiFi {
-			// Over Wi-Fi (especially Intel Macs / software-decoded viewers),
-			// native 4K@30fps gives a 33.3ms frame budget so 4K stays razor-sharp
-			// with zero jitter-buffer backlog instead of saturating 16.6ms.
-			config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 3840, 2160, 30, 10000, 51
+			// Over Wi-Fi, native 4K@45fps (22.2ms frame budget, exact 2000 ticks
+			// on the 90kHz RTP clock) feels markedly smoother than 30fps while
+			// staying comfortably within hardware 4K encode and software FFmpeg
+			// 4K decode budgets; the 4K perf guard still steps to 30fps if needed.
+			config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 3840, 2160, 45, 12000, 52
 		} else {
 			config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 3840, 2160, 60, 14000, 52
 		}

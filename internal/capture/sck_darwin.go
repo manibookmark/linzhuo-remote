@@ -828,14 +828,15 @@ static VTCompressionSessionRef linzhuoCreateVTSession(
     }
     VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_ProfileLevel, prof);
 
-    // Use a 5s GOP at 2.5K/4K (3s at <=1080p) because huge 4K IDRs every 2s
-    // burst 150-250 packets over Wi-Fi; RTCP PLI/FIR triggers instant recovery.
-    int gopSec = (outW >= 2560) ? 5 : 3;
+    // WebRTC is an interactive 1:1 link with RTCP PLI/FIR on-demand keyframe
+    // recovery. Avoid periodic 3-5s 4K IDR bursts (300-400 packets each) which
+    // inflate Chromium's jitter buffer (jbMin ~85ms) and cause periodic hitches.
+    int gopSec = (outW >= 2560) ? 60 : 15;
     sess->_keyIntervalActiveMs = (uint64_t)gopSec * 1000ULL;
-    sess->_keyIntervalIdleMs = (uint64_t)(gopSec + 2) * 1000ULL;
+    sess->_keyIntervalIdleMs = (uint64_t)gopSec * 1000ULL;
     int32_t gop = fps * gopSec;
     if (gop < 60) gop = 60;
-    if (gop > 300) gop = 300;
+    if (gop > 3600) gop = 3600;
     CFNumberRef gopNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &gop);
     if (gopNum) {
         VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_MaxKeyFrameInterval, gopNum);

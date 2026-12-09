@@ -45,9 +45,10 @@ func (p *burstPacer) configureLink(wired, smoothWiFi, congestedWiFi bool) {
 	}
 	if smoothWiFi {
 		// Space medium P-frames after four packets and cap large 4K IDR bursts
-		// to 3 packets/ms (~27 Mbps) so single-stream Wi-Fi + AWDL queues stay clean.
+		// to 4 packets/ms (~36 Mbps) so normal uncongested 4K frames assemble
+		// quickly with minimal jitter-buffer inflation while protecting Wi-Fi.
 		p.firstWait = 5
-		p.chunkSize = 3
+		p.chunkSize = 4
 	}
 }
 
