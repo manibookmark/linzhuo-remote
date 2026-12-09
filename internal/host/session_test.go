@@ -352,14 +352,19 @@ func TestHandleVisibilityPauseAndResume(t *testing.T) {
 	if !s.handleVisibility("visibility", []byte(`{"type":"visibility","hidden":true}`)) {
 		t.Fatal("visibility hidden=true was not handled")
 	}
-	if !s.bgPaused || !canceled {
-		t.Fatalf("expected bgPaused=true and capture canceled, got bgPaused=%v canceled=%v", s.bgPaused, canceled)
+	if !s.bgPaused || !s.bgCanceled || !canceled {
+		t.Fatalf("expected bgPaused=true, bgCanceled=true and capture canceled, got bgPaused=%v bgCanceled=%v canceled=%v", s.bgPaused, s.bgCanceled, canceled)
 	}
 	if !s.handleVisibility("visibility", []byte(`{"type":"visibility","hidden":false}`)) {
 		t.Fatal("visibility hidden=false was not handled")
 	}
 	if s.bgPaused {
 		t.Fatal("expected bgPaused=false after resume")
+	}
+	// bgCanceled must remain true until the capture loop reclaims captureCancel
+	// so a rapid hide+show burst restarts capture instead of exiting on context.Canceled.
+	if !s.bgCanceled {
+		t.Fatal("expected bgCanceled=true to survive rapid resume before capture exit")
 	}
 	select {
 	case <-s.bgWake:

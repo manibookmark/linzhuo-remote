@@ -81,6 +81,7 @@ type session struct {
 	qualityMu       sync.Mutex
 	qualityReq      string
 	bgPaused        bool
+	bgCanceled      bool
 	bgWake          chan struct{}
 	captureCancel   context.CancelFunc
 	playoutDelayExt uint8
@@ -554,6 +555,9 @@ func (s *session) handleVisibility(msgType string, data []byte) bool {
 	}
 	s.bgPaused = req.Hidden
 	cancel := s.captureCancel
+	if req.Hidden && cancel != nil {
+		s.bgCanceled = true
+	}
 	wake := s.bgWake
 	s.qualityMu.Unlock()
 	if req.Hidden {
@@ -829,6 +833,7 @@ func (s *session) run(config capture.Config) {
 			s.qualityReq = ""
 		} else {
 			s.captureCancel = cancelCapture
+			s.bgCanceled = false
 		}
 		s.qualityMu.Unlock()
 		if pendingEarly != "" {
@@ -995,6 +1000,8 @@ func (s *session) run(config capture.Config) {
 		pendingPreset := s.qualityReq
 		s.qualityReq = ""
 		pausedNow := s.bgPaused
+		canceledForBg := s.bgCanceled
+		s.bgCanceled = false
 		s.qualityMu.Unlock()
 
 		if s.ctx.Err() != nil {
@@ -1023,6 +1030,20 @@ func (s *session) run(config capture.Config) {
 			// update was still pending. Advertise it when capture can resume.
 			config = *nextAdaptCfg
 			restartAdaptReason = adaptReason
+			continue
+		}
+		if canceledForBg && !pausedNow {
+			// Rapid hidden=true -> hidden=false arrived before capture finished
+			// tearing down: restart cleanly instead of treating context.Canceled
+			// as a fatal capture error.
+			lastLog = time.Now()
+			winPkts, winBytes, winFrames, winGaps = 0, 0, 0, 0
+			prevNack = s.rtcpStats.nack.Load()
+			prevPLI = s.rtcpStats.pli.Load()
+			prevFIR = s.rtcpStats.fir.Load()
+			prevRR = s.rtcpStats.rrCount.Load()
+			freezeBaseline, dropBaseline = false, false
+			controller.warmupEnd = time.Now().Add(4 * time.Second)
 			continue
 		}
 		if !pausedNow {
