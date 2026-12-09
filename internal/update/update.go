@@ -73,6 +73,7 @@ type envelope struct {
 type Client struct {
 	manifestURL     *url.URL
 	downloadsPrefix string
+	win7Arch        string
 	key             ed25519.PublicKey
 	current         version
 	http            *http.Client
@@ -109,6 +110,27 @@ func NewClient() (*Client, error) {
 // without invoking the interactive/Inno Setup wrapper.
 func NewServiceClient() (*Client, error) {
 	return newClient(BuildVersion, ServiceManifestURL, PublicKey, nil)
+}
+
+// NewWindows7Client uses a separate, architecture-specific feed for the full
+// compatibility installer, including its bundled browser and media runtime.
+func NewWindows7Client() (*Client, error) {
+	var arch string
+	switch runtime.GOARCH {
+	case "386":
+		arch = "x86"
+	case "amd64":
+		arch = "x64"
+	default:
+		return nil, errors.New("unsupported Windows 7 architecture")
+	}
+	location := "https://yl.zj-ai.cn/linzhuo/updates/windows7-" + arch + ".json"
+	client, err := newClient(BuildVersion, location, PublicKey, nil)
+	if err != nil {
+		return nil, err
+	}
+	client.win7Arch = arch
+	return client, nil
 }
 
 // IsNewerVersion reports whether candidate is strictly newer than current (X.Y.Z).
@@ -213,7 +235,15 @@ func (c *Client) verify(data []byte) (*Release, error) {
 		(!strings.HasSuffix(asset.Path, ".exe") && !strings.HasSuffix(asset.Path, ".zip")) {
 		return nil, errors.New("signed update executable is outside the configured download location")
 	}
-	if metadata.Size <= 0 || metadata.Size > maxExecutableBytes {
+	sizeLimit := int64(maxExecutableBytes)
+	if c.win7Arch != "" {
+		expected := "Linzhuo-" + next.String() + "-win7-SP1-" + c.win7Arch + "-setup.exe"
+		if asset.Path != c.downloadsPrefix+expected {
+			return nil, errors.New("signed installer does not match the Windows 7 update channel")
+		}
+		sizeLimit = 256 * 1024 * 1024
+	}
+	if metadata.Size <= 0 || metadata.Size > sizeLimit {
 		return nil, errors.New("invalid update executable size")
 	}
 	var digest [sha256.Size]byte

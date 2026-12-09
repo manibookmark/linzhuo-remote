@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -78,7 +79,31 @@ func (c *Client) Stage(ctx context.Context, release *Release, progress func(Down
 	if err != nil {
 		return nil, err
 	}
+	if c.win7Arch != "" {
+		root = filepath.Join(root, "Windows7-"+c.win7Arch)
+		if err := os.MkdirAll(root, 0700); err != nil {
+			return nil, err
+		}
+	}
 	return c.stageIn(ctx, root, release, progress)
+}
+
+// A running installer still needs its stage after the viewer has exited.
+func (c *Client) CleanupWindows7Stages() {
+	root, err := updatesRoot()
+	if err != nil || c.win7Arch == "" {
+		return
+	}
+	root = filepath.Join(root, "Windows7-"+c.win7Arch)
+	entries, _ := os.ReadDir(root)
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), stagePrefix) {
+			info, err := entry.Info()
+			if err == nil && time.Since(info.ModTime()) > 48*time.Hour {
+				_ = os.RemoveAll(filepath.Join(root, entry.Name()))
+			}
+		}
+	}
 }
 
 func (c *Client) stageIn(ctx context.Context, root string, release *Release, progress func(DownloadProgress)) (*Stage, error) {
@@ -122,6 +147,10 @@ func (s *Stage) Path() string {
 
 // Start re-verifies the staged installer and launches it in silent upgrade mode.
 func (s *Stage) Start() error {
+	if s.client != nil && s.client.win7Arch != "" {
+		args := append([]string{"/WIN7UPDATE"}, silentInstallerArgs...)
+		return s.startWithArgs(args...)
+	}
 	return s.startWithArgs(silentInstallerArgs...)
 }
 

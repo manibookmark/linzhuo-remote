@@ -26,15 +26,17 @@
 
 ## 快速上手
 
-### 1. Windows 桌面版（Windows 10 / 11，64 位）
+### 1. Windows 桌面版与 Windows 7 SP1 兼容预览版
 
-> 系统要求：64 位 Windows 10 / Windows 11（不支持 Windows 7 / 8 / 8.1 及 32 位系统）；依赖 Microsoft Edge WebView2 Runtime（Windows 11 及已更新的 Windows 10 默认内置）。可选的「无显示器虚拟屏（Parsec VDD）」需 Windows 10 1903 及以上或 Windows 11。
+Windows 10 / 11 x64 使用正式版，桌面界面依赖 Microsoft Edge WebView2。可选的 Parsec 虚拟显示器需 Windows 10 1903 及以上或 Windows 11。Windows 7 SP1 使用独立的 32 位或 64 位兼容预览版，自带桌面界面和视频组件，支持在已登录的桌面上远控。Windows 8 / 8.1 暂无对应版本。
 
-1. 从 [邻桌官网](https://lz.zj-ai.cn/) 或 [GitHub Releases](https://github.com/manibookmark/linzhuo-remote/releases) 下载 `Linzhuo-*-windows-x64-setup.exe`（或免安装绿色单文件 `Linzhuo-*-windows-x64.exe`）。
-2. 两台电脑接入同一局域网并打开「邻桌」；首次运行如系统尚无 FFmpeg，应用会自动联网下载并校验轻量版视频组件（约 39 MB），就绪后即可纯离线局域网远控。
+1. 在目标电脑上运行 [Windows 联网安装器](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.6-windows-online-setup.exe)，由安装器识别系统版本和位数。也可选 [Windows 10 / 11 x64 绿色单文件版](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-0.9.6-windows-x64.exe)或[各系统离线完整安装包](https://lz.zj-ai.cn/offline/)。
+2. 两台电脑接入同一局域网并打开「邻桌」。Windows 10 / 11 正式版首次运行若缺少 FFmpeg，会联网下载并校验约 39 MB 视频组件。组件就绪后即可断网在局域网内使用。
 3. 在被控机上点击「开启被控」，然后在主控机的「附近设备」点选目标电脑。两端均升级到 v0.9.4 后，Ubuntu 机主第一次可点「允许并记住」，以后同一台电脑从「附近设备」点选即可直接连接。Windows 无人值守服务使用机主分享的配对链接。
 
 Windows 无人值守服务在局域网地址不变时，原配对链接可在电脑重启后继续使用。地址变更或服务证书到期时，从被控机复制新链接。要撤销已分享的服务链接，请在设置中卸载并重新安装无人值守服务。
+
+Windows 7 SP1 兼容预览版从 2026.12.10 版起会自动检查同位数的更新。默认发现新版后询问是否「下载并重启」。在「帮助」中勾选「空闲时自动安装更新」后，邻桌会记住选择，在远控结束且本机共享已暂停时自动下载、校验、安装并重新打开。可在同一菜单关闭自动安装或手动检查。
 
 ### 2. macOS 通用版（macOS 12.0+，Apple Silicon & Intel）
 
