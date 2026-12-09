@@ -221,7 +221,9 @@ static void linzhuoCalcScaledSize(size_t srcW, size_t srcH, int maxW, int maxH, 
     _Atomic int _stopped;
     _Atomic int _inFlight;
     _Atomic int _vtLastErr;
+    _Atomic int _keyFramePending;
     _Atomic uint64_t _capFrames;
+    _Atomic uint64_t _lastKeyMs;
     pthread_mutex_t _writeLock;
     int _pipeFD;
     VTCompressionSessionRef _vtSession;
@@ -230,7 +232,8 @@ static void linzhuoCalcScaledSize(size_t srcW, size_t srcH, int maxW, int maxH, 
     IOSurfaceRef _lastSurface;
     uint64_t _frameCount;
     uint64_t _lastFrameMs;
-    uint64_t _lastKeyMs;
+    uint64_t _keyIntervalActiveMs;
+    uint64_t _keyIntervalIdleMs;
     int64_t _lastPTS90k;
     int _targetFPS;
     int _bitrateKbps;
@@ -292,6 +295,13 @@ static void linzhuoVTOutputCallback(
                 isKey = NO;
             }
         }
+    }
+
+    if (isKey) {
+        // Track actual encoder-emitted IDRs so periodic keyframe enforcement
+        // never double-fires an extra 4K IDR right after VideoToolbox emits one.
+        uint64_t keyNowMs = (uint64_t)([[NSProcessInfo processInfo] systemUptime] * 1000.0);
+        atomic_store(&sess->_lastKeyMs, keyNowMs);
     }
 
     // Extract SPS/PPS parameter sets on keyframes and discover AVCC NAL length size.
@@ -391,7 +401,9 @@ static void linzhuoVTOutputCallback(
         atomic_store(&_stopped, 0);
         atomic_store(&_inFlight, 0);
         atomic_store(&_vtLastErr, 0);
+        atomic_store(&_keyFramePending, 0);
         atomic_store(&_capFrames, 0);
+        atomic_store(&_lastKeyMs, 0);
         pthread_mutex_init(&_writeLock, NULL);
         _pipeFD = -1;
         _vtSession = NULL;
@@ -400,7 +412,8 @@ static void linzhuoVTOutputCallback(
         _lastSurface = NULL;
         _frameCount = 0;
         _lastFrameMs = 0;
-        _lastKeyMs = 0;
+        _keyIntervalActiveMs = 3000;
+        _keyIntervalIdleMs = 5000;
         _lastPTS90k = 0;
         _targetFPS = 60;
         _llrcEnabled = 0;
@@ -515,10 +528,20 @@ static void linzhuoVTOutputCallback(
     }
     double uptime = [[NSProcessInfo processInfo] systemUptime];
     uint64_t nowMs = (uint64_t)(uptime * 1000.0);
+    uint64_t lastKeyMs = atomic_load(&_lastKeyMs);
+    // Honor RTCP PLI/FIR on-demand keyframe requests (rate-limited to >=400ms).
+    if (!forceKey && atomic_load(&_keyFramePending) != 0) {
+        if (lastKeyMs == 0 || (nowMs >= lastKeyMs && nowMs - lastKeyMs >= 400)) {
+            atomic_store(&_keyFramePending, 0);
+            forceKey = YES;
+        }
+    }
     // Low-latency rate control uses infinite GOP on Apple Silicon unless an
     // explicit keyframe is requested, so enforce periodic IDRs here too.
-    uint64_t keyIntervalMs = isHeartbeat ? 4000 : 2000;
-    if (!forceKey && _llrcEnabled && (_lastKeyMs == 0 || (nowMs >= _lastKeyMs && nowMs - _lastKeyMs >= keyIntervalMs))) {
+    uint64_t keyIntervalMs = isHeartbeat
+        ? (_keyIntervalIdleMs > 0 ? _keyIntervalIdleMs : 5000)
+        : (_keyIntervalActiveMs > 0 ? _keyIntervalActiveMs : 3000);
+    if (!forceKey && _llrcEnabled && (lastKeyMs == 0 || (nowMs >= lastKeyMs && nowMs - lastKeyMs >= keyIntervalMs))) {
         forceKey = YES;
     }
     int64_t pts90k = (int64_t)(uptime * 90000.0);
@@ -556,7 +579,7 @@ static void linzhuoVTOutputCallback(
     _frameCount++;
     _lastFrameMs = nowMs;
     if (forceKey) {
-        _lastKeyMs = nowMs;
+        atomic_store(&_lastKeyMs, nowMs);
     }
 }
 
@@ -782,15 +805,20 @@ static VTCompressionSessionRef linzhuoCreateVTSession(
     }
     VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_ProfileLevel, prof);
 
-    int32_t gop = fps * 2;
+    // Use a 5s GOP at 2.5K/4K (3s at <=1080p) because huge 4K IDRs every 2s
+    // burst 150-250 packets over Wi-Fi; RTCP PLI/FIR triggers instant recovery.
+    int gopSec = (outW >= 2560) ? 5 : 3;
+    sess->_keyIntervalActiveMs = (uint64_t)gopSec * 1000ULL;
+    sess->_keyIntervalIdleMs = (uint64_t)(gopSec + 2) * 1000ULL;
+    int32_t gop = fps * gopSec;
     if (gop < 60) gop = 60;
-    if (gop > 120) gop = 120;
+    if (gop > 300) gop = 300;
     CFNumberRef gopNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &gop);
     if (gopNum) {
         VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_MaxKeyFrameInterval, gopNum);
         CFRelease(gopNum);
     }
-    double gopDur = 2.0;
+    double gopDur = (double)gopSec;
     CFNumberRef gopDurNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &gopDur);
     if (gopDurNum) {
         VTSessionSetProperty(vtSession, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, gopDurNum);
@@ -1156,6 +1184,14 @@ typedef struct {
     int llrc;
 } LinzhuoNativeCaptureDiag;
 
+static void linzhuoSCKRequestKeyFrame(uintptr_t handle) {
+    if (handle == 0) {
+        return;
+    }
+    LinzhuoSCKSession *sess = (__bridge LinzhuoSCKSession *)(void *)handle;
+    atomic_store(&sess->_keyFramePending, 1);
+}
+
 static LinzhuoNativeCaptureDiag linzhuoNativeCaptureDiag(uintptr_t handle) {
     LinzhuoNativeCaptureDiag d = {0, 0, 0};
     if (handle == 0) {
@@ -1481,9 +1517,29 @@ func streamNativeDarwinVideo(ctx context.Context, config Config, encoder encoder
 		}
 		return nil
 	})
+	kfStop := make(chan struct{})
+	var kfWG sync.WaitGroup
+	if config.KeyFrameRequests != nil {
+		kfWG.Add(1)
+		go func() {
+			defer kfWG.Done()
+			for {
+				select {
+				case <-kfStop:
+					return
+				case <-ctx.Done():
+					return
+				case <-config.KeyFrameRequests:
+					C.linzhuoSCKRequestKeyFrame(C.uintptr_t(handle))
+				}
+			}
+		}()
+	}
 	var stopOnce sync.Once
 	stopNative := func() {
 		stopOnce.Do(func() {
+			close(kfStop)
+			kfWG.Wait()
 			// Release any pending native pipe write before joining the update
 			// worker or stopping the sample queue it uses.
 			_ = r.Close()

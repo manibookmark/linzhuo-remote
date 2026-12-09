@@ -232,6 +232,9 @@ func run() error {
 	}
 	defer stop()
 	log.Printf("[startup] StartDesktop 就绪 (%dms) perms=[%s]", time.Since(macLaunchStart).Milliseconds(), capture.PlatformPermissionsDetail())
+	if desktopHost.StartDarwinHostIfReady() {
+		log.Printf("[startup] macOS 权限已就绪，自动开启被控模式")
+	}
 
 	_, desktopKey, ok := strings.Cut(launchURL, "#desktop=")
 	if !ok || desktopKey == "" {

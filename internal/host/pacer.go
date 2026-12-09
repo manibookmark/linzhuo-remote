@@ -31,9 +31,10 @@ func (p *burstPacer) configure(wired, smoothWiFi bool) {
 	}
 	p.firstWait, p.chunkSize, p.interval = 26, 10, time.Millisecond
 	if smoothWiFi {
-		// A ~10-packet P-frame otherwise hits the AP in a single burst. Space
-		// it after four packets; keep the same chunk rate for large IDRs.
+		// Space medium P-frames after four packets and cap large 4K IDR bursts
+		// to 6 packets/ms (~55 Mbps) so Wi-Fi AP TX queues do not drop packets.
 		p.firstWait = 5
+		p.chunkSize = 6
 	}
 }
 

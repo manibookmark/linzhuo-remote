@@ -353,6 +353,7 @@ func (h *host) connect(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(h.ctx)
 	s := &session{host: h, id: rand.Text(), ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		connected: make(chan struct{}), control: make(chan *webrtc.DataChannel, 1), bgWake: make(chan struct{}, 1),
+		keyFrameReq: make(chan struct{}, 1),
 		source: source, token: token, preset: request.Preset, viewerW: viewerW, viewerH: viewerH}
 	s.viewerRTTMs.Store(-1)
 	s.viewerDecMs.Store(-1)

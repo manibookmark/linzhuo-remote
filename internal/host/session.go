@@ -83,6 +83,7 @@ type session struct {
 	bgPaused        bool
 	bgCanceled      bool
 	bgWake          chan struct{}
+	keyFrameReq     chan struct{}
 	captureCancel   context.CancelFunc
 	playoutDelayExt uint8
 	rtpBuf          []byte
@@ -360,8 +361,20 @@ func (s *session) monitorVideoRTCP(sender *webrtc.RTPSender) {
 				s.rtcpStats.nack.Add(1)
 			case *rtcp.PictureLossIndication:
 				s.rtcpStats.pli.Add(1)
+				if s.keyFrameReq != nil {
+					select {
+					case s.keyFrameReq <- struct{}{}:
+					default:
+					}
+				}
 			case *rtcp.FullIntraRequest:
 				s.rtcpStats.fir.Add(1)
+				if s.keyFrameReq != nil {
+					select {
+					case s.keyFrameReq <- struct{}{}:
+					default:
+					}
+				}
 			case *rtcp.ReceiverReport:
 				for _, r := range p.Reports {
 					s.rtcpStats.rrLost.Store(r.TotalLost)
@@ -863,8 +876,17 @@ func (s *session) run(config capture.Config) {
 		var adaptReason string
 		var bitrateApplied <-chan struct{}
 		attemptConfig := config
+		attemptConfig.KeyFrameRequests = s.keyFrameReq
 		if runtime.GOOS == "darwin" {
 			attemptConfig.BitrateUpdates = capture.NewBitrateUpdates()
+		}
+		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+			wired := s.host.link == netinfo.Wired && s.viewerLinkName() != string(netinfo.WiFi)
+			smooth := config.Width >= 2560 || config.Height >= 1440
+			if report := s.viewerBuffer.Load(); report.fresh(time.Now()) && report.smooth {
+				smooth = true
+			}
+			pacer.configure(wired, smooth)
 		}
 		adapt := func(sample adaptSample) {
 			if nextAdaptCfg != nil {
@@ -943,7 +965,9 @@ func (s *session) run(config capture.Config) {
 				decMs := int(s.viewerDecMs.Load())
 				if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 					report := s.viewerBuffer.Load()
-					smooth := report.fresh(now) && report.smooth
+					smooth := (report.fresh(now) && report.smooth) ||
+						config.Width >= 2560 || config.Height >= 1440 ||
+						curNack > prevNack
 					wired := s.host.link == netinfo.Wired && s.viewerLinkName() != string(netinfo.WiFi)
 					pacer.configure(wired, smooth)
 				}
@@ -970,6 +994,15 @@ func (s *session) run(config capture.Config) {
 					curNack-prevNack, curPLI-prevPLI, curFIR-prevFIR, s.rtcpStats.rrLost.Load(), rrFrac*100,
 					s.rtcpStats.rrJitter.Load(), rttMs, decMs, controller.perfLevel, s.viewerLinkName(), pacer.firstWait-1,
 				)
+				allowPerf := autoMode
+				maxPerf := maxPerfLevel(baseConfig)
+				if !autoMode && currentPreset == "quality" && baseConfig.Width >= 2560 && baseConfig.FPS > 30 {
+					// Preserve full native 4K resolution in manual quality mode, but
+					// step 60 -> 30 fps if the viewer decoder (e.g. software FFmpeg)
+					// or Wi-Fi link cannot sustain 4K@60 without dropping frames.
+					allowPerf = true
+					maxPerf = 1
+				}
 				adapt(adaptSample{
 					now:           now,
 					loss:          loss,
@@ -982,8 +1015,8 @@ func (s *session) run(config capture.Config) {
 					decMs:         decMs,
 					viewerDropped: viewerDropped,
 					stalled:       stalled,
-					allowPerf:     autoMode,
-					maxPerf:       maxPerfLevel(baseConfig),
+					allowPerf:     allowPerf,
+					maxPerf:       maxPerf,
 				})
 				lastLog = now
 				winPkts, winBytes, winFrames, winGaps = 0, 0, 0, 0

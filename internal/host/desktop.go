@@ -348,8 +348,26 @@ func (d *Desktop) stopPassive() {
 }
 
 func (d *Desktop) Start() DesktopStatus {
+	if runtime.GOOS == "darwin" {
+		saveDarwinHostPaused(false)
+	}
 	status, _ := d.start(0)
 	return status
+}
+
+// StartDarwinHostIfReady automatically enables macOS host mode on startup when
+// Screen Recording and Accessibility permissions are already granted and the
+// user did not explicitly pause host sharing.
+func (d *Desktop) StartDarwinHostIfReady() bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	screenOK, accessOK := capture.PlatformPermissions()
+	if !screenOK || !accessOK || loadDarwinHostPaused() {
+		return false
+	}
+	d.Start()
+	return true
 }
 
 // StartSharingIfConfigured is called once by the Linux executable after its
@@ -419,6 +437,9 @@ func (d *Desktop) start(port uint16) (DesktopStatus, error) {
 }
 
 func (d *Desktop) Stop() DesktopStatus {
+	if runtime.GOOS == "darwin" {
+		saveDarwinHostPaused(true)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.run != nil {

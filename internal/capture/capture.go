@@ -36,10 +36,11 @@ type Config struct {
 	Height         int
 	FPS            int
 	BitrateKbps    int
-	H264Level      int
-	H264Profile    string
-	BitrateUpdates *BitrateUpdates
-	VirtualTarget  DisplayModeSpec
+	H264Level        int
+	H264Profile      string
+	BitrateUpdates   *BitrateUpdates
+	KeyFrameRequests <-chan struct{}
+	VirtualTarget    DisplayModeSpec
 	VDDAttached    bool
 	nativeSize     bool
 	useDXGIAdapter bool

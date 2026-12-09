@@ -84,3 +84,21 @@ func TestShareOnLaunchPreference(t *testing.T) {
 		}
 	}
 }
+
+func TestDarwinHostPausedPreference(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("AppData", dir)
+	t.Setenv("HOME", dir)
+	if loadDarwinHostPaused() {
+		t.Fatal("darwin host paused must default to false")
+	}
+	saveDarwinHostPaused(true)
+	if !loadDarwinHostPaused() {
+		t.Fatal("expected darwin host paused to persist true")
+	}
+	saveDarwinHostPaused(false)
+	if loadDarwinHostPaused() {
+		t.Fatal("expected darwin host paused to persist false")
+	}
+}

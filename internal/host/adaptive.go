@@ -200,7 +200,7 @@ func (c *bitrateController) observeSample(s adaptSample) (bitrateLevel, perfLeve
 		// Use FPS as a load signal only while the screen generates active traffic.
 		activeCapture := !lowTraffic && s.targetFPS >= 30 && s.actualFPS > 0
 		hostOverload = activeCapture && s.actualFPS < float64(s.targetFPS)*0.62
-		viewerOverload = (s.targetFPS >= 45 && s.decMs >= 25) ||
+		viewerOverload = (s.targetFPS >= 45 && s.decMs >= 18) ||
 			(s.targetFPS > 0 && s.targetFPS < 45 && s.decMs >= 38) ||
 			(s.viewerDropped && s.loss < 0.01)
 		if hostOverload || viewerOverload {
@@ -235,7 +235,7 @@ func (c *bitrateController) observeSample(s adaptSample) (bitrateLevel, perfLeve
 		if hostOverload {
 			return c.level, c.perfLevel, fmt.Sprintf("被控端编码帧率不足 %.0f/%d fps", s.actualFPS, s.targetFPS), true
 		}
-		if s.decMs >= 25 {
+		if s.decMs >= 18 {
 			return c.level, c.perfLevel, fmt.Sprintf("主控端解码耗时较高 %dms", s.decMs), true
 		}
 		return c.level, c.perfLevel, "主控端持续掉帧，自动降低画质档位", true

@@ -68,3 +68,16 @@ func loadShareOnLaunch() bool {
 	data, err := os.ReadFile(path)
 	return err == nil && strings.TrimSpace(string(data)) == "true"
 }
+
+func loadDarwinHostPaused() bool {
+	path, err := desktopPreferencePath("darwin-host-paused")
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	return err == nil && strings.TrimSpace(string(data)) == "true"
+}
+
+func saveDarwinHostPaused(paused bool) {
+	_ = saveDesktopPreference("darwin-host-paused", strconv.FormatBool(paused)+"\n")
+}
