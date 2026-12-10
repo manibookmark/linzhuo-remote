@@ -182,6 +182,19 @@ func testLoopbackSession(t *testing.T, options Options, closeViewer bool) {
 	network := webrtc.NetworkTypeUDP4
 	if invite.Address.Addr().Is6() {
 		network = webrtc.NetworkTypeUDP6
+		// pion/ice/v4's localInterfaces() filters out IPv6 loopback (::1) via
+		// isSupportedIPv6Partial because ip[0:12] is zero; bind a dedicated
+		// UDP mux so the test viewer gathers its ::1 candidate cleanly.
+		clientUDP, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback})
+		if err != nil {
+			t.Fatal(err)
+		}
+		clientMux := webrtc.NewICEUDPMux(nil, clientUDP)
+		defer func() {
+			_ = clientMux.Close()
+			_ = clientUDP.Close()
+		}()
+		settings.SetICEUDPMux(clientMux)
 	}
 	settings.SetNetworkTypes([]webrtc.NetworkType{network})
 	settings.SetIPFilter(func(ip net.IP) bool { return ip.IsLoopback() })
