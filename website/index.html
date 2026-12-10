@@ -12,7 +12,7 @@
   <title>邻桌 Linzhuo · 开源跨设备局域网远控</title>
   <link rel="canonical" href="https://lz.zj-ai.cn/">
   <link rel="icon" type="image/png" href="./assets/linzhuo-app-icon.png?v=offline1">
-  <link rel="stylesheet" href="./styles.css?v=1.0.2">
+  <link rel="stylesheet" href="./styles.css?v=1.0.2-r2">
   <script src="./platforms.js?v=1.0.2" defer></script>
 </head>
 <body>
@@ -44,7 +44,7 @@
       <div class="wrap hero-inner">
         <div class="hero-copy">
           <h1 id="hero-title"><span class="phrase">同一局域网，</span><span class="phrase">电脑与手机如在邻桌</span></h1>
-          <p class="hero-subtitle">开源、免账号、纯内网直连，支持 Windows、macOS、Linux 与 Android 双向远控。<a class="phrase" href="#harmony">鸿蒙手机版邀请试用</a></p>
+          <p class="hero-subtitle">开源、免账号、局域网与私有组网直连，<span class="phrase">支持 Windows、macOS、Linux 与 Android 双向远控。</span><a class="phrase" href="#harmony">鸿蒙手机版邀请试用</a></p>
           <div class="hero-cta-group">
             <a class="btn-primary" id="hero-primary-cta" href="#download">选择平台下载 <span aria-hidden="true">↓</span></a>
             <p class="hero-meta">
@@ -81,15 +81,15 @@
                   </div>
                   <div class="mock-win-actions" aria-hidden="true">
                     <span>4K60 · 自动</span>
-                    <span>F11 全屏</span>
+                    <span>顶部栏 3 秒自动隐藏</span>
                   </div>
                 </div>
                 <div class="mock-canvas mock-canvas-desktop">
                   <div class="mock-hud" aria-hidden="true">
                     <strong>书房台式机</strong>
                     <span>DXGI + NVENC 零拷贝</span>
-                    <span>麦克风 Ctrl+Alt+M</span>
-                    <span>发送 Ctrl+Alt+Del</span>
+                    <span>固定 / 一键收起</span>
+                    <span>6 项快捷键可自定义</span>
                   </div>
                   <div class="mock-desk-layout">
                     <div class="mock-sidebar">
@@ -145,18 +145,18 @@
                           </div>
                         </div>
                         <div class="mock-toast">
-                          <span>已复制剪贴板文件（流式批量互传，不限总大小）</span>
-                          <span>Ctrl+Alt+←/→ 切换主机</span>
+                          <span>剪贴板文件流式批量互传（不限总大小）</span>
+                          <span>跨平台原生快捷键 · 支持自由定制</span>
                         </div>
                       </div>
                     </div>
                   </div>
                 </div>
                 <div class="mock-statusbar">
-                  <span>UDP 48732 附近发现</span>
+                  <span>局域网与私有组网发现</span>
                   <span>TLS 证书指纹校验</span>
-                  <span>ScreenCaptureKit / DXGI 硬件零拷贝</span>
-                  <span>Win / Mac 跨系统快捷键映射</span>
+                  <span>ScreenCaptureKit / DXGI 零拷贝</span>
+                  <span>三端原生快捷键 · 全部可自定义</span>
                 </div>
               </div>
             </div>
@@ -180,7 +180,7 @@
                   <dl class="mock-kv">
                     <div><dt>已实测系统</dt><dd>Ubuntu 26.04.1 GNOME Wayland、银河麒麟 V10 SP1 2503、统信 UOS V20 1070</dd></div>
                     <div><dt>软件包与架构</dt><dd>DEB / RPM / tar.gz · amd64、arm64、loong64、mips64le、riscv64</dd></div>
-                    <div><dt>v0.9.4 新增</dt><dd>记住常用主控，双向复制文本，可选择启动邻桌时开启被控</dd></div>
+                    <div><dt>日常协作</dt><dd>支持「允许并记住」常用主控、双向纯文本剪贴板、启动时自动开启被控与签名 APT 自动更新</dd></div>
                   </dl>
                 </div>
                 <div class="mock-pane mock-pane-browser">
@@ -234,8 +234,8 @@
                     <div class="mock-android-points">
                       <p>安装 APK 后连入同一 Wi-Fi，免账号、免 USB 调试，在「附近设备」点选电脑或粘贴配对链接，意外断线自动重试连回（最多 3 次）。</p>
                       <ul>
-                        <li><strong>直触与触控板双模式：</strong>支持左/右/中键、虚拟光标悬停、长按右键、双指捏合缩放、双指滚轮与双指轻点右键。</li>
-                        <li><strong>完整键盘与实用控制：</strong>内置修饰键、方向键、<code>F1–F12</code>、常用组合键、Windows <code>Ctrl+Alt+Del</code>、Linux 逐键输入与读取电脑剪贴板，并支持横竖屏切换、静音、收起工具栏与防熄屏。</li>
+                        <li><strong>当前 v0.2.0 正式版：</strong>支持左键点按与拖动、右键、页面滚轮、中文/纯文本输入，以及记忆证书指纹后的意外断线自动重连。</li>
+                        <li><strong>即将随新版 APK 推送：</strong>直触/触控板虚拟光标、双指缩放与滚轮、完整扩展键盘（含 <code>F1–F12</code> 与 <code>Ctrl+Alt+Del</code>）、反向读取电脑剪贴板、横竖屏切换与防熄屏。</li>
                       </ul>
                     </div>
                   </div>
@@ -336,7 +336,7 @@
             <div class="platform-summary">
               <h3>macOS 通用客户端</h3>
               <p class="platform-release">v1.0.2 · macOS 12.0 及以上（Apple 芯片与 Intel 通用）</p>
-              <p>与 Windows 完整互通，macOS 12.3+ 原生采用 ScreenCaptureKit 与 VideoToolbox 零拷贝直推 H.264，支持跨系统快捷键映射。</p>
+              <p>macOS 12.3+ 原生采用 ScreenCaptureKit 与 VideoToolbox 零拷贝直推 H.264，自动按硬件性能选档；点窗口绿灯即进无边框远控全屏，支持 macOS 原生快捷键与全量自定义。</p>
               <div class="platform-actions">
                 <a class="btn-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.2-macos-universal.dmg">下载通用 DMG 安装包 <span aria-hidden="true">↓</span></a>
                 <div class="secondary-links">
@@ -348,7 +348,7 @@
             <dl class="platform-facts">
               <div><dt>双向互联</dt><dd>支持作为主控端与被控端；系统声音共享需 macOS 13.0+，设置内支持一键安装 BlackHole 2ch 虚拟麦克风。</dd></div>
               <div><dt>首次打开</dt><dd>将 <code>Linzhuo.app</code> 拖入「应用程序」。若提示未公证拦截，在「隐私与安全性」点「仍要打开」，或终端运行 <code>xattr -cr /Applications/Linzhuo.app</code>。</dd></div>
-              <div><dt>权限说明</dt><dd>请允许本地网络访问。仅当主控时无需录屏与辅助功能权限；作被控端时按首页引导条授权并重启邻桌即可生效。</dd></div>
+              <div><dt>权限与升级</dt><dd>请允许本地网络访问；仅作主控时无需录屏与辅助功能权限。官方包采用固定项目签名证书，应用内更新保留已有系统授权。</dd></div>
             </dl>
           </section>
 
@@ -445,7 +445,7 @@
               </div>
             </div>
             <dl class="platform-facts">
-              <div><dt>手机控电脑</dt><dd>同一 Wi-Fi 下从「附近设备」点选电脑或粘贴配对链接，意外断线自动重试连回。当前源码已补齐直触/触控板虚拟光标与悬停、双指缩放与滚动、中键、扩展键盘与组合键、反向取电脑剪贴板、横竖屏切换、声音静音与防熄屏（公开下载当前为 v0.2.0 正式版，新版 APK 将随后发布）。</dd></div>
+              <div><dt>手机控电脑</dt><dd>同一 Wi-Fi 下从「附近设备」点选电脑或粘贴配对链接，意外断线自动重试连回。当前公开 v0.2.0 正式版支持点击、拖动、右键、滚轮与文字输入；触控板虚拟光标、双指缩放、扩展键盘、反向读取剪贴板与横竖屏控制等增强交互将随下一版 APK 推送。</dd></div>
               <div><dt>电脑控手机</dt><dd>手机点「开启共享」授权录屏，默认只读观看；勾选「允许电脑操作手机」并启用「邻桌远程操作」无障碍服务后，电脑可键鼠点击、拖动与滚轮导航。</dd></div>
               <div><dt>实测与边界</dt><dd>Redmi Note 12R（Android 15）已完成双向实测。需支持 WebRTC 与 H.264 的系统 WebView；手机共享当前仅传画面，受保护窗口可能显示空白。</dd></div>
             </dl>
@@ -496,30 +496,30 @@
                 <tr>
                   <th scope="row">Windows 10 / 11</th>
                   <td><span class="status-cell status-ready">v1.0.2</span></td>
-                  <td>原生客户端 · 4K60 多机快切</td>
-                  <td>DXGI 零拷贝 · 无人值守与 VDD</td>
-                  <td>双向语音、远程麦、流式不限大小文件互传</td>
+                  <td>原生客户端 · 4K60 多机快切、自定义快捷键</td>
+                  <td>DXGI 零拷贝 · 无人值守服务与 Parsec VDD</td>
+                  <td>双向语音、远程麦、流式不限大小文件互传（Win7 SP1 另有 2026.12.10 兼容预览版）</td>
                 </tr>
                 <tr>
                   <th scope="row">macOS 12+</th>
                   <td><span class="status-cell status-ready">v1.0.2</span></td>
-                  <td>原生客户端 · Apple / Intel 通用</td>
-                  <td>ScreenCaptureKit + VideoToolbox</td>
+                  <td>原生通用客户端 · 绿灯全屏一体化、原生快捷键</td>
+                  <td>ScreenCaptureKit + VideoToolbox · 硬件分级选档</td>
                   <td>系统声（13+）、BlackHole 麦、流式不限大小文件</td>
                 </tr>
                 <tr>
                   <th scope="row">Linux（5 架构）</th>
                   <td><span class="status-cell status-ready">v1.0.2</span></td>
-                  <td>本机浏览器直连（需 H.264）</td>
-                  <td>X11 与 Wayland 门户 · 可记住授权设备</td>
+                  <td>本机浏览器直连（需 H.264）· 快捷键可自定义</td>
+                  <td>X11 与 Wayland 门户 · 支持「允许并记住」</td>
                   <td>双向纯文本剪贴板、可选系统声音回传</td>
                 </tr>
                 <tr>
                   <th scope="row">Android 10+</th>
                   <td><span class="status-cell status-ready">v0.2.0</span></td>
-                  <td>原生 APK · 直触/触控板、缩放、快捷键与断线重连</td>
-                  <td>默认只读 · 无障碍授权后可触控</td>
-                  <td>支持电脑声音开关与剪贴板文字双向收发，共享手机仅传画面</td>
+                  <td>原生 APK · 附近发现、触屏控制与断线自动重连</td>
+                  <td>默认只读 · 无障碍授权后可由电脑键鼠操作</td>
+                  <td>支持文字输入与远控声音，手机共享仅传画面</td>
                 </tr>
                 <tr>
                   <th scope="row">HarmonyOS（API 26）</th>
@@ -552,33 +552,33 @@
           </article>
           <article class="capability-item">
             <h3>最高 4K 60 帧零拷贝硬编与闭环自适应</h3>
-            <p>Windows 优先启用 DXGI <code>ddagrab</code> 配合 NVENC / Quick Sync / AMF 硬件编码，macOS 12.3+ 原生采用 ScreenCaptureKit 与 VideoToolbox 直推 H.264。内置 2.5K60 独立档位、按 Mac 硬件性能分级选档、无重启 90kHz 实时帧率限流与主控解码帧率闭环自适应，兼顾高清晰度与持续流畅。</p>
+            <p>Windows 优先启用 DXGI <code>ddagrab</code> 配合 NVENC / Quick Sync / AMF 硬件编码，macOS 12.3+ 原生采用 ScreenCaptureKit 与 VideoToolbox 直推 H.264。内置 2.5K60 独立档位、按 Mac 硬件性能分级选档、无重启 90kHz 实时帧率限流、60 秒长 GOP 配合 RTCP PLI 即时恢复关键帧，以及主控解码帧率闭环自适应。</p>
           </article>
           <article class="capability-item">
-            <h3>多机瞬切与跨系统键位映射</h3>
-            <p>单窗口同时连接多台电脑，按 <code>Ctrl+Alt+←/→</code>（可自定义）瞬切目标，切入后台的被控端自动暂停视频采集释放 GPU 与带宽；<code>F11</code> 进入不抢占 <code>Esc</code> 的极简全屏。Windows、macOS 与 Ubuntu 间支持物理键位与快捷键习惯映射自由切换。</p>
+            <h3>自动隐藏工具栏与全量自定义快捷键</h3>
+            <p>远控顶部工具栏在窗口与全屏模式默认 3 秒无操作自动隐藏，移至画面顶部即唤出，并支持固定与一键收起，不再遮挡下方标签栏。macOS 远控点左上角绿灯等同无边框远控全屏；Windows / macOS / Linux 按系统习惯预置快捷键，全部 6 项均可在「设置 → 键鼠与快捷」自由重绑，并支持跨系统键位映射与中文输入法标点修复。</p>
           </article>
           <article class="capability-item">
-            <h3>双向语音驻留与流式大文件互传</h3>
-            <p>Windows 与 macOS 间自动回传系统声音，切机时智能保留正在发声的音轨并在右上角提示一键交接。按 <code>Ctrl+Alt+M</code> 将主控麦克风作为远端输入，自带防啸叫保护并支持一键安装 VB-Cable 或 BlackHole 2ch。远程画面内直接复制粘贴文本与多文件，流式批量互传不限总大小，实时展示进度并自动预留 512 MiB 磁盘剩余空间保护。</p>
+            <h3>多机瞬切、双向语音与流式不限大小文件互传</h3>
+            <p>单窗口同时连接多台电脑并瞬切目标，切入后台的被控端自动暂停采集省资源；系统声音智能驻留并支持一键交接，主控麦克风可作为远端语音输入（内置 VB-Cable / BlackHole 2ch 一键安装）。远程画面内直接复制粘贴文本与多文件，流式批量互传不限总大小，并自动保留至少 512 MiB 磁盘安全余量。</p>
           </article>
           <article class="capability-item">
             <h3>锁屏登录、无头虚拟屏与远程唤醒</h3>
             <p>Windows 启用 <code>LinzhuoService</code> 后，使用机主配对链接即可连接锁屏界面、发送 <code>Ctrl+Alt+Del</code>、操作 UAC 管理员窗口与退出 RDP 后直连控制台。无显示输出的主机可装 WHQL 签名 Parsec 虚拟屏（Win10 1903+ / Win11），连接自动建屏、断开卸载，并支持 Wake-on-LAN 唤醒。</p>
           </article>
           <article class="capability-item">
-            <h3>全网签名同步更新与诊断日志</h3>
-            <p>关闭窗口后在系统托盘或菜单栏静默待命。Windows 与 macOS 的应用内更新强制校验 Ed25519 签名与 SHA-256，支持同一物理局域网内一键同步更新本机与附近设备（私有组网/跨网段支持已「允许并记住」或已持久化配对的电脑），更新重启后自动恢复远控连接；并支持全网诊断日志汇总与导出。</p>
+            <h3>精简四标签设置、全网同步更新与诊断</h3>
+            <p>设置整合为「通用 / 被控 / 键鼠与快捷 / 更新与诊断」四标签双栏面板。Windows 与 macOS 更新强制校验 Ed25519 签名与 SHA-256，支持同一物理局域网内一键同步更新本机与附近设备（私有组网/跨网段支持已「允许并记住」或已持久化配对的电脑），重启后自动恢复连接，并可一键汇总全网诊断日志。</p>
           </article>
         </div>
 
         <!-- Compact Reference Switcher: Presets & Shortcuts -->
         <div class="reference-box">
           <div class="reference-head">
-            <h3>画质档位与常用快捷键</h3>
+            <h3>画质档位与默认快捷键</h3>
             <div class="segmented-mini" role="tablist" aria-label="切换参考表">
               <button type="button" role="tab" id="ref-tab-presets" aria-controls="ref-presets" aria-selected="true" data-ref="presets">画质档位（会话内不断连切换）</button>
-              <button type="button" role="tab" id="ref-tab-shortcuts" aria-controls="ref-shortcuts" aria-selected="false" data-ref="shortcuts" tabindex="-1">常用快捷键</button>
+              <button type="button" role="tab" id="ref-tab-shortcuts" aria-controls="ref-shortcuts" aria-selected="false" data-ref="shortcuts" tabindex="-1">默认快捷键（6 项全可自定义）</button>
             </div>
           </div>
           <div id="ref-presets" role="tabpanel" aria-labelledby="ref-tab-presets" class="table-scroll">
@@ -596,20 +596,58 @@
               </tbody>
             </table>
           </div>
-          <div id="ref-shortcuts" role="tabpanel" aria-labelledby="ref-tab-shortcuts" class="table-scroll" hidden>
-            <table class="data-table">
-              <thead>
-                <tr><th scope="col">快捷键</th><th scope="col">功能说明</th></tr>
-              </thead>
-              <tbody>
-                <tr><th scope="row"><kbd>F11</kbd> / macOS <kbd>Ctrl+Cmd+F</kbd></th><td>切换原生极简全屏（保留 <code>Esc</code> 给远端窗口；macOS 远控时点左上角绿灯等同远控全屏，均可在设置中自定义）</td></tr>
-                <tr><th scope="row"><kbd>F8</kbd> / macOS <kbd>Ctrl+Cmd+Esc</kbd></th><td>释放当前远程键鼠焦点（Linux 另兼容 <code>Ctrl+Alt+G</code>，可在设置中自定义）</td></tr>
-                <tr><th scope="row"><kbd>Ctrl+Alt+←/→</kbd> / macOS <kbd>Ctrl+Cmd+←/→</kbd> / Linux <kbd>Ctrl+Alt+[/]</kbd></th><td>多台已连接电脑间瞬切（可在「设置 → 键鼠与快捷」自定义）</td></tr>
-                <tr><th scope="row"><kbd>Ctrl+Alt+M</kbd> / macOS <kbd>Ctrl+Option+M</kbd></th><td>开关主控端到被控端的远程麦克风语音输入（可在设置中自定义）</td></tr>
-                <tr><th scope="row"><kbd>Ctrl+Alt+End</kbd> / macOS <kbd>Ctrl+Option+Delete</kbd></th><td>向开启无人值守服务的 Windows 被控端发送 <code>Ctrl+Alt+Del</code>（可在设置中自定义）</td></tr>
-                <tr><th scope="row">当前映射的复制 / 粘贴键</th><td>Win 与 Mac 跨设备双向复制粘贴文本与文件（流式批量互传，不限总大小）</td></tr>
-              </tbody>
-            </table>
+          <div id="ref-shortcuts" role="tabpanel" aria-labelledby="ref-tab-shortcuts" hidden>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th scope="col">操作</th>
+                    <th scope="col">Windows 默认</th>
+                    <th scope="col">macOS 默认</th>
+                    <th scope="col">Linux 默认</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">切换无边框远控全屏</th>
+                    <td><kbd>F11</kbd></td>
+                    <td><kbd>Ctrl+Cmd+F</kbd>（点绿灯等同）</td>
+                    <td><kbd>F11</kbd> / <kbd>Ctrl+Alt+F</kbd></td>
+                  </tr>
+                  <tr>
+                    <th scope="row">释放当前键鼠焦点</th>
+                    <td><kbd>F8</kbd></td>
+                    <td><kbd>Ctrl+Cmd+Esc</kbd></td>
+                    <td><kbd>F8</kbd> / <kbd>Ctrl+Alt+G</kbd></td>
+                  </tr>
+                  <tr>
+                    <th scope="row">开关远程麦克风</th>
+                    <td><kbd>Ctrl+Alt+M</kbd></td>
+                    <td><kbd>Ctrl+Option+M</kbd></td>
+                    <td><kbd>Ctrl+Alt+M</kbd></td>
+                  </tr>
+                  <tr>
+                    <th scope="row">发送 Ctrl+Alt+Del</th>
+                    <td><kbd>Ctrl+Alt+End</kbd></td>
+                    <td><kbd>Ctrl+Option+Delete</kbd></td>
+                    <td><kbd>Ctrl+Alt+End</kbd></td>
+                  </tr>
+                  <tr>
+                    <th scope="row">切换到上一台主机</th>
+                    <td><kbd>Ctrl+Alt+←</kbd></td>
+                    <td><kbd>Ctrl+Cmd+←</kbd></td>
+                    <td><kbd>Ctrl+Alt+[</kbd></td>
+                  </tr>
+                  <tr>
+                    <th scope="row">切换到下一台主机</th>
+                    <td><kbd>Ctrl+Alt+→</kbd></td>
+                    <td><kbd>Ctrl+Cmd+→</kbd></td>
+                    <td><kbd>Ctrl+Alt+]</kbd></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="ref-note"><strong>全部 6 项均可在「设置 → 键鼠与快捷」点击自定义与一键恢复默认</strong>（支持冲突检测，全屏保留 <code>Esc</code> 给远端使用）。跨设备复制粘贴使用当前映射对应的复制/粘贴键，支持文本与流式不限总大小文件互传。</p>
           </div>
         </div>
       </div>
@@ -633,8 +671,8 @@
               <a class="inline-link" href="#linux">选择 Linux 安装包 <span aria-hidden="true">↑</span></a>
             </div>
             <div class="ecosystem-detail">
-              <p>主控端在支持 WebRTC 与 H.264 的本机浏览器中运行；被控端在已登录的图形会话中工作，支持 X11（FFmpeg <code>x11grab</code> + XTEST）以及提供 RemoteDesktop 与 ScreenCast 门户的 Wayland 桌面（PipeWire + GStreamer）。</p>
-              <p>自 v0.9.1 起支持在「附近设备」自动发现并由 Linux 机主在页面点击「允许 / 拒绝」，也可开启前自定义端口（默认 <code>48731</code>）或使用配对链接。Ubuntu 26.04.1 LTS GNOME 50 Wayland（含 100%、150%、200% 缩放）、银河麒麟桌面 V10 SP1 2503（APT 装 DEB）与统信 UOS V20 专业版 1070（便携包免改动签名策略）均已完成画面与键鼠实测。</p>
+              <p>主控端在支持 WebRTC 与 H.264 的本机浏览器中运行；被控端在已登录的图形会话中工作，支持 X11（FFmpeg <code>x11grab</code> + XTEST）以及提供 RemoteDesktop 与 ScreenCast 门户的 Wayland 桌面（PipeWire + GStreamer），并在编码前限帧降低旧设备开销。</p>
+              <p>支持「附近设备」自动发现、页面确认「允许并记住」、自定义监听端口（默认 <code>48731</code>）、双向纯文本剪贴板与本机日志导出。Ubuntu 26.04.1 LTS GNOME 50 Wayland（含 100%、150%、200% 缩放）、银河麒麟桌面 V10 SP1 2503（APT 装 DEB）与统信 UOS V20 专业版 1070（便携包免改动签名策略）均已完成画面与键鼠实测。</p>
             </div>
           </article>
 
@@ -645,7 +683,7 @@
               <a class="inline-link" href="#android">下载 Android APK <span aria-hidden="true">↑</span></a>
             </div>
             <div class="ecosystem-detail">
-              <p><strong>手机控制电脑：</strong>安装 APK 后连入同一 Wi-Fi 即可在「附近设备」发现电脑，免注册账号、免 USB 调试。最新交互层已完整覆盖直触与触控板虚拟光标（支持悬停、长按右键、双击拖动）、双指捏合缩放与视野平移、双指滚轮/右键、左/右/中键切换、非阻塞键盘与组合键抽屉（兼容 Linux 逐键输入与 Windows <code>Ctrl+Alt+Del</code>）、反向读取电脑剪贴板、电脑声音静音、一键横竖屏、工具栏收起与远控常亮，并记忆对端证书指纹在意外断线后自动重试连回（公开安装包当前为 v0.2.0，新版 APK 将随后发布）。</p>
+              <p><strong>手机控制电脑：</strong>安装 APK 后连入同一 Wi-Fi 即可在「附近设备」发现电脑，免注册账号、免 USB 调试，并记忆对端证书指纹在意外断线后自动重试连回（最多 3 次）。当前公开 v0.2.0 正式版提供点击、拖动、右键、滚轮与文字输入；下一版 APK 将进一步带来触控板虚拟光标、双指捏合缩放、扩展键盘抽屉、反向读取电脑剪贴板、一键横竖屏、声音静音与防熄屏等完整交互体验。</p>
               <p><strong>电脑观看或操作手机：</strong>手机开启共享并授权录屏后，电脑从附近设备选择手机，手机端逐次确认。默认只读观看；如需电脑键鼠操作，勾选「允许电脑操作手机」并启用「邻桌远程操作」无障碍服务，确认共享整个屏幕即可左键点按/拖动、滚轮滑动，右键或 <code>Esc</code> 返回、<code>Home</code> 回桌面。锁屏、熄屏或停止共享即刻断开。</p>
             </div>
           </article>
@@ -693,18 +731,47 @@
     <section class="help-band" id="updates" aria-labelledby="updates-title">
       <div class="wrap help-layout">
         <div class="help-aside">
-          <h2 id="updates-title">升级与常见问题</h2>
+          <h2 id="updates-title">近期更新与常见问题</h2>
           <div class="update-summary">
-            <h3>各平台更新</h3>
-            <p>Mac 版从 v0.9.3 起使用固定的项目自签证书，应用内更新不再主动清除「屏幕录制」和「辅助功能」授权。从旧版首次升级时，系统可能仍会要求重新授权。</p>
-            <p>v1.0.2 优化主控顶部悬浮工具栏（窗口模式与全屏均默认 3 秒自动隐藏，移至画面顶部即唤出，并新增固定与一键收起按钮，不再遮挡下方窗口内容）；统一 macOS 窗口左上角绿色全屏按钮与远控无边框全屏体验；全面支持 Windows / macOS / Linux 三端原生习惯快捷键（如 macOS 默认 <code>Ctrl+Cmd+F</code> 全屏、<code>Ctrl+Cmd+Esc</code> 释放键鼠、<code>Ctrl+Option+Delete</code> 发送 Ctrl+Alt+Del），全部 6 项远控快捷键均可在「设置 → 键鼠与快捷」自由自定义。同时包含 v1.0.1 恢复的同物理局域网一键全网同步更新与 v1.0.0 私有组网自动发现、流式不限大小文件互传等全部能力。</p>
-            <p>Windows 10 / 11 与 macOS 可点击顶栏新版本提示升级。Windows 7 SP1 兼容版从 2026.12.10 版起会自动检查更新，默认询问是否下载并重启。在「帮助」中勾选「空闲时自动安装更新」后，远控结束且本机共享已暂停时会自动安装并重启。</p>
-            <p>Mac 通过 Wi-Fi 控制 Windows 时，邻桌会根据接收缓冲调整发包节奏。AMD 硬件编码定期发送关键帧，帮助画面在丢包后恢复。</p><p>Ubuntu 可在首次接入时选择「允许并记住」。Wayland 被控端会在编码前限制帧率，减少旧笔记本处理多余帧的开销。Mac 与 Ubuntu 之间支持双向复制中文及多行纯文本。</p>
-            <p>通过联网脚本安装的 Ubuntu 和 Debian 电脑默认通过签名 APT 仓库自动更新。手动安装的 Linux 版可退出后安装同架构、同格式的新包，便携版解压到新目录启动。Android 使用同签名新版 APK 覆盖安装即可。</p>
+            <ul class="release-highlights" aria-label="v1.0 系列更新亮点">
+              <li class="release-item">
+                <div class="release-head">
+                  <span class="release-tag">v1.0.2</span>
+                  <strong>工具栏自动隐藏、快捷键自定义与全屏统一</strong>
+                </div>
+                <p>窗口与全屏顶部工具栏默认 3 秒无操作自动收起、移顶唤出，并支持固定与一键收起；macOS 远控点左上角绿灯等同无边框远控全屏；Windows / macOS / Linux 按系统习惯预置快捷键，全部 6 项均可在「设置 → 键鼠与快捷」自由自定义。</p>
+              </li>
+              <li class="release-item">
+                <div class="release-head">
+                  <span class="release-tag">v1.0.1</span>
+                  <strong>局域网一键全网同步更新与配对持久化</strong>
+                </div>
+                <p>在「设置 → 更新与诊断」中一键同步更新本机与同一物理局域网内的桌面设备，强制 Ed25519 验签与 SHA-256 校验，重启后自动恢复连接；私有组网支持已「允许并记住」或已持久化保存的机主配对设备。</p>
+              </li>
+              <li class="release-item">
+                <div class="release-head">
+                  <span class="release-tag">v1.0.0</span>
+                  <strong>私有组网直连、流式不限大小文件与四标签设置</strong>
+                </div>
+                <p>新增网络范围设置与 Tailscale / ZeroTier / EasyTier 自动发现、2.5K60 独立档位、macOS 无重启 90kHz 限帧与主控解码帧率闭环、不限总大小的流式文件互传（保留 512 MiB 磁盘余量）、四标签精简设置面板及跨系统中文输入法标点修复。</p>
+              </li>
+            </ul>
+            <div class="upgrade-methods">
+              <h3>各平台升级方式</h3>
+              <p><strong>Windows 10 / 11 与 macOS：</strong>点击顶栏更新提示或在「设置 → 更新与诊断」中一键升级（可同步更新局域网设备）。macOS 采用固定项目签名证书，应用内更新保留录屏与辅助功能权限。</p>
+              <p><strong>Windows 7 SP1 兼容版：</strong>自动检查同位数更新，可在「帮助」中开启「空闲时自动安装更新」。</p>
+              <p><strong>Linux 与 Android：</strong>通过联网脚本安装的 Ubuntu / Debian 默认走签名 APT 自动更新；手动安装的 Linux 包退出后覆盖安装同格式新版，便携版解压至新目录运行；Android 下载同签名新版 APK 覆盖安装。</p>
+            </div>
           </div>
         </div>
 
         <div class="faq-list" id="faq">
+          <details>
+            <summary>顶部工具栏挡住窗口内容，或快捷键与本机冲突怎么办？</summary>
+            <p>远控顶部工具栏在窗口与全屏模式下默认 <strong>3 秒无操作自动隐藏</strong>，将鼠标移至画面顶部边缘（或轻触顶部居中提示条）即可唤出；如需常驻可点工具栏上的「固定」，也可点「收起」立即隐藏。</p>
+            <p>Windows、macOS 与 Linux 分别预置了符合本机习惯的默认快捷键（例如 macOS 使用 <code>Ctrl+Cmd+F</code> 切换全屏，且点击远控窗口左上角绿色全屏按钮直接等同邻桌无边框远控全屏）。如需调整，可在 <strong>设置 → 键鼠与快捷</strong> 中自由修改全部 6 项远控快捷键或一键恢复默认。</p>
+          </details>
+
           <details id="harmony-record">
             <summary>鸿蒙手机、平板和鸿蒙电脑分别验证到了哪一步？</summary>
             <p>HUAWEI Pura X（HarmonyOS 7.0.0.111）已安装调试签名的原生鸿蒙应用，在同一 Wi-Fi 通过广播发现 Windows 电脑，解码 2560 × 1440 H.264 画面并用触屏点中远端窗口，全程无需 USB 转发。</p>
@@ -715,8 +782,8 @@
 
           <details>
             <summary>两台设备互相找不到怎么办？</summary>
-            <p>先确认被控端已开启共享，且双方处于可互访的局域网。「附近设备」依赖同网段 UDP <code>48732</code> 广播，访客 Wi-Fi 客户端隔离、跨网段或系统防火墙都可能导致列表为空。</p>
-            <p>此时可直接使用机主提供的 <code>lanremote://</code> 配对链接连接。如银河麒麟等系统的公共网络防火墙拦截入站连接，请从配对链接读取实际 <code>IP:端口</code>（Linux 默认 <code>48731</code>），仅向可信主控 IP 放行该端口的 TCP 与 UDP。</p>
+            <p>先确认被控端已开启共享，并检查「设置 → 被控 → 网络范围」是否匹配当前网络（默认「全部私有网络」同时覆盖局域网与 Tailscale / ZeroTier / EasyTier / VPN，若仅需本网段可切换为「仅当前局域网」或配置自定义网段）。</p>
+            <p>「附近设备」同网段发现依赖 UDP <code>48732</code> 广播，访客 Wi-Fi 客户端隔离、跨网段或系统防火墙都可能导致列表为空。此时可直接使用机主提供的 <code>lanremote://</code> 配对链接连接；如银河麒麟等系统防火墙拦截入站，请向可信主控 IP 放行配对端口（Linux 默认 <code>48731</code>）的 TCP 与 UDP。</p>
           </details>
 
           <details>
@@ -726,13 +793,13 @@
 
           <details>
             <summary>能连接锁屏或没有显示器的 Windows 电脑吗？</summary>
-            <p>可以。在被控 Windows 的邻桌设置中开启 <code>LinzhuoService</code> 无人值守服务并复制机主配对链接，即可连接锁屏电脑、操作 UAC 管理员窗口或退出 RDP 后接入控制台；如登录要求 <code>Ctrl+Alt+Del</code>，可点击远控顶部按钮或按 <code>Ctrl+Alt+End</code> 发送（需系统策略允许）。无显示器主机可安装 WHQL 签名的 Parsec 虚拟显示器（需 Windows 10 1903+ 或 Windows 11），离线设备支持 Wake-on-LAN 唤醒。</p>
+            <p>可以。在被控 Windows 的邻桌设置中开启 <code>LinzhuoService</code> 无人值守服务并复制机主配对链接，即可连接锁屏电脑、操作 UAC 管理员窗口或退出 RDP 后接入控制台；如登录要求 <code>Ctrl+Alt+Del</code>，可点击远控顶部按钮或按对应快捷键（Windows 默认 <code>Ctrl+Alt+End</code>，macOS 默认 <code>Ctrl+Option+Delete</code>）发送（需系统策略允许）。无显示器主机可安装 WHQL 签名的 Parsec 虚拟显示器（需 Windows 10 1903+ 或 Windows 11），离线设备支持 Wake-on-LAN 唤醒。</p>
           </details>
 
           <details>
             <summary>Mac、Linux 或 Android 首次使用需要哪些权限？</summary>
-            <p><strong>macOS：</strong>若遇未公证拦截，可在「系统设置 → 隐私与安全性」点击「仍要打开」，或执行 <code>xattr -cr /Applications/Linzhuo.app</code>。请允许本地网络访问；仅作主控端时可跳过录屏与辅助功能，作被控端时按首页引导授权并重启邻桌。</p>
-            <p><strong>Linux：</strong>首次从「附近设备」接入时，请在 Ubuntu 页面选择允许本次连接，或允许并记住这台主控。Wayland 还需在系统门户授权共享显示器和远程交互；若门户支持，可记住本次选择。若 Firefox 提示缺少 H.264 解码，请联网让其自动启用 Cisco OpenH264 插件。</p>
+            <p><strong>macOS：</strong>若遇未公证拦截，可在「系统设置 → 隐私与安全性」点击「仍要打开」，或执行 <code>xattr -cr /Applications/Linzhuo.app</code>。请允许本地网络访问；仅作主控端时可跳过录屏与辅助功能，作被控端时按首页引导授权并重启邻桌。官方包采用固定签名证书，后续应用内升级保留已授予权限。</p>
+            <p><strong>Linux：</strong>首次从「附近设备」接入时，请在页面选择允许本次连接，或「允许并记住」这台主控。Wayland 还需在系统门户授权共享显示器和远程交互；若 Firefox 提示缺少 H.264 解码，请联网让其自动启用 Cisco OpenH264 插件。</p>
             <p><strong>Android：</strong>仅控制电脑或只读共享手机时无需无障碍权限。需要电脑操作手机时，须在系统无障碍中启用「邻桌远程操作」；部分 Android 13+ 机型对手动安装的 APK 会提示「受限设置」，按系统应用详情中的允许受限设置指引开启即可。</p>
           </details>
 

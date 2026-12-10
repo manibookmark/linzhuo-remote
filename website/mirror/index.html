@@ -287,6 +287,17 @@
     #linux-update { margin: 1.65rem 0 0.4rem; }
     .update-steps { margin: 0.75rem 0; }
     .update-steps > div { padding: 0.75rem 0; border-bottom: 1px solid var(--line); }
+    .release-list {
+      margin: 0.9rem 0 0.75rem;
+      padding: 0.85rem 1rem 0.85rem 1.8rem;
+      border-radius: 11px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      font-size: var(--text-sm);
+      color: var(--muted);
+    }
+    .release-list li + li { margin-top: 0.45rem; }
+    .release-list strong { color: var(--ink); }
     .command {
       display: inline-block;
       margin-top: 0.4rem;
@@ -388,8 +399,12 @@
               <a href="downloads/Linzhuo-1.0.2-macos-universal.zip">ZIP 压缩包</a>
             </div>
           </div>
-          <p class="note">Windows 10 / 11 和 Mac 用户可在邻桌顶栏检查更新。Windows 7 SP1 兼容预览版从 2026.12.10 版起自动检查更新，也可从「帮助」手动检查。</p>
-          <p class="note">v1.0.2 优化主控顶部工具栏（窗口与全屏模式默认 3 秒自动隐藏、移顶唤出，并支持固定与一键收起）；统一 macOS 窗口绿色全屏按钮与远控无边框全屏体验；按 Windows / macOS / Linux 自动适配习惯快捷键，并支持在「设置 → 键鼠与快捷」自定义全部 6 项远控快捷键。同时包含 v1.0.1 恢复的同物理局域网一键全网同步更新与 v1.0.0 全部私有组网及流畅度升级。Mac 版从 v0.9.3 起使用固定的项目自签证书，应用内更新不再主动清除录屏和辅助功能授权。<a href="https://lz.zj-ai.cn/#updates">查看升级方法</a></p>
+          <p class="note">Windows 10 / 11 和 Mac 用户可在顶栏或「设置 → 更新与诊断」检查更新（支持同局域网一键同步更新）；Mac 版使用固定项目签名证书，应用内更新保留录屏与辅助功能权限。Windows 7 SP1 兼容预览版支持自动及空闲时安装更新。<a href="https://lz.zj-ai.cn/#updates">查看升级说明</a></p>
+          <ul class="release-list" aria-label="v1.0 系列近期更新要点">
+            <li><strong>v1.0.2：</strong>顶部工具栏默认 3 秒自动隐藏（移顶唤出、支持固定与一键收起）；macOS 远控窗口绿灯等同无边框远控全屏；三端原生习惯快捷键，全部 6 项支持在「设置 → 键鼠与快捷」自由自定义。</li>
+            <li><strong>v1.0.1：</strong>恢复同物理局域网一键全网同步更新（强制 Ed25519 验签与 SHA-256 校验，重启自动重连），并持久化保存机主配对链接。</li>
+            <li><strong>v1.0.0：</strong>新增网络范围设置与私有组网（Tailscale / ZeroTier / EasyTier / VPN）自动发现、2.5K60 档位、无重启 90kHz 动态限帧与主控解码帧率闭环、流式不限大小文件互传、四标签精简设置面板及中文输入法标点修复。</li>
+          </ul>
         </section>
 
         <section id="android" aria-labelledby="android-title">
@@ -466,7 +481,7 @@
           <p class="note">若 <code>uname -m</code> 只显示 <code>mips64</code>，请先确认系统使用小端 ABI。arm64、loong64、mips64le 与 riscv64 软件包已完成构建，具体机型待实机验证。</p>
 
           <h3 id="linux-update">Linux 安装与更新</h3>
-          <p class="note">Ubuntu v0.9.4 可记住授权的主控设备、双向共享纯文本，并在 Wayland 编码前限制帧率。选择手动安装时，请先退出正在运行的邻桌，再下载相同架构和格式的新包。下列命令以 amd64 为例。</p>
+          <p class="note">Linux 桌面版支持「允许并记住」常用主控、双向纯文本剪贴板，以及 Wayland 编码前帧率限制。手动升级时请先退出正在运行的邻桌，再安装同架构同格式的新包（下列命令以 amd64 为例）。</p>
           <dl class="update-steps">
             <div><dt>DEB</dt><dd>在下载目录运行 APT 安装，已有旧版时覆盖升级。<br><code class="command">sudo apt install ./Linzhuo-1.0.2-linux-amd64.deb</code></dd></div>
             <div><dt>RPM</dt><dd>在 DNF 发行版下载目录运行以下命令安装或升级。<br><code class="command">sudo dnf install ./Linzhuo-1.0.2-linux-amd64.rpm</code></dd></div>
