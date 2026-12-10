@@ -1,4 +1,4 @@
-import { timeoutSignal } from "./compat.js";
+import { hasOwn, timeoutSignal } from "./compat.js";
 import { connectionProblem, pairingEndpoint, pairingFingerprint, reconnectDevice, waitForIce } from "./connection-status.js";
 import { displayDeviceName, onAliasesChange } from "./aliases.js";
 import { connectDiscoveredDevice, desktopKey, initializeDesktop, rememberOwnerLink, setViewerActive } from "./host.js";
@@ -100,10 +100,75 @@ const pressedButtons = new Set();
 const physicalControls = new Set();
 const physicalMetas = new Set();
 const physicalAlts = new Set();
+const physicalShifts = new Set();
 const controlKeys = new Set(["ControlLeft", "ControlRight"]);
 const metaKeys = new Set(["MetaLeft", "MetaRight"]);
 const altKeys = new Set(["AltLeft", "AltRight"]);
+const shiftKeys = new Set(["ShiftLeft", "ShiftRight"]);
 const remoteModifierCodes = ["ControlLeft", "ControlRight", "MetaLeft", "MetaRight"];
+let synthShift = false;
+let lastFallbackCode = "";
+
+const KEY_TO_CODE_FALLBACK = Object.freeze({
+  "/": "Slash", "?": "Slash", "？": "Slash", "、": "Slash",
+  ",": "Comma", "<": "Comma", "，": "Comma", "《": "Comma",
+  ".": "Period", ">": "Period", "。": "Period", "》": "Period",
+  ";": "Semicolon", ":": "Semicolon", "；": "Semicolon", "：": "Semicolon",
+  "'": "Quote", "\"": "Quote", "‘": "Quote", "’": "Quote", "“": "Quote", "”": "Quote",
+  "[": "BracketLeft", "{": "BracketLeft", "【": "BracketLeft", "｛": "BracketLeft",
+  "]": "BracketRight", "}": "BracketRight", "】": "BracketRight", "｝": "BracketRight",
+  "\\": "Backslash", "|": "Backslash", "｜": "Backslash",
+  "-": "Minus", "_": "Minus", "——": "Minus",
+  "=": "Equal", "+": "Equal",
+  "`": "Backquote", "~": "Backquote", "～": "Backquote",
+  "!": "Digit1", "！": "Digit1", "@": "Digit2", "#": "Digit3",
+  "$": "Digit4", "￥": "Digit4", "%": "Digit5", "^": "Digit6", "……": "Digit6",
+  "&": "Digit7", "*": "Digit8", "(": "Digit9", "（": "Digit9", ")": "Digit0", "）": "Digit0",
+  " ": "Space", Enter: "Enter", Tab: "Tab", Backspace: "Backspace", Escape: "Escape",
+});
+
+const KEYCODE_TO_CODE_FALLBACK = Object.freeze({
+  8: "Backspace", 9: "Tab", 13: "Enter", 16: "ShiftLeft", 17: "ControlLeft", 18: "AltLeft",
+  27: "Escape", 32: "Space", 37: "ArrowLeft", 38: "ArrowUp", 39: "ArrowRight", 40: "ArrowDown",
+  186: "Semicolon", 187: "Equal", 188: "Comma", 189: "Minus", 190: "Period",
+  191: "Slash", 192: "Backquote", 219: "BracketLeft", 220: "Backslash", 221: "BracketRight", 222: "Quote",
+});
+
+const SHIFTED_SYMBOL_KEYS = new Set([
+  "~", "!", "@", "#", "$", "%", "^", "&", "*", "(", ")", "_", "+", "{", "}", "|", ":", "\"", "<", ">", "?",
+  "～", "！", "￥", "……", "（", "）", "——", "｛", "｝", "｜", "：", "“", "”", "《", "》", "？",
+]);
+
+function resolveEventCode(event) {
+  if (event?.code && event.code !== "Unidentified") {
+    return event.code;
+  }
+  const key = event?.key;
+  if (typeof key === "string" && key) {
+    if (hasOwn(KEY_TO_CODE_FALLBACK, key)) {
+      return KEY_TO_CODE_FALLBACK[key];
+    }
+    if (/^[a-zA-Z]$/.test(key)) {
+      return "Key" + key.toUpperCase();
+    }
+    if (/^[0-9]$/.test(key)) {
+      return "Digit" + key;
+    }
+  }
+  const kc = event?.keyCode;
+  if (Number.isInteger(kc)) {
+    if (hasOwn(KEYCODE_TO_CODE_FALLBACK, kc)) {
+      return KEYCODE_TO_CODE_FALLBACK[kc];
+    }
+    if (kc >= 65 && kc <= 90) {
+      return "Key" + String.fromCharCode(kc);
+    }
+    if (kc >= 48 && kc <= 57) {
+      return "Digit" + String.fromCharCode(kc);
+    }
+  }
+  return "";
+}
 let crossOSKeymap = loadCrossOSKeymap();
 let crossOSWheelInvert = loadCrossOSWheelInvert();
 let altTabSwitched = false;
@@ -1465,6 +1530,9 @@ function clearInputCapture() {
   physicalControls.clear();
   physicalMetas.clear();
   physicalAlts.clear();
+  physicalShifts.clear();
+  synthShift = false;
+  lastFallbackCode = "";
   altTabSwitched = false;
   updateInputHint();
 }
@@ -1614,6 +1682,10 @@ function pressPhysicalKey(code, allowRepeat = false) {
   if (altKeys.has(code)) {
     physicalAlts.add(code);
   }
+  if (shiftKeys.has(code)) {
+    physicalShifts.add(code);
+    synthShift = false;
+  }
   // Clipboard operations temporarily release the remote Ctrl/Cmd. The native
   // hook can consume a held Win key before the WebView sets event.metaKey.
   if (!controlKeys.has(code) && !metaKeys.has(code)) {
@@ -1661,6 +1733,10 @@ function releasePhysicalKey(code) {
   physicalControls.delete(code);
   physicalMetas.delete(code);
   physicalAlts.delete(code);
+  if (shiftKeys.has(code)) {
+    physicalShifts.delete(code);
+    synthShift = false;
+  }
   let handled = false;
   if (altKeys.has(code) && altTabSwitched && physicalAlts.size === 0) {
     altTabSwitched = false;
@@ -1992,7 +2068,7 @@ function isEditableTarget(target) {
 }
 
 window.addEventListener("keydown", (event) => {
-  const { code } = event;
+  const code = resolveEventCode(event);
   if (code === "Escape" && hudQualityPopover && !hudQualityPopover.hidden) {
     event.preventDefault();
     setQualityMenuOpen(false);
@@ -2060,6 +2136,10 @@ window.addEventListener("keydown", (event) => {
   if (altKeys.has(code)) {
     physicalAlts.add(code);
   }
+  if (shiftKeys.has(code)) {
+    physicalShifts.add(code);
+    synthShift = false;
+  }
   const shortcut = !phoneViewer() && clipboardShortcut({
     code,
     ctrlKey: event.ctrlKey || physicalControls.size > 0,
@@ -2087,12 +2167,49 @@ window.addEventListener("keydown", (event) => {
   if (clipboardReading()) {
     return;
   }
+  const isModifierKey = controlKeys.has(code) || metaKeys.has(code) || altKeys.has(code) || shiftKeys.has(code);
+  if (!isModifierKey) {
+    const shiftedSymbol = !event.ctrlKey && !event.metaKey && !event.altKey && SHIFTED_SYMBOL_KEYS.has(event.key);
+    const wantShift = Boolean(event.shiftKey || shiftedSymbol);
+    const remoteHasShift = pressedKeys.has("ShiftLeft") || pressedKeys.has("ShiftRight");
+    if (wantShift && !remoteHasShift) {
+      if (!changeKey("ShiftLeft", true)) {
+        return;
+      }
+      synthShift = true;
+    } else if (!wantShift && event.shiftKey === false && remoteHasShift) {
+      physicalShifts.clear();
+      synthShift = false;
+      for (const sCode of shiftKeys) {
+        if (pressedKeys.has(sCode) && !changeKey(sCode, false)) {
+          return;
+        }
+      }
+    }
+  }
+  if (!event.code || event.code === "Unidentified") {
+    lastFallbackCode = code;
+  }
   const allowRepeat = Boolean(event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey);
   pressPhysicalKey(code, allowRepeat);
 });
 
 window.addEventListener("keyup", (event) => {
-  if (releasePhysicalKey(event.code)) {
+  let code = resolveEventCode(event);
+  if (!code && lastFallbackCode && pressedKeys.has(lastFallbackCode)) {
+    code = lastFallbackCode;
+  }
+  if (code && code === lastFallbackCode) {
+    lastFallbackCode = "";
+  }
+  const released = releasePhysicalKey(code);
+  if (synthShift && !shiftKeys.has(code) && (physicalShifts.size === 0 || !event.shiftKey)) {
+    synthShift = false;
+    if (pressedKeys.has("ShiftLeft")) {
+      changeKey("ShiftLeft", false);
+    }
+  }
+  if (released) {
     event.preventDefault();
   }
 });

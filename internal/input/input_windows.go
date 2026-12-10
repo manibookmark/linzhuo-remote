@@ -132,6 +132,14 @@ func winKeyPacket(code string, down bool) (winInput, error) {
 		keyboard.virtualKey = 0x2C
 	case "NumLock":
 		keyboard.virtualKey = 0x90
+	case "ShiftLeft":
+		// Populate explicit VK_LSHIFT + hardware scan code so Windows TSF IMEs
+		// (e.g. Microsoft Pinyin, WeType) and DirectInput apps both register Shift.
+		keyboard.virtualKey = 0xA0
+		keyboard.scan = 0x2a
+	case "ShiftRight":
+		keyboard.virtualKey = 0xA1
+		keyboard.scan = 0x36
 	default:
 		scan, supported := winScans[code]
 		if !supported {

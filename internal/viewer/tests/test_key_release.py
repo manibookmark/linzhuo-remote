@@ -96,6 +96,51 @@ class KeyReleaseTest(unittest.TestCase):
         self.page.keyboard.press("F8")
         self.assertEqual(self.state(), [[], False, "false"])
 
+    def test_question_mark_and_ime_shift_reconciliation(self):
+        self.page.evaluate("""() => {
+            window.sentKeys = [];
+            window.captureTestChannel({
+                readyState: "open",
+                send(data) {
+                    const m = JSON.parse(data);
+                    if (m.type === "key") window.sentKeys.push([m.code, m.down]);
+                },
+                close() {}
+            });
+        }""")
+        # 1. Missed Shift keydown (IME swallowed Shift): Slash arrives with shiftKey=true.
+        self.page.evaluate("""() => {
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "?", code: "Slash", shiftKey: true, cancelable: true }));
+            window.dispatchEvent(new KeyboardEvent("keyup", { key: "?", code: "Slash", shiftKey: false, cancelable: true }));
+        }""")
+        self.assertEqual(
+            self.page.evaluate("window.sentKeys"),
+            [["ShiftLeft", True], ["Slash", True], ["Slash", False], ["ShiftLeft", False]],
+        )
+
+        # 2. WKWebView Chinese IME empty event.code with full-width question mark '？'.
+        self.page.evaluate("""() => {
+            window.sentKeys = [];
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "？", code: "", shiftKey: false, cancelable: true }));
+            window.dispatchEvent(new KeyboardEvent("keyup", { key: "Unidentified", code: "", shiftKey: false, cancelable: true }));
+        }""")
+        self.assertEqual(
+            self.page.evaluate("window.sentKeys"),
+            [["ShiftLeft", True], ["Slash", True], ["Slash", False], ["ShiftLeft", False]],
+        )
+
+        # 3. Stale stuck ShiftLeft is released automatically before the next unshifted key.
+        self.page.evaluate("""() => {
+            window.sentKeys = [];
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", code: "ShiftLeft", shiftKey: true, cancelable: true }));
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", code: "Comma", shiftKey: false, cancelable: true }));
+            window.dispatchEvent(new KeyboardEvent("keyup", { key: ",", code: "Comma", shiftKey: false, cancelable: true }));
+        }""")
+        self.assertEqual(
+            self.page.evaluate("window.sentKeys"),
+            [["ShiftLeft", True], ["ShiftLeft", False], ["Comma", True], ["Comma", False]],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
