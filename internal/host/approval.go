@@ -25,6 +25,7 @@ type ApprovalRequest struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Address     string `json:"address"`
+	Link        string `json:"link,omitempty"`
 	CanRemember bool   `json:"canRemember,omitempty"`
 }
 
@@ -129,9 +130,22 @@ func (h *host) requestApproval(w http.ResponseWriter, r *http.Request) {
 	if !local.IsValid() {
 		local = h.invite.Address
 	}
-	if h.options.requireInvite || !netinfo.IsDirectLANPeer(local.Addr(), source) {
+	if h.options.requireInvite {
 		signaling.Error(w, http.StatusForbidden, "此设备需要机主提供的配对链接")
 		return
+	}
+	directLANCheck := h.options.isDirectLAN
+	if directLANCheck == nil {
+		directLANCheck = netinfo.IsDirectLANPeer
+	}
+	directLAN := directLANCheck(local.Addr(), source)
+	needsConfirm := h.options.confirmRequests || !directLAN
+	peerLink := ""
+	if !directLAN {
+		peerLink = string(netinfo.PeerLink(local.Addr(), source))
+		if peerLink == "" || peerLink == string(netinfo.Wired) || peerLink == string(netinfo.WiFi) {
+			peerLink = string(netinfo.Routed)
+		}
 	}
 	var request struct {
 		Name string `json:"name"`
@@ -159,7 +173,7 @@ func (h *host) requestApproval(w http.ResponseWriter, r *http.Request) {
 	}
 	var token string
 	var fingerprint string
-	if h.options.confirmRequests {
+	if needsConfirm {
 		if (h.pending != nil && h.pending.valid()) || h.liveGrant() {
 			h.mu.Unlock()
 			signaling.Error(w, http.StatusConflict, "对方设备正在处理另一项连接")
@@ -169,9 +183,15 @@ func (h *host) requestApproval(w http.ResponseWriter, r *http.Request) {
 			fingerprint = requestDeviceFingerprint(r)
 		}
 	}
-	if h.options.confirmRequests && !h.options.remembered.contains(fingerprint) {
+	if needsConfirm && !h.options.remembered.contains(fingerprint) {
 		pending := &pendingApproval{
-			info:        ApprovalRequest{ID: requestID, Name: request.Name, Address: source.String(), CanRemember: validDeviceFingerprint(fingerprint)},
+			info: ApprovalRequest{
+				ID:          requestID,
+				Name:        request.Name,
+				Address:     source.String(),
+				Link:        peerLink,
+				CanRemember: validDeviceFingerprint(fingerprint),
+			},
 			fingerprint: fingerprint,
 			source:      source, deadline: time.Now().Add(approvalWait), canceled: r.Context().Done(),
 			result: make(chan approvalResult, 1),

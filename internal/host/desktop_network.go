@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"lanremote/internal/diag"
 	"lanremote/internal/pairing"
@@ -156,13 +157,36 @@ func (d *Desktop) SetNetworkSettings(settings DesktopNetworkSettings) (DesktopSt
 	}
 	_, running := d.serviceState()
 	d.mu.Lock()
-	if d.serviceMode || d.run != nil || d.ctx.Err() != nil {
+	if d.serviceMode || d.ctx.Err() != nil {
 		d.mu.Unlock()
-		return DesktopStatus{}, errors.New("请暂停本机被控后再修改网络范围")
+		return DesktopStatus{}, errors.New("当前无法修改网络范围")
 	}
 	if running {
 		d.mu.Unlock()
 		return DesktopStatus{}, errors.New("无人值守服务正在运行，请先关闭服务后再修改网络范围")
+	}
+	if d.run != nil && (d.status.State == "connected" || d.status.State == "starting" || d.status.State == "stopping") {
+		d.mu.Unlock()
+		return DesktopStatus{}, errors.New("当前正在被控制或状态切换中，请断开连接后再修改网络范围")
+	}
+	restartAfter := d.run != nil
+	runToStop := d.run
+	d.mu.Unlock()
+
+	if restartAfter && runToStop != nil {
+		d.mu.Lock()
+		if d.run == runToStop {
+			d.status = d.statusFor("stopping")
+			runToStop.cancel()
+		}
+		d.mu.Unlock()
+		d.waitRunStopped(4 * time.Second)
+	}
+
+	d.mu.Lock()
+	if d.run != nil || d.ctx.Err() != nil {
+		d.mu.Unlock()
+		return DesktopStatus{}, errors.New("请暂停本机被控后再修改网络范围")
 	}
 	data, err := json.Marshal(settings)
 	if err == nil {
@@ -176,12 +200,18 @@ func (d *Desktop) SetNetworkSettings(settings DesktopNetworkSettings) (DesktopSt
 	}
 	d.mu.Unlock()
 	if err != nil {
+		if restartAfter {
+			_, _ = d.start(0)
+		}
 		return DesktopStatus{}, fmt.Errorf("无法保存被控网络范围：%w", err)
 	}
 	// Best-effort sync to ProgramData when writable so service mode inherits
 	// the saved scope even without re-running elevated setup.
 	if svcPath := serviceNetworkSettingsPath(); svcPath != "" {
 		_ = writeNetworkSettingsFile(svcPath, settings, 0o644)
+	}
+	if restartAfter {
+		return d.start(0)
 	}
 	return d.Status(), nil
 }

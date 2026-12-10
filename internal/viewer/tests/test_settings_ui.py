@@ -1,0 +1,132 @@
+"""4-tab desktop settings, simplified pairing modal, and overlay discovery/approval UX."""
+
+import os
+import unittest
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+
+WEB = Path(__file__).resolve().parents[1] / "web"
+ORIGIN = "http://127.0.0.1:48733"
+
+
+class SettingsAndOverlayUITest(unittest.TestCase):
+    def test_four_tab_settings_and_overlay_flows(self):
+        saved_networks = []
+        forgotten = []
+        status = {
+            "available": True,
+            "name": "MacBook",
+            "defaultName": "MacBook",
+            "state": "waiting",
+            "platform": "darwin",
+            "screenPermission": True,
+            "accessibilityPermission": True,
+            "micDevice": "BlackHole 2ch",
+            "rememberedControllers": 2,
+            "invite": "lanremote://192.168.10.15:48731?t=abc#fp",
+            "pairingAddresses": ["192.168.10.15:48731", "100.88.1.2:48731"],
+            "network": {"scope": "private"},
+            "devices": [
+                {"id": "lan-1", "name": "Studio-PC", "address": "192.168.10.39:48731", "link": "wired"},
+                {"id": "vpn-1", "name": "Home-NAS", "address": "100.88.1.9:48731", "link": "vpn"},
+            ],
+            "request": {
+                "id": "req-vpn",
+                "name": "Home-NAS",
+                "address": "100.88.1.9",
+                "link": "vpn",
+                "canRemember": True,
+            },
+        }
+
+        def respond(route):
+            req = route.request
+            path = urlsplit(req.url).path
+            if path.startswith("/api/host/"):
+                if path == "/api/host/network" and req.method == "POST":
+                    payload = req.post_data_json
+                    saved_networks.append(payload)
+                    status["network"] = payload
+                elif path == "/api/host/forget-controllers" and req.method == "POST":
+                    forgotten.append(req.post_data_json)
+                    status["rememberedControllers"] = 0
+                elif path == "/api/host/status" and req.method == "GET":
+                    pass
+                else:
+                    route.fulfill(json=status)
+                    return
+                route.fulfill(json=status)
+                return
+            if path == "/api/logs/client":
+                route.fulfill(status=204)
+                return
+            asset = WEB / (path.lstrip("/") or "index.html")
+            if asset.parent == WEB and asset.is_file():
+                mime = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}
+                route.fulfill(path=asset, content_type=mime.get(asset.suffix))
+            else:
+                route.fulfill(status=404)
+
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(channel=os.getenv("LINZHUO_TEST_BROWSER"))
+            try:
+                page = browser.new_page(viewport={"width": 960, "height": 720})
+                page.route("**/*", respond)
+                page.goto(ORIGIN + "/#desktop=test-desktop-key")
+
+                # 1. Nearby device cards show overlay badge ONLY on vpn peer.
+                expect(page.locator("#device-list .device-card")).to_have_count(2)
+                expect(page.locator(".device-link-tag")).to_have_count(1)
+                expect(page.locator(".device-link-tag")).to_have_text("组网")
+
+                # 2. Overlay incoming approval clearly labels private overlay and supports remember.
+                expect(page.locator("#incoming")).to_be_visible()
+                expect(page.locator("#requester-address")).to_have_text("100.88.1.9 · 私有组网（需确认）")
+                expect(page.locator("#allow-request")).to_have_text("允许并记住")
+                expect(page.locator("#allow-once")).to_be_visible()
+
+                # 3. Pairing modal has multi-address switch + shortcut to network settings.
+                page.locator("#open-manual").click()
+                expect(page.locator("#manual-backdrop")).to_be_visible()
+                expect(page.locator("#host-pairing-address-row")).to_be_visible()
+                page.locator("#host-pairing-address").select_option("100.88.1.2:48731")
+                expect(page.locator("#host-invite")).to_have_value("lanremote://100.88.1.2:48731?t=abc#fp")
+                page.locator("#open-network-settings").click()
+
+                # 4. Jumps directly to Settings -> 被控 tab.
+                expect(page.locator("#manual-backdrop")).to_be_hidden()
+                expect(page.locator("#settings-backdrop")).to_be_visible()
+                expect(page.locator('.settings-nav-item[data-settings-tab="host"]')).to_have_attribute("aria-selected", "true")
+                expect(page.locator('.settings-pane[data-settings-pane="host"]')).to_be_visible()
+                expect(page.locator('.settings-pane[data-settings-pane="general"]')).to_be_hidden()
+
+                # 5. Ready mic and macOS permissions collapse into compact state.
+                expect(page.locator("#mic-settings")).to_have_attribute("data-compact", "true")
+                expect(page.locator("#mac-permissions-settings")).to_have_attribute("data-compact", "true")
+
+                # 6. Segmented network scope + one-click save works while waiting.
+                page.locator('.scope-seg-btn[data-scope-value="custom"]').click()
+                expect(page.locator("#host-network-cidrs-row")).to_be_visible()
+                page.locator("#host-network-cidrs").fill("192.168.10.0/24, 100.64.0.0/10")
+                page.locator("#host-network-save").click()
+                expect(page.locator("#host-network-feedback")).to_contain_text("已保存并生效")
+                self.assertEqual(saved_networks, [{"scope": "custom", "cidrs": ["192.168.10.0/24", "100.64.0.0/10"]}])
+
+                # 7. Clearing remembered overlay controllers works on desktop too.
+                expect(page.locator("#remembered-controllers-row")).to_be_visible()
+                page.locator("#forget-controllers").click()
+                expect(page.locator("#remembered-controllers-row")).to_be_hidden()
+                self.assertEqual(forgotten, [{}])
+
+                # 8. Switching to Input and About tabs works cleanly.
+                page.locator('.settings-nav-item[data-settings-tab="input"]').click()
+                expect(page.locator("#keymap-settings")).to_be_visible()
+                expect(page.locator('.settings-pane[data-settings-pane="host"]')).to_be_hidden()
+                page.locator('.settings-nav-item[data-settings-tab="about"]').click()
+                expect(page.locator("#software-update")).to_be_visible()
+                expect(page.locator("#diagnostics-settings")).to_be_visible()
+            finally:
+                browser.close()

@@ -1,7 +1,12 @@
 package host
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
+	"encoding/json"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +19,7 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
+	"lanremote/internal/input"
 	"lanremote/internal/pairing"
 )
 
@@ -199,5 +205,146 @@ func TestFilteredPacketConnSkipsDeniedDatagrams(t *testing.T) {
 	}
 	if _, err := conn.WriteToAddrPort([]byte("denied"), blocked.LocalAddr().(*net.UDPAddr).AddrPort()); err == nil {
 		t.Fatal("UDP write to a denied peer succeeded")
+	}
+}
+
+func TestOverlayRequestRequiresApprovalAndSupportsRemember(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	remembered := rememberedDevices(filepath.Join(t.TempDir(), "remembered"))
+	clientCert, err := loadDiscoveryCertificate(filepath.Join(t.TempDir(), "client.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ready := make(chan pairing.Invite, 1)
+	hostReady := make(chan *host, 1)
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- serve(ctx, Options{
+			Listen:      netip.MustParseAddrPort("127.0.0.1:0"),
+			approvals:   true,
+			remembered:  remembered,
+			isDirectLAN: func(netip.Addr, netip.Addr) bool { return false }, // Simulate overlay/routed peer.
+		}, &testInput{events: make(chan input.Event, 1), released: make(chan struct{}, 1)}, testVideo, log.New(io.Discard, "", 0), func(invite pairing.Invite, listener *host) {
+			hostReady <- listener
+			ready <- invite
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-stopped
+	})
+
+	invite := <-ready
+	h := <-hostReady
+	sendRequest := func() (*http.Response, error) {
+		body, _ := json.Marshal(struct {
+			Name string `json:"name"`
+		}{Name: "Overlay-PC"})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+invite.Address.String()+"/request", bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		tlsCfg := invite.TLSConfig()
+		tlsCfg.Certificates = []tls.Certificate{*clientCert}
+		client := &http.Client{Transport: &http.Transport{TLSClientConfig: tlsCfg}}
+		defer client.CloseIdleConnections()
+		return client.Do(req)
+	}
+
+	// 1. First request from an overlay peer must trigger host approval with CanRemember=true.
+	firstResp := make(chan *http.Response, 1)
+	firstErr := make(chan error, 1)
+	go func() {
+		resp, err := sendRequest()
+		if err != nil {
+			firstErr <- err
+			return
+		}
+		firstResp <- resp
+	}()
+
+	var pending *ApprovalRequest
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if pending = h.pendingRequest(); pending != nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if pending == nil {
+		t.Fatal("overlay peer /request did not trigger host confirmation popup")
+	}
+	if !pending.CanRemember || pending.Link == "" {
+		t.Fatalf("unexpected overlay approval request: %+v", pending)
+	}
+	if err := h.approve(pending.ID, true, true); err != nil {
+		t.Fatalf("approve+remember failed: %v", err)
+	}
+	select {
+	case err := <-firstErr:
+		t.Fatal(err)
+	case resp := <-firstResp:
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("first approved overlay /request returned %s", resp.Status)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for first overlay /request response")
+	}
+	if remembered.count() != 1 {
+		t.Fatalf("remembered count = %d, want 1", remembered.count())
+	}
+
+	// Expire the first grant so we verify the second request goes through remembered cert check.
+	h.mu.Lock()
+	h.grant = nil
+	h.mu.Unlock()
+
+	// 2. Second request from the same remembered overlay peer connects directly without popup.
+	resp, err := sendRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("remembered overlay /request returned %s", resp.Status)
+	}
+
+	// 3. After clearing remembered controllers, rejecting returns HTTP 403.
+	if err := remembered.clear(); err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	h.grant = nil
+	h.mu.Unlock()
+	thirdResp := make(chan *http.Response, 1)
+	go func() {
+		r, _ := sendRequest()
+		thirdResp <- r
+	}()
+	deadline = time.Now().Add(4 * time.Second)
+	pending = nil
+	for time.Now().Before(deadline) {
+		if pending = h.pendingRequest(); pending != nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if pending == nil {
+		t.Fatal("forgotten overlay peer did not re-trigger approval")
+	}
+	if err := h.approve(pending.ID, false, false); err != nil {
+		t.Fatal(err)
+	}
+	resp = <-thirdResp
+	if resp == nil {
+		t.Fatal("nil response after reject")
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("rejected overlay /request returned %s, want 403", resp.Status)
 	}
 }

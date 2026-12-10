@@ -15,6 +15,9 @@ func (d *Desktop) RememberOwnerInvite(raw string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if invite.Address.IsValid() {
+		d.rememberOverlayPeer(invite.Address.Addr())
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.ownerInvites == nil {

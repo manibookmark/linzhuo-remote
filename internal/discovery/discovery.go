@@ -16,6 +16,9 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"lanremote/internal/netinfo"
+	"lanremote/internal/pairing"
 )
 
 const (
@@ -26,10 +29,22 @@ const (
 	version       = 1
 	interval      = 2 * time.Second
 	expiry        = 14 * time.Second
+	lanStickyAge  = 6 * time.Second
+	probeExpiry   = 18 * time.Second
 	maxPacketSize = 768
 	maxNameRunes  = 64
 	maxDevices    = 64
+	maxProbes     = 128
 )
+
+var probePacket = []byte(`{"protocol":"lanremote","version":1,"probe":true}`)
+
+// Options customizes multi-interface broadcast and unicast overlay discovery.
+type Options struct {
+	AllowLocal   func(netip.Addr) bool
+	AllowPeer    func(netip.Addr) bool
+	ProbeTargets func() []netip.Addr
+}
 
 // Device describes a host and its advertised TLS certificate fingerprint.
 // The fingerprint from discovery still needs verification during pairing.
@@ -38,6 +53,7 @@ type Device struct {
 	Name        string `json:"name"`
 	Address     string `json:"address"`
 	MAC         string `json:"mac,omitempty"`
+	Link        string `json:"link,omitempty"`
 	Fingerprint string `json:"-"`
 }
 
@@ -50,15 +66,23 @@ type announcement struct {
 	MAC         string `json:"mac,omitempty"`
 }
 
+type probeMessage struct {
+	Protocol string `json:"protocol"`
+	Version  int    `json:"version"`
+	Probe    bool   `json:"probe"`
+}
+
 type subnet struct {
 	local     netip.Addr
 	network   netip.Prefix
 	broadcast netip.Addr
 	mac       string
+	link      netinfo.Link
 }
 
 type seenDevice struct {
 	device Device
+	link   netinfo.Link
 	seen   time.Time
 }
 
@@ -68,24 +92,39 @@ type Service struct {
 	cancel      context.CancelFunc
 	done        chan struct{}
 	announceNow chan struct{}
+	opts        Options
+	advertise   announcement
 
-	mu      sync.Mutex
-	name    string
-	devices map[string]seenDevice
-	subnets []subnet
+	mu           sync.Mutex
+	name         string
+	devices      map[string]seenDevice
+	subnets      []subnet
+	probeTargets map[netip.Addr]time.Time
+	probeReplied map[netip.Addr]time.Time
 }
 
 // Start discovers peers and advertises local on directly connected IPv4
 // networks. Local's address must be the TLS listener address. A wildcard
 // listener is advertised on every eligible network.
 func Start(ctx context.Context, local Device) (*Service, error) {
-	return start(ctx, local, Port)
+	return start(ctx, local, Port, Options{})
+}
+
+// StartWithOptions starts discovery with multi-interface and overlay probe hooks.
+func StartWithOptions(ctx context.Context, local Device, opts Options) (*Service, error) {
+	return start(ctx, local, Port, opts)
 }
 
 // Listen receives nearby hosts' announcements without publishing a device or
 // opening a remote-control listener on this computer.
 func Listen(ctx context.Context) (*Service, error) {
-	return listen(ctx, Port, netip.Addr{}, announcement{})
+	return listen(ctx, Port, netip.Addr{}, announcement{}, Options{})
+}
+
+// ListenWithOptions passively listens for announcements and optionally probes
+// known L3 overlay peers without advertising this host.
+func ListenWithOptions(ctx context.Context, opts Options) (*Service, error) {
+	return listen(ctx, Port, netip.Addr{}, announcement{}, opts)
 }
 
 // Scan passively listens for LAN discovery announcements for duration without
@@ -135,7 +174,7 @@ func Scan(ctx context.Context, duration time.Duration) ([]Device, error) {
 	return devices, nil
 }
 
-func start(ctx context.Context, local Device, port int) (*Service, error) {
+func start(ctx context.Context, local Device, port int, opts Options) (*Service, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -151,10 +190,10 @@ func start(ctx context.Context, local Device, port int) (*Service, error) {
 	msg := announcement{
 		Protocol: protocol, Version: version, Name: name, Fingerprint: fingerprint, Port: addr.Port(),
 	}
-	return listen(ctx, port, addr.Addr(), msg)
+	return listen(ctx, port, addr.Addr(), msg, opts)
 }
 
-func listen(ctx context.Context, port int, bind netip.Addr, msg announcement) (*Service, error) {
+func listen(ctx context.Context, port int, bind netip.Addr, msg announcement, opts Options) (*Service, error) {
 	listener := net.ListenConfig{Control: listenControl}
 	conn, err := listener.ListenPacket(ctx, "udp4", ":"+strconv.Itoa(port))
 	if err != nil {
@@ -162,13 +201,17 @@ func listen(ctx context.Context, port int, bind netip.Addr, msg announcement) (*
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	s := &Service{
-		conn:        conn.(*net.UDPConn),
-		cancel:      cancel,
-		done:        make(chan struct{}),
-		announceNow: make(chan struct{}, 1),
-		name:        msg.Name,
-		devices:     make(map[string]seenDevice),
-		subnets:     localSubnets(),
+		conn:         conn.(*net.UDPConn),
+		cancel:       cancel,
+		done:         make(chan struct{}),
+		announceNow:  make(chan struct{}, 1),
+		opts:         opts,
+		advertise:    msg,
+		name:         msg.Name,
+		devices:      make(map[string]seenDevice),
+		subnets:      localSubnets(),
+		probeTargets: make(map[netip.Addr]time.Time),
+		probeReplied: make(map[netip.Addr]time.Time),
 	}
 	go s.run(ctx, bind, msg)
 	return s, nil
@@ -239,6 +282,7 @@ func (s *Service) run(ctx context.Context, bind netip.Addr, msg announcement) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	port := s.conn.LocalAddr().(*net.UDPAddr).AddrPort().Port()
+	tickCount := 0
 	for {
 		if ctx.Err() != nil {
 			return
@@ -251,7 +295,15 @@ func (s *Service) run(ctx context.Context, bind netip.Addr, msg announcement) {
 			if ctx.Err() != nil {
 				return
 			}
-			if bind.IsValid() && (bind.IsUnspecified() || bind == network.local) {
+			allow := false
+			if msg.Fingerprint != "" {
+				if s.opts.AllowLocal != nil {
+					allow = s.opts.AllowLocal(network.local)
+				} else {
+					allow = bind.IsValid() && (bind.IsUnspecified() || bind == network.local)
+				}
+			}
+			if allow {
 				msg.MAC = network.mac
 				packet, err := json.Marshal(msg)
 				if err == nil && len(packet) <= maxPacketSize {
@@ -259,6 +311,10 @@ func (s *Service) run(ctx context.Context, bind netip.Addr, msg announcement) {
 				}
 			}
 		}
+		if s.opts.ProbeTargets != nil && tickCount%2 == 0 {
+			s.sendProbes(networks, port)
+		}
+		tickCount++
 
 		select {
 		case <-ctx.Done():
@@ -275,6 +331,43 @@ func (s *Service) run(ctx context.Context, bind netip.Addr, msg announcement) {
 	}
 }
 
+func (s *Service) sendProbes(networks []subnet, port uint16) {
+	targets := s.opts.ProbeTargets()
+	if len(targets) == 0 {
+		return
+	}
+	selfIPs := make(map[netip.Addr]bool)
+	for _, nic := range netinfo.Interfaces() {
+		if nic.Addr.Is4() {
+			selfIPs[nic.Addr] = true
+		}
+	}
+	now := time.Now()
+	seen := make(map[netip.Addr]bool, len(targets))
+	sent := 0
+	for _, raw := range targets {
+		if sent >= maxProbes {
+			break
+		}
+		ip := raw.Unmap()
+		if !privateIPv4(ip) || selfIPs[ip] || seen[ip] {
+			continue
+		}
+		if sub, ok := subnetFor(ip, networks); ok && sub.link != netinfo.Overlay {
+			continue
+		}
+		seen[ip] = true
+		s.mu.Lock()
+		if s.probeTargets == nil {
+			s.probeTargets = make(map[netip.Addr]time.Time)
+		}
+		s.probeTargets[ip] = now
+		s.mu.Unlock()
+		_, _ = s.conn.WriteToUDPAddrPort(probePacket, netip.AddrPortFrom(ip, port))
+		sent++
+	}
+}
+
 func (s *Service) receive(fingerprint string) {
 	// A full UDP buffer also lets Windows discard oversized datagrams without
 	// turning a truncated read into a socket error.
@@ -285,6 +378,10 @@ func (s *Service) receive(fingerprint string) {
 			return
 		}
 		address := sender.Addr().Unmap()
+		if isProbe(buffer[:n]) {
+			s.replyProbe(sender, address)
+			continue
+		}
 		peer, ok := decode(buffer[:n], address, fingerprint)
 		if ok {
 			s.record(peer, address, time.Now())
@@ -292,25 +389,111 @@ func (s *Service) receive(fingerprint string) {
 	}
 }
 
+func isProbe(packet []byte) bool {
+	if len(packet) == 0 || len(packet) > maxPacketSize || !utf8.Valid(packet) {
+		return false
+	}
+	var msg probeMessage
+	return json.Unmarshal(packet, &msg) == nil && msg.Protocol == protocol && msg.Version == version && msg.Probe
+}
+
+func (s *Service) replyProbe(sender netip.AddrPort, address netip.Addr) {
+	if s.advertise.Fingerprint == "" || !privateIPv4(address) {
+		return
+	}
+	if s.opts.AllowPeer != nil && !s.opts.AllowPeer(address) {
+		return
+	}
+	now := time.Now()
+	s.mu.Lock()
+	if s.probeReplied == nil {
+		s.probeReplied = make(map[netip.Addr]time.Time)
+	}
+	if last, ok := s.probeReplied[address]; ok && now.Sub(last) < time.Second {
+		s.mu.Unlock()
+		return
+	}
+	s.probeReplied[address] = now
+	reply := s.advertise
+	reply.Name = s.name
+	reply.MAC = ""
+	s.mu.Unlock()
+	packet, err := json.Marshal(reply)
+	if err == nil && len(packet) <= maxPacketSize {
+		_, _ = s.conn.WriteToUDPAddrPort(packet, sender)
+	}
+}
+
+func linkPriority(link netinfo.Link) int {
+	switch link {
+	case netinfo.Wired:
+		return 4
+	case netinfo.WiFi, "":
+		return 3
+	case netinfo.Overlay:
+		return 2
+	case netinfo.Routed:
+		return 1
+	default:
+		return 1
+	}
+}
+
+func (s *Service) isProbedTargetLocked(address netip.Addr, now time.Time) bool {
+	if s.probeTargets == nil {
+		return false
+	}
+	probedAt, ok := s.probeTargets[address]
+	return ok && now.Sub(probedAt) < probeExpiry
+}
+
 func (s *Service) record(peer Device, address netip.Addr, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !onSubnet(address, s.subnets) {
+	var link netinfo.Link
+	if sub, ok := subnetFor(address, s.subnets); ok {
+		link = sub.link
+	} else if s.isProbedTargetLocked(address, now) && (s.opts.AllowPeer == nil || s.opts.AllowPeer(address)) {
+		if pairing.IsOverlayAddress(address) {
+			link = netinfo.Overlay
+		} else {
+			link = netinfo.Routed
+		}
+	} else {
 		return
 	}
-	if _, exists := s.devices[peer.ID]; !exists && len(s.devices) >= maxDevices {
+	if link != "" {
+		peer.Link = string(link)
+	}
+	if prev, exists := s.devices[peer.ID]; exists {
+		// Keep a fresh direct LAN route over a slower overlay/routed announcement
+		// for the same host so devices in the same room never flap onto VPN.
+		if now.Sub(prev.seen) < lanStickyAge && linkPriority(prev.link) > linkPriority(link) {
+			return
+		}
+	} else if len(s.devices) >= maxDevices {
 		s.expire(now)
 		if len(s.devices) >= maxDevices {
 			return
 		}
 	}
-	s.devices[peer.ID] = seenDevice{device: peer, seen: now}
+	s.devices[peer.ID] = seenDevice{device: peer, link: link, seen: now}
 }
 
 func (s *Service) expire(now time.Time) {
 	for id, peer := range s.devices {
 		if now.Sub(peer.seen) >= expiry {
 			delete(s.devices, id)
+		}
+	}
+	for ip, at := range s.probeTargets {
+		if now.Sub(at) >= probeExpiry {
+			delete(s.probeTargets, ip)
+		}
+	}
+	for ip, at := range s.probeReplied {
+		if now.Sub(at) >= 10*time.Second {
+			delete(s.probeReplied, ip)
 		}
 	}
 }

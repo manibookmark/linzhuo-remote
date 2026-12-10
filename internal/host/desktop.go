@@ -107,6 +107,7 @@ type Desktop struct {
 	listenPort     uint16
 	network        DesktopNetworkSettings
 	remembered     rememberedDevices
+	overlayPeers   []netip.Addr
 	ownerInvites   map[[32]byte]pairing.Invite
 	micInstalling  bool
 	micRefreshing  bool
@@ -141,13 +142,15 @@ func NewDesktop(ctx context.Context) *Desktop {
 		cancel:      cancel,
 		defaultName: defName,
 		customName:  custom,
-		name:        effectiveDeviceName(custom, defName),
-		network:     loadDesktopNetwork(false),
+		name:         effectiveDeviceName(custom, defName),
+		network:      loadDesktopNetwork(false),
+		overlayPeers: loadOverlayPeers(),
+	}
+	if path, err := desktopPreferencePath("remembered-controllers"); err == nil {
+		d.remembered = rememberedDevices(path)
 	}
 	if runtime.GOOS == "linux" {
 		d.listenPort = loadDesktopPort()
-		path, _ := desktopPreferencePath("remembered-controllers")
-		d.remembered = rememberedDevices(path)
 	}
 	d.status = d.statusFor("idle")
 	if runtime.GOOS == "linux" {
@@ -351,7 +354,13 @@ func (d *Desktop) readPassiveDevices(status *DesktopStatus) {
 	}
 	if d.passive == nil && time.Since(d.lastListen) >= 5*time.Second {
 		d.lastListen = time.Now()
-		d.passive, _ = discovery.Listen(d.ctx)
+		scope := d.network.Scope
+		if scope == "" {
+			scope = pairing.ScopePrivate
+		}
+		d.passive, _ = discovery.ListenWithOptions(d.ctx, discovery.Options{
+			ProbeTargets: d.discoveryProbeTargets(d.ctx, scope),
+		})
 	}
 	if d.passive != nil {
 		status.Devices = d.passive.Devices()
@@ -836,14 +845,21 @@ func (d *Desktop) runHost(run *desktopRun) string {
 		}
 		self := selfPeerInfo(curName, invite.Address.String(), invite.Fingerprint)
 		startDiscovery := func() (*discovery.Service, error) {
+			discOpts := discovery.Options{
+				AllowLocal: listener.listeners.hasLocal,
+				AllowPeer: func(peer netip.Addr) bool {
+					return listener.listeners.allowsPeer(peer.AsSlice())
+				},
+				ProbeTargets: d.discoveryProbeTargets(ctx, scope),
+			}
 			for _, endpoint := range listener.pairingInvites() {
 				ip := endpoint.Address.Addr()
-				if ip.Is4() && !pairing.IsOverlayAddress(ip) && netinfo.IsDirectLANPeer(ip, ip) {
+				if ip.Is4() {
 					localDev.Address = endpoint.Address.String()
-					return discovery.Start(ctx, localDev)
+					return discovery.StartWithOptions(ctx, localDev, discOpts)
 				}
 			}
-			return discovery.Listen(ctx)
+			return discovery.ListenWithOptions(ctx, discOpts)
 		}
 		started, searchErr := startDiscovery()
 		if searchErr == nil {

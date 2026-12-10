@@ -220,6 +220,18 @@ func (n *networkListeners) binding(addr netip.AddrPort) *networkBinding {
 	return n.bindings[addr]
 }
 
+func (n *networkListeners) hasLocal(addr netip.Addr) bool {
+	addr = addr.Unmap().WithZone("")
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	for _, binding := range n.bindings {
+		if binding.ready.Load() && binding.local.Addr().Unmap().WithZone("") == addr {
+			return true
+		}
+	}
+	return false
+}
+
 func (n *networkListeners) allowsPeer(ip net.IP) bool {
 	peer, ok := netip.AddrFromSlice(ip)
 	if !ok {

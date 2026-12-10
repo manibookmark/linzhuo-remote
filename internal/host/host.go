@@ -48,6 +48,7 @@ type Options struct {
 	approvals       bool
 	confirmRequests bool // Linux requires local consent for unrecognized controllers.
 	remembered      rememberedDevices
+	isDirectLAN     func(local, remote netip.Addr) bool
 	serviceMode     bool
 	requireInvite   bool
 	restrictedHost  bool // Linux exposes screen sharing without LAN management or file endpoints.
@@ -236,7 +237,7 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 		server.WriteTimeout = 30 * time.Second
 	}
 	server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}}
-	if runtime.GOOS == "linux" && options.confirmRequests && !options.requireInvite {
+	if !options.requireInvite && (options.confirmRequests || (options.approvals && !options.restrictedHost)) {
 		server.TLSConfig.ClientAuth = tls.RequestClientCert
 	}
 	listenersDone := listeners.follow(ctx, server, logger)

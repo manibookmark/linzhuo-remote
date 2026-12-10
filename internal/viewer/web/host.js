@@ -50,15 +50,23 @@ const discoveryError = document.querySelector("#discovery-error");
 const requestFeedback = document.querySelector("#request-feedback");
 const connectButton = document.querySelector("#connect");
 const hostSettings = document.querySelector("#host-settings");
+const hostSettingsDesc = document.querySelector("#host-settings-desc");
+const hostShareControlsSlot = document.querySelector("#host-share-controls-slot");
+const openNetworkSettingsBtn = document.querySelector("#open-network-settings");
 const hostPortRow = document.querySelector("#host-port-row");
 const hostPort = document.querySelector("#host-port");
 const hostListenAddress = document.querySelector("#host-listen-address");
 const hostNetworkForm = document.querySelector("#host-network-form");
+const hostNetworkBadge = document.querySelector("#host-network-badge");
 const hostNetworkScope = document.querySelector("#host-network-scope");
+const hostNetworkSegButtons = [...document.querySelectorAll(".scope-seg-btn[data-scope-value]")];
 const hostNetworkCIDRsRow = document.querySelector("#host-network-cidrs-row");
 const hostNetworkCIDRs = document.querySelector("#host-network-cidrs");
 const hostNetworkSave = document.querySelector("#host-network-save");
 const hostNetworkNote = document.querySelector("#host-network-note");
+const hostNetworkFeedback = document.querySelector("#host-network-feedback");
+const rememberedControllersRow = document.querySelector("#remembered-controllers-row");
+const rememberedControllersLabel = document.querySelector("#remembered-controllers-label");
 const pairingAddressRow = document.querySelector("#host-pairing-address-row");
 const pairingAddress = document.querySelector("#host-pairing-address");
 const shareOnLaunchRow = document.querySelector("#share-on-launch-row");
@@ -90,6 +98,11 @@ const PENCIL_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" 
 const openSettingsBtn = document.querySelector("#open-settings");
 const closeSettingsBtn = document.querySelector("#close-settings");
 const settingsBackdrop = document.querySelector("#settings-backdrop");
+const settingsModal = document.querySelector("#settings-modal");
+const settingsNav = document.querySelector("#settings-nav");
+const settingsNavButtons = [...document.querySelectorAll(".settings-nav-item[data-settings-tab]")];
+const settingsPanes = [...document.querySelectorAll(".settings-pane[data-settings-pane]")];
+const navHostDot = document.querySelector("#nav-host-dot");
 const deviceNameDefaultTag = document.querySelector("#device-name-default-tag");
 const settingsNameForm = document.querySelector("#settings-name-form");
 const settingsNameInput = document.querySelector("#settings-name-input");
@@ -104,6 +117,7 @@ const aliasInput = document.querySelector("#alias-input");
 const aliasResetBtn = document.querySelector("#alias-reset");
 const quitAppBtn = document.querySelector("#app-quit");
 const openLogsBtn = document.querySelector("#open-logs");
+const micSection = document.querySelector("#mic-settings");
 const micBadge = document.querySelector("#mic-badge");
 const micStatus = document.querySelector("#mic-status");
 const micActions = document.querySelector("#mic-actions");
@@ -193,6 +207,24 @@ let initialized = false;
 let pageAvailable = true;
 let switchShortcuts = loadSwitchShortcuts();
 let recordingSlot = "";
+let activeSettingsTab = "general";
+
+const scopeLabels = {
+  private: "局域网与组网",
+  lan: "仅直连局域网",
+  custom: "自定义网段",
+};
+
+function setSettingsTab(tab) {
+  const target = desktopKey ? (tab || activeSettingsTab || "general") : "input";
+  activeSettingsTab = target;
+  for (const btn of settingsNavButtons) {
+    btn.setAttribute("aria-selected", String(btn.dataset.settingsTab === target));
+  }
+  for (const pane of settingsPanes) {
+    pane.hidden = pane.dataset.settingsPane !== target;
+  }
+}
 
 function renderKeymapControls() {
   const mode = loadCrossOSKeymap();
@@ -241,16 +273,18 @@ function beginShortcutRecording(slot) {
   renderShortcutControls();
 }
 
-function setSettingsOpen(open) {
+function setSettingsOpen(open, tab = "") {
   if (settingsBackdrop) {
     settingsBackdrop.hidden = !open;
     if (open) {
+      setSettingsTab(tab || activeSettingsTab);
       closeSettingsBtn?.focus();
       switchShortcuts = loadSwitchShortcuts();
       renderShortcutControls();
       renderKeymapControls();
       showMessage(shortcutError);
       showMessage(settingsNameMsg);
+      showMessage(hostNetworkFeedback);
       if (settingsNameInput) {
         settingsNameInput.value = status.customName || status.name || "";
       }
@@ -487,6 +521,7 @@ function updateDevices(next, forceRender = false) {
     device.id === devices[index].id && device.name === devices[index].name
     && device.displayName === devices[index].displayName
     && device.address === devices[index].address && (device.mac || "") === (devices[index].mac || "")
+    && (device.link || "") === (devices[index].link || "")
   );
   if (unchanged) {
     onDevicesChange?.(devices);
@@ -514,10 +549,19 @@ function updateDevices(next, forceRender = false) {
     const name = document.createElement("span");
     name.className = "device-name";
     name.textContent = device.displayName;
+    const addressRow = document.createElement("span");
+    addressRow.className = "device-address-row";
     const address = document.createElement("span");
     address.className = "device-address";
     address.textContent = device.address;
-    label.append(name, address);
+    addressRow.append(address);
+    if (device.link === "vpn" || device.link === "routed") {
+      const tag = document.createElement("span");
+      tag.className = "device-link-tag";
+      tag.textContent = device.link === "vpn" ? "组网" : "跨网段";
+      addressRow.append(tag);
+    }
+    label.append(name, addressRow);
     const connect = document.createElement("span");
     connect.className = "device-connect";
     connect.textContent = "连接";
@@ -557,7 +601,11 @@ function renderIncoming(request) {
   } else {
     if (request.id !== observedRequest) {
       requesterName.textContent = request.name;
-      requesterAddress.textContent = request.address;
+      requesterAddress.textContent = request.link === "vpn"
+        ? `${request.address} · 私有组网（需确认）`
+        : request.link === "routed"
+        ? `${request.address} · 跨网段（需确认）`
+        : request.address;
       observedRequest = request.id;
       showRequestFeedback();
       showMessage(approvalError);
@@ -628,18 +676,41 @@ function renderHostNetwork(phase) {
     hostNetworkScope.value = status.network.scope;
     hostNetworkCIDRs.value = (status.network.cidrs || []).join(", ");
   }
+  const activeScope = hostNetworkScope.value || "private";
+  for (const btn of hostNetworkSegButtons) {
+    btn.setAttribute("aria-checked", String(btn.dataset.scopeValue === activeScope));
+  }
+  if (hostNetworkBadge) {
+    const savedScope = status.network.scope || "private";
+    hostNetworkBadge.textContent = scopeLabels[savedScope] || savedScope;
+    hostNetworkBadge.dataset.state = savedScope === "custom" ? "info" : "ok";
+  }
+  if (hostSettingsDesc && desktopKey && status.network) {
+    const label = scopeLabels[status.network.scope] || "局域网与组网";
+    hostSettingsDesc.textContent = `当前允许：${label}。复制到信任设备即可连接，重启后指纹不变。`;
+  }
   const managed = Boolean(status.serviceManaged);
-  const disabled = Boolean(hostAction) || managed || phase !== "idle";
-  hostNetworkCIDRsRow.hidden = hostNetworkScope.value !== "custom";
+  const busyPhase = phase === "connected" || phase === "starting" || phase === "stopping";
+  const disabled = Boolean(hostAction) || managed || busyPhase;
+  hostNetworkCIDRsRow.hidden = activeScope !== "custom";
   hostNetworkScope.disabled = disabled;
+  for (const btn of hostNetworkSegButtons) {
+    btn.disabled = disabled;
+  }
   hostNetworkCIDRs.disabled = disabled;
   hostNetworkSave.disabled = disabled;
+  hostNetworkSave.textContent = hostAction === "network" ? "保存中…" : (phase === "waiting" ? "保存并生效" : "保存");
   if (managed) {
-    hostNetworkNote.textContent = "无人值守服务正在运行，关闭服务后可修改网络范围。";
+    hostNetworkNote.textContent = "无人值守服务运行中，关闭服务后可修改。";
+    hostNetworkNote.hidden = false;
+  } else if (phase === "connected") {
+    hostNetworkNote.textContent = "当前正在被控制，断开连接后再修改。";
+    hostNetworkNote.hidden = false;
+  } else if (phase === "waiting") {
+    hostNetworkNote.textContent = "保存后将自动重启本机被控并立即生效。";
     hostNetworkNote.hidden = false;
   } else {
-    hostNetworkNote.textContent = "暂停本机被控后可修改网络范围。";
-    hostNetworkNote.hidden = phase === "idle";
+    hostNetworkNote.hidden = true;
   }
 }
 
@@ -691,12 +762,22 @@ function render() {
   renderHostNetwork(phase);
   showMessage(hostError, hostActionError || status.error);
 
+  const rememberedCount = Number(status.rememberedControllers) || 0;
+  if (rememberedControllersRow) {
+    rememberedControllersRow.hidden = rememberedCount <= 0;
+  }
+  if (rememberedControllersLabel && rememberedCount > 0) {
+    rememberedControllersLabel.textContent = `已记住 ${rememberedCount} 台已信任设备`;
+  }
+  if (forgetControllers) {
+    forgetControllers.hidden = rememberedCount <= 0;
+    forgetControllers.disabled = Boolean(hostAction);
+  }
+
   if (shareKey) {
     hostPortRow.hidden = !status.listenPort || accepting;
     shareOnLaunchRow.hidden = status.platform !== "linux";
     shareOnLaunch.disabled = Boolean(hostAction);
-    forgetControllers.hidden = !status.rememberedControllers;
-    forgetControllers.disabled = Boolean(hostAction);
     if (hostAction !== "share-on-launch") {
       shareOnLaunch.checked = status.shareOnLaunch === true;
     }
@@ -753,21 +834,24 @@ function render() {
   if (micBadge && micStatus && micActions) {
     const mac = isMacPlatform();
     if (status.micDevice && status.micProblem) {
+      if (micSection) micSection.dataset.compact = "false";
       micBadge.textContent = "需调整设置";
-      micBadge.style.color = "var(--warning)";
+      micBadge.dataset.state = "warn";
       micStatus.textContent = `作为被控端时：${status.micProblem}`;
       micActions.hidden = true;
     } else if (status.micDevice) {
-      micBadge.textContent = "已就绪";
-      micBadge.style.color = "var(--success)";
-      micStatus.textContent = `已检测到虚拟麦克风驱动（${status.micDevice}）。作为主控端时直接使用本机麦克风；作为被控端时自动接收主控端语音输入，本机声音转到主控电脑播放，断开后自动还原。`;
+      if (micSection) micSection.dataset.compact = "true";
+      micBadge.textContent = `已就绪 · ${status.micDevice}`;
+      micBadge.dataset.state = "ok";
+      micStatus.textContent = `已检测到虚拟麦克风驱动（${status.micDevice}）。`;
       micActions.hidden = true;
     } else {
-      micBadge.textContent = "仅被控时需要";
-      micBadge.style.color = "var(--muted)";
+      if (micSection) micSection.dataset.compact = "false";
+      micBadge.textContent = "未安装";
+      micBadge.dataset.state = "checking";
       micStatus.textContent = mac
-        ? "主控电脑无需安装任何驱动，连上对方即可直接说话。仅当这台 Mac 作为「被控端」需要接收远端语音时，点下方一键自动下载安装免费开源驱动 BlackHole 2ch（约 100 KB，输入系统密码或触控 ID 即可）。"
-        : "主控电脑无需安装任何驱动，连上对方即可直接说话。仅当这台电脑作为「被控端」需要接收远端语音时，点下方一键自动下载安装免费驱动（1.3 MB，在系统弹窗点一次「是」即可）。";
+        ? "主控无需驱动；本机作为被控端接收语音时可一键安装免费驱动 BlackHole 2ch（约 100 KB）。"
+        : "主控无需驱动；本机作为被控端接收语音时可一键安装免费虚拟声卡（1.3 MB）。";
       micActions.hidden = false;
       if (installVBCableBtn) {
         installVBCableBtn.disabled = micInstalling;
@@ -780,6 +864,7 @@ function render() {
   if (headlessSection) {
     headlessSection.hidden = macHost;
   }
+  let hostNeedsAttention = false;
   if (macPermSection) {
     macPermSection.hidden = !macHost;
     if (macHost) {
@@ -788,19 +873,22 @@ function render() {
       const scrOk = status.screenPermission === true;
       const scrPending = !scrOk && status.screenPermissionPendingRestart === true;
       const accOk = status.accessibilityPermission === true;
+      const allReady = scrKnown && accKnown && scrOk && accOk;
+      macPermSection.dataset.compact = String(allReady);
+      hostNeedsAttention = scrKnown && accKnown && !allReady;
       if (macPermBadge) {
         if (!scrKnown || !accKnown) {
           macPermBadge.textContent = "检测中…";
-          macPermBadge.style.color = "var(--muted)";
-        } else if (scrOk && accOk) {
+          macPermBadge.dataset.state = "checking";
+        } else if (allReady) {
           macPermBadge.textContent = "已全部授权";
-          macPermBadge.style.color = "var(--success)";
+          macPermBadge.dataset.state = "ok";
         } else if (scrPending && accOk) {
           macPermBadge.textContent = "需重启生效";
-          macPermBadge.style.color = "var(--accent-text)";
+          macPermBadge.dataset.state = "info";
         } else {
           macPermBadge.textContent = "待授权";
-          macPermBadge.style.color = "var(--warning)";
+          macPermBadge.dataset.state = "warn";
         }
       }
       if (macPermScreenState) {
@@ -893,34 +981,34 @@ function render() {
     const svcRunning = Boolean(status.serviceRunning);
     const svcInstalled = Boolean(status.serviceInstalled);
     const vddInstalled = Boolean(status.vddInstalled);
-    const listenerReady = Boolean(status.serviceManaged && accepting && invite);
+    const listenerReady = Boolean(status.serviceManaged && accepting && status.invite);
     if (svcRunning) {
-      headlessBadge.textContent = listenerReady ? "被控服务已就绪" : "等待被控服务就绪";
-      headlessBadge.style.color = listenerReady ? "var(--success)" : "var(--warning)";
+      headlessBadge.textContent = listenerReady ? "服务运行中" : "等待就绪";
+      headlessBadge.dataset.state = listenerReady ? "ok" : "warn";
       headlessStatus.textContent = listenerReady
-        ? "服务已接管本机被控。锁屏时可从主控端重新连接，登录时仍需通过 Windows 身份验证。"
-        : "正在等待系统服务发布可连接的地址。若长时间没有就绪，可修复并重启服务。";
+        ? "系统服务已接管被控，支持锁屏界面重连。"
+        : "正在等待系统服务发布监听地址，若超时可点击修复重启。";
       if (status.serviceVersion && status.appVersion && status.serviceVersion !== status.appVersion) {
-        headlessStatus.textContent += ` 桌面端版本 v${status.appVersion}，服务版本 v${status.serviceVersion}。`;
+        headlessStatus.textContent += `（桌面端 v${status.appVersion}，服务 v${status.serviceVersion}）`;
       }
     } else {
-      headlessBadge.textContent = svcInstalled ? "服务已停止" : "服务未开启";
-      headlessBadge.style.color = svcInstalled ? "var(--warning)" : "var(--muted)";
-      headlessStatus.textContent = "要在 Windows 锁屏后继续使用邻桌，请先在这台被控电脑上开启无人值守服务，并确认管理员授权。";
+      headlessBadge.textContent = svcInstalled ? "服务已停止" : "未开启";
+      headlessBadge.dataset.state = svcInstalled ? "warn" : "checking";
+      headlessStatus.textContent = "开启后可在 Windows 锁屏或无显示器时继续被控（需管理员授权）。";
     }
-    headlessStatus.textContent += vddInstalled
-      ? " 虚拟显示器驱动已安装。"
-      : " 有实体显示器时只需开启服务。无显示输出时可另装虚拟显示器。";
+    if (vddInstalled) {
+      headlessStatus.textContent += " 虚拟显示器已安装。";
+    }
     if (headlessSetupSvcBtn) {
       headlessSetupSvcBtn.hidden = svcRunning;
-      headlessSetupSvcBtn.textContent = svcInstalled ? "启动并修复无人值守服务" : "开启无人值守服务";
+      headlessSetupSvcBtn.textContent = svcInstalled ? "启动并修复服务" : "开启无人值守服务";
     }
     if (headlessSetupAllBtn) {
       headlessSetupAllBtn.hidden = svcRunning || vddInstalled;
     }
     if (headlessRepairSvcBtn) {
       headlessRepairSvcBtn.hidden = !svcRunning;
-      headlessRepairSvcBtn.textContent = "修复并重启无人值守服务";
+      headlessRepairSvcBtn.textContent = "修复并重启服务";
     }
     if (headlessInstallVDDBtn) {
       headlessInstallVDDBtn.hidden = vddInstalled;
@@ -933,6 +1021,9 @@ function render() {
         button.disabled = headlessBusy;
       }
     }
+  }
+  if (navHostDot) {
+    navHostDot.hidden = !hostNeedsAttention;
   }
   updateWake(status);
   updateTargetShare(status, desktopKey);
@@ -1012,14 +1103,24 @@ async function changeHost(action, payload = {}) {
   try {
     const next = await hostRequest(action, payload, timeoutSignal(10000));
     if (action === "forget-controllers") {
-      showRequestFeedback("已清除记住的设备，下次从附近设备连接时需重新允许。");
+      showRequestFeedback("已清除记住的设备，下次通过组网或附近请求连接时需重新允许。");
+    }
+    if (action === "network" && hostNetworkFeedback) {
+      hostNetworkFeedback.dataset.error = "false";
+      showMessage(hostNetworkFeedback, "网络范围已保存并生效。");
     }
     if (version === statusVersion) {
       statusVersion++;
       updateStatus(next);
     }
   } catch (error) {
-    hostActionError = errorText(error, "无法更改本机被控状态。");
+    const msg = errorText(error, "无法更改本机被控状态。");
+    if (action === "network" && hostNetworkFeedback) {
+      hostNetworkFeedback.dataset.error = "true";
+      showMessage(hostNetworkFeedback, msg);
+    } else {
+      hostActionError = msg;
+    }
   } finally {
     hostAction = "";
     render();
@@ -1192,8 +1293,17 @@ function initializeViewerSettings() {
     document.querySelector("#settings-title").textContent = title;
     openSettingsBtn.title = title;
     openSettingsBtn.setAttribute("aria-label", title);
-    for (const section of settingsBackdrop.querySelectorAll(".settings-block:not([data-viewer-setting])")) {
-      section.hidden = true;
+    if (settingsModal) {
+      settingsModal.dataset.viewerOnly = "true";
+    }
+    if (settingsNav) {
+      settingsNav.hidden = true;
+    }
+    setSettingsTab("input");
+  } else {
+    setSettingsTab("general");
+    for (const btn of settingsNavButtons) {
+      btn.addEventListener("click", () => setSettingsTab(btn.dataset.settingsTab));
     }
   }
   openSettingsBtn.hidden = false;
@@ -1268,6 +1378,10 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
   onDevicesChange = typeof options.onDevicesUpdated === "function" ? options.onDevicesUpdated : null;
   initializeViewerSettings();
   if (!desktopKey) {
+    if (shareKey && hostShareControlsSlot) {
+      hostShareControlsSlot.hidden = false;
+      hostShareControlsSlot.append(hostPortRow, hostNetworkForm, shareOnLaunchRow, forgetControllers);
+    }
     cliManualHost.hidden = false;
     cliManualHost.append(...manualContent.children);
     if (nearbyOnly) {
@@ -1282,8 +1396,10 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
     initializeLanLogs(shareKey, { localOnly: true });
     localNameEditBtn.hidden = true;
     openManualEmptyBtn.hidden = true;
-    hostSettings.querySelector(".section-desc").textContent =
-      "第一次连接时可选「允许并记住」，这台设备下次可直接连接。旧版主控可选择仅允许本次，也可使用本次共享的配对链接；暂停被控后链接失效。";
+    if (hostSettingsDesc) {
+      hostSettingsDesc.textContent =
+        "第一次连接时可选「允许并记住」，这台设备下次可直接连接。旧版主控可选择仅允许本次，也可使用本次共享的配对链接；暂停被控后链接失效。";
+    }
   }
 
   localBar.hidden = false;
@@ -1293,6 +1409,13 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
     return;
   }
   workspaceFooter.hidden = false;
+  if (openNetworkSettingsBtn) {
+    openNetworkSettingsBtn.hidden = false;
+    openNetworkSettingsBtn.addEventListener("click", () => {
+      setManualOpen(false);
+      setSettingsOpen(true, "host");
+    });
+  }
 
   openManualBtn?.addEventListener("click", () => setManualOpen(true));
   openManualEmptyBtn?.addEventListener("click", () => setManualOpen(true));
@@ -1486,7 +1609,7 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
     }
   });
 
-  initializeUpdates(desktopKey, () => setSettingsOpen(true), options.onBeforeLocalRestart);
+  initializeUpdates(desktopKey, () => setSettingsOpen(true, "about"), options.onBeforeLocalRestart);
   initializeLanLogs(desktopKey);
   installWindowControls();
   window.addEventListener("load", installWindowControls, { once: true });
@@ -1553,10 +1676,25 @@ function initializeNearby(connect) {
   });
   if (!nearbyOnly) {
     pairingAddress?.addEventListener("change", render);
-    hostNetworkScope?.addEventListener("change", render);
+    hostNetworkScope?.addEventListener("change", () => {
+      showMessage(hostNetworkFeedback);
+      render();
+    });
+    for (const btn of hostNetworkSegButtons) {
+      btn.addEventListener("click", () => {
+        if (btn.disabled) return;
+        hostNetworkScope.value = btn.dataset.scopeValue;
+        showMessage(hostNetworkFeedback);
+        render();
+        if (btn.dataset.scopeValue === "custom") {
+          hostNetworkCIDRs?.focus();
+        }
+      });
+    }
     hostNetworkForm?.addEventListener("submit", (event) => {
       event.preventDefault();
       if (hostNetworkSave.disabled) return;
+      showMessage(hostNetworkFeedback);
       const scope = hostNetworkScope.value;
       const cidrs = scope === "custom" ? hostNetworkCIDRs.value.split(/[\s,，]+/).filter(Boolean) : [];
       void changeHost("network", { scope, cidrs });

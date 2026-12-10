@@ -5,19 +5,27 @@ import (
 	"net"
 	"net/netip"
 	"time"
+
+	"lanremote/internal/netinfo"
+	"lanremote/internal/pairing"
 )
 
 func privateIPv4(address netip.Addr) bool {
-	return address.Is4() && (address.IsPrivate() || address.IsLinkLocalUnicast())
+	return address.Is4() && (address.IsPrivate() || address.IsLinkLocalUnicast() || pairing.IsOverlayAddress(address))
 }
 
 func onSubnet(address netip.Addr, subnets []subnet) bool {
-	for _, subnet := range subnets {
-		if addressOnSubnet(address, subnet) {
-			return true
+	_, ok := subnetFor(address, subnets)
+	return ok
+}
+
+func subnetFor(address netip.Addr, subnets []subnet) (subnet, bool) {
+	for _, sub := range subnets {
+		if addressOnSubnet(address, sub) {
+			return sub, true
 		}
 	}
-	return false
+	return subnet{}, false
 }
 
 func addressOnSubnet(address netip.Addr, subnet subnet) bool {
@@ -25,6 +33,12 @@ func addressOnSubnet(address netip.Addr, subnet subnet) bool {
 }
 
 func localSubnets() []subnet {
+	linkByAddr := make(map[netip.Addr]netinfo.Link)
+	for _, nic := range netinfo.Interfaces() {
+		if nic.Addr.Is4() {
+			linkByAddr[nic.Addr] = nic.Link
+		}
+	}
 	interfaces, _ := net.Interfaces()
 	var subnets []subnet
 	for _, iface := range interfaces {
@@ -41,12 +55,23 @@ func localSubnets() []subnet {
 			if err != nil || !privateIPv4(prefix.Addr()) || prefix.Bits() <= 0 || prefix.Bits() >= 31 {
 				continue
 			}
+			link, known := linkByAddr[prefix.Addr()]
+			if known && link == netinfo.Virtual {
+				continue
+			}
+			if !known {
+				if pairing.IsOverlayAddress(prefix.Addr()) {
+					link = netinfo.Overlay
+				} else {
+					link = netinfo.Wired
+				}
+			}
 			destination := broadcastAddress(prefix)
 			if !privateIPv4(destination) {
 				continue
 			}
 			subnets = append(subnets, subnet{
-				local: prefix.Addr(), network: prefix.Masked(), broadcast: destination, mac: mac,
+				local: prefix.Addr(), network: prefix.Masked(), broadcast: destination, mac: mac, link: link,
 			})
 		}
 	}
