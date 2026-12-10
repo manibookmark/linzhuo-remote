@@ -17,8 +17,8 @@ import {
 import { makeFullscreen } from "./fullscreen.js";
 import {
   formatShortcutPair, isFullscreenToggleEvent, isMicToggleEvent, isReleaseInputEvent,
-  isSendSasEvent, isShortcutRecording, loadSwitchShortcuts, matchesShortcut,
-  onSwitchShortcutsChange, platformShortcuts, syncNativeSwitchShortcuts,
+  isSendSasEvent, isShortcutRecording, loadShortcuts, matchesShortcut,
+  onShortcutsChange, platformShortcuts, syncNativeSwitchShortcuts,
 } from "./shortcuts.js";
 import {
   clipboardModifier, isMacPCPair, loadCrossOSKeymap, loadCrossOSWheelInvert,
@@ -86,7 +86,7 @@ const RECONNECT_KEY = "linzhuo.autoReconnect.v1";
 const sessions = new Map(); // key -> session
 let active = null; // currently visible remote session (null = home device list)
 let pendingReconnects = loadSavedReconnects();
-let switchShortcuts = loadSwitchShortcuts();
+let viewerShortcuts = loadShortcuts();
 let switchToastTimer = 0;
 let captured = false;
 let telemetryVisible = false;
@@ -346,7 +346,7 @@ function renderMicHint() {
 }
 
 function syncPlatformShortcutHints() {
-  const keys = platformShortcuts(localOS);
+  const keys = platformShortcuts(localOS, viewerShortcuts);
   if (shortcutFullscreenKeys) {
     shortcutFullscreenKeys.textContent = keys.fullscreen;
   }
@@ -356,10 +356,13 @@ function syncPlatformShortcutHints() {
   if (shortcutMicKeys) {
     shortcutMicKeys.textContent = keys.mic;
   }
+  if (shortcutSwitchKeys) {
+    shortcutSwitchKeys.textContent = formatShortcutPair(viewerShortcuts.prev, viewerShortcuts.next, localOS);
+  }
 }
 
 function renderCapabilityHints(session) {
-  const keys = platformShortcuts(localOS);
+  const keys = platformShortcuts(localOS, viewerShortcuts);
   syncPlatformShortcutHints();
   const viewOnly = session.inputSupported === false;
   remote.dataset.viewOnly = String(viewOnly);
@@ -420,7 +423,7 @@ function updateInputHint() {
     inputHint.textContent = "仅观看";
   } else if (captured) {
     const key = document.createElement("kbd");
-    key.textContent = platformShortcuts(localOS).release;
+    key.textContent = platformShortcuts(localOS, viewerShortcuts).release;
     inputHint.replaceChildren(key, " 释放键鼠");
   } else {
     inputHint.textContent = "点击画面操作键鼠";
@@ -553,7 +556,7 @@ function renderSessionTabs() {
     shortcutSwitch.hidden = !showSwitcher;
   }
   if (shortcutSwitchKeys) {
-    shortcutSwitchKeys.textContent = formatShortcutPair(switchShortcuts.prev, switchShortcuts.next);
+    shortcutSwitchKeys.textContent = formatShortcutPair(viewerShortcuts.prev, viewerShortcuts.next, localOS);
   }
   if (showSwitcher) {
     const hudFrag = new DocumentFragment();
@@ -2042,10 +2045,12 @@ function switchSession(delta) {
   showSwitchToast(`已切换至 ${target.name}（${nextIdx + 1}/${list.length}）`);
 }
 
-onSwitchShortcutsChange((next) => {
-  switchShortcuts = next;
-  if (shortcutSwitchKeys) {
-    shortcutSwitchKeys.textContent = formatShortcutPair(next.prev, next.next);
+onShortcutsChange((next) => {
+  viewerShortcuts = next;
+  syncPlatformShortcutHints();
+  updateInputHint();
+  if (active) {
+    renderCapabilityHints(active);
   }
 });
 onAliasesChange(() => {
@@ -2062,7 +2067,7 @@ onAliasesChange(() => {
     refreshAudioLabels();
   }
 });
-syncNativeSwitchShortcuts(switchShortcuts);
+syncNativeSwitchShortcuts(viewerShortcuts);
 
 window.__linzhuoSwitchSession = (direction) => {
   if (isShortcutRecording()) {
@@ -2105,24 +2110,26 @@ window.addEventListener("keydown", (event) => {
     setQualityMenuOpen(false);
     return;
   }
-  if (isFullscreenToggleEvent(event, code, localOS) && (canView() || fullscreen.active)) {
-    event.preventDefault();
-    if (!event.repeat) {
-      void (fullscreen.active ? fullscreen.leave() : fullscreen.enter());
+  if (!isShortcutRecording()) {
+    if (isFullscreenToggleEvent(event, code, localOS, viewerShortcuts) && (canView() || fullscreen.active)) {
+      event.preventDefault();
+      if (!event.repeat) {
+        void (fullscreen.active ? fullscreen.leave() : fullscreen.enter());
+      }
+      return;
     }
-    return;
-  }
-  if (isReleaseInputEvent(event, code, localOS) && (captured || fullscreen.active)) {
-    event.preventDefault();
-    if (fullscreen.active) {
-      void fullscreen.leave();
-    } else {
-      releaseInput();
+    if (isReleaseInputEvent(event, code, localOS, viewerShortcuts) && (captured || fullscreen.active)) {
+      event.preventDefault();
+      if (fullscreen.active) {
+        void fullscreen.leave();
+      } else {
+        releaseInput();
+      }
+      return;
     }
-    return;
   }
   if (!isShortcutRecording() && sessions.size > 0 && !isEditableTarget(event.target)) {
-    if (!shortcutMic.hidden && isMicToggleEvent(event, code)) {
+    if (!shortcutMic.hidden && isMicToggleEvent(event, code, localOS, viewerShortcuts)) {
       event.preventDefault();
       if (!event.repeat) {
         toggleVoiceInput();
@@ -2130,7 +2137,7 @@ window.addEventListener("keydown", (event) => {
       }
       return;
     }
-    if (isSendSasEvent(event, code, localOS)
+    if (isSendSasEvent(event, code, localOS, viewerShortcuts)
         && active?.inputSupported !== false && (active?.serviceMode || active?.hostOS === "windows")) {
       event.preventDefault();
       if (!event.repeat) {
@@ -2138,14 +2145,14 @@ window.addEventListener("keydown", (event) => {
       }
       return;
     }
-    if (matchesShortcut(event, switchShortcuts.prev)) {
+    if (matchesShortcut(event, viewerShortcuts.prev)) {
       event.preventDefault();
       if (!event.repeat) {
         switchSession(-1);
       }
       return;
     }
-    if (matchesShortcut(event, switchShortcuts.next)) {
+    if (matchesShortcut(event, viewerShortcuts.next)) {
       event.preventDefault();
       if (!event.repeat) {
         switchSession(1);

@@ -1290,19 +1290,10 @@ body[data-fullscreen] .hud-hotzone {
 body[data-fullscreen] #hud-pin-btn {
   display: none;
 }
-.shortcut-kbd-tag {
+.settings-head-actions {
   display: inline-flex;
   align-items: center;
-  min-height: 26px;
-  padding: 2px 10px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--ink);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
+  gap: 10px;
 }
 .hud-group { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .hud-status { gap: 8px; font-size: 12px; }

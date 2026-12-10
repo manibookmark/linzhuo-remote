@@ -141,10 +141,10 @@ static const char* matchSwitchShortcut(uint32_t vk, int ctrl, int alt, int shift
     int meta = (flags & NSEventModifierFlagCommand) != 0;
     uint16_t kc = [event keyCode];
 
-    // Always forward macOS native viewer shortcuts (Ctrl+Cmd+F fullscreen toggle,
-    // Ctrl+Cmd+Esc release input) directly to WKWebView without AppKit beep, even
-    // when keyboard capture is not currently active.
-    if ((kc == 0x03 || kc == 0x35) && ctrl && meta && !alt && !shift) {
+    // Always forward Cmd combinations paired with Ctrl or Option (e.g. Ctrl+Cmd+F,
+    // Ctrl+Cmd+Esc, or custom user shortcuts) directly to WKWebView without AppKit
+    // beep, even when keyboard capture is inactive or while recording shortcuts.
+    if (meta && (ctrl || alt)) {
         if (self.webView) {
             [self.webView keyDown:event];
             return YES;
@@ -237,7 +237,7 @@ static CGEventRef linzhuoEventTapCallback(CGEventTapProxy proxy, CGEventType typ
     if (kc == 0x30 && (meta || alt)) intercept = 1;           // Cmd+Tab / Option+Tab
     else if (kc == 0x31 && meta) intercept = 1;               // Cmd+Space (Spotlight)
     else if (kc == 0x32 && meta) intercept = 1;               // Cmd+`
-    else if ((kc == 0x0c || kc == 0x0d || kc == 0x04 || kc == 0x2e) && meta && !ctrl && !alt) intercept = 1; // Cmd+Q/W/H/M
+    else if ((kc == 0x0c || kc == 0x0d || kc == 0x04 || kc == 0x2e) && meta && !ctrl && !alt && !shift) intercept = 1; // Cmd+Q/W/H/M
     else if (kc == 0x76 && alt) intercept = 1;                // Option+F4
 
     if (intercept) {

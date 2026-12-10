@@ -631,11 +631,30 @@
 
             <section id="shortcut-settings" class="settings-block" aria-labelledby="shortcut-title" data-viewer-setting>
               <div class="settings-block-head">
-                <h3 id="shortcut-title">多设备切换快捷键</h3>
-                <button id="shortcut-reset" class="link-btn" type="button">恢复默认</button>
+                <h3 id="shortcut-title">远控快捷键</h3>
+                <div class="settings-head-actions">
+                  <span id="platform-shortcuts-os" class="version-tag">当前系统</span>
+                  <button id="shortcut-reset" class="link-btn" type="button">恢复默认</button>
+                </div>
               </div>
-              <p class="section-desc">同时远控多台电脑时无缝切换画面与语音。</p>
+              <p class="section-desc">已按当前系统提供顺手的默认方案；点击任意快捷键即可按下新组合键自定义，按 Esc 取消录入。</p>
               <div class="shortcut-list">
+                <div class="shortcut-row">
+                  <span class="shortcut-row-label">全屏 / 退出全屏</span>
+                  <button id="shortcut-fullscreen-btn" class="shortcut-key-btn" type="button" data-shortcut-slot="fullscreen">F11</button>
+                </div>
+                <div class="shortcut-row">
+                  <span class="shortcut-row-label">释放远程键鼠</span>
+                  <button id="shortcut-release-btn" class="shortcut-key-btn" type="button" data-shortcut-slot="release">F8</button>
+                </div>
+                <div class="shortcut-row">
+                  <span class="shortcut-row-label">开关远程麦克风</span>
+                  <button id="shortcut-mic-btn" class="shortcut-key-btn" type="button" data-shortcut-slot="mic">Ctrl+Alt+M</button>
+                </div>
+                <div class="shortcut-row">
+                  <span class="shortcut-row-label">发送 Ctrl+Alt+Del（Win）</span>
+                  <button id="shortcut-sas-btn" class="shortcut-key-btn" type="button" data-shortcut-slot="sas">Ctrl+Alt+End</button>
+                </div>
                 <div class="shortcut-row">
                   <span class="shortcut-row-label">切换到上一个设备</span>
                   <button id="shortcut-prev-btn" class="shortcut-key-btn" type="button" data-shortcut-slot="prev">Ctrl+Alt+←</button>
@@ -646,32 +665,6 @@
                 </div>
               </div>
               <p id="shortcut-error" class="alert-banner alert-error" role="alert" hidden></p>
-            </section>
-
-            <section id="platform-shortcuts-settings" class="settings-block" aria-labelledby="platform-shortcuts-title" data-viewer-setting>
-              <div class="settings-block-head">
-                <h3 id="platform-shortcuts-title">常用远控快捷键</h3>
-                <span id="platform-shortcuts-os" class="version-tag">当前系统</span>
-              </div>
-              <p class="section-desc">已根据当前主控端系统自动适配为顺手的系统快捷键。</p>
-              <div class="shortcut-list shortcut-readonly-list">
-                <div class="shortcut-row">
-                  <span class="shortcut-row-label">全屏 / 退出全屏</span>
-                  <kbd id="platform-shortcut-fullscreen" class="shortcut-kbd-tag">F11</kbd>
-                </div>
-                <div class="shortcut-row">
-                  <span class="shortcut-row-label">释放远程键鼠</span>
-                  <kbd id="platform-shortcut-release" class="shortcut-kbd-tag">F8</kbd>
-                </div>
-                <div class="shortcut-row">
-                  <span class="shortcut-row-label">开关远程麦克风</span>
-                  <kbd id="platform-shortcut-mic" class="shortcut-kbd-tag">Ctrl+Alt+M</kbd>
-                </div>
-                <div class="shortcut-row">
-                  <span class="shortcut-row-label">发送 Ctrl+Alt+Del（Win）</span>
-                  <kbd id="platform-shortcut-sas" class="shortcut-kbd-tag">Ctrl+Alt+End</kbd>
-                </div>
-              </div>
             </section>
           </div>
 

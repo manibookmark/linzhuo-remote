@@ -5,8 +5,8 @@ import { updateTargetShare } from "./file-inbox.js";
 import { initializeUpdates, setSyncPeerCount, setUpdateBusy } from "./updates.js";
 import { initializeLanLogs, logClient } from "./logs.js";
 import {
-  formatShortcut, loadSwitchShortcuts, platformShortcuts, resetSwitchShortcuts,
-  sameShortcut, saveSwitchShortcuts, setShortcutRecording, shortcutFromEvent,
+  SHORTCUT_LABELS, SHORTCUT_SLOTS, formatShortcut, loadShortcuts, platformShortcuts,
+  resetShortcuts, sameShortcut, saveShortcuts, setShortcutRecording, shortcutFromEvent,
   syncNativeSwitchShortcuts,
 } from "./shortcuts.js";
 import {
@@ -155,15 +155,10 @@ let macPermBannerDismissed = false;
 let macPermAttempted = false;
 const autoStartDesc = document.querySelector("#autostart-desc");
 const trayDesc = document.querySelector("#tray-desc");
-const shortcutPrevBtn = document.querySelector("#shortcut-prev-btn");
-const shortcutNextBtn = document.querySelector("#shortcut-next-btn");
+const shortcutSlotButtons = [...document.querySelectorAll(".shortcut-key-btn[data-shortcut-slot]")];
 const shortcutResetBtn = document.querySelector("#shortcut-reset");
 const shortcutError = document.querySelector("#shortcut-error");
 const platformShortcutsOs = document.querySelector("#platform-shortcuts-os");
-const platformShortcutFullscreen = document.querySelector("#platform-shortcut-fullscreen");
-const platformShortcutRelease = document.querySelector("#platform-shortcut-release");
-const platformShortcutMic = document.querySelector("#platform-shortcut-mic");
-const platformShortcutSas = document.querySelector("#platform-shortcut-sas");
 const keymapModeTag = document.querySelector("#keymap-mode-tag");
 const keymapModeButtons = [...document.querySelectorAll(".keymap-opt[data-keymap-mode]")];
 const keymapWheelInvertToggle = document.querySelector("#keymap-wheel-invert");
@@ -210,7 +205,7 @@ let localNameSaving = false;
 let aliasTarget = null;
 let initialized = false;
 let pageAvailable = true;
-let switchShortcuts = loadSwitchShortcuts();
+let viewerShortcuts = loadShortcuts();
 let recordingSlot = "";
 let activeSettingsTab = "general";
 
@@ -246,29 +241,17 @@ function renderKeymapControls() {
 }
 
 function renderShortcutControls() {
-  if (shortcutPrevBtn) {
-    shortcutPrevBtn.dataset.recording = String(recordingSlot === "prev");
-    shortcutPrevBtn.textContent = recordingSlot === "prev" ? "请按下快捷键…" : formatShortcut(switchShortcuts.prev);
-  }
-  if (shortcutNextBtn) {
-    shortcutNextBtn.dataset.recording = String(recordingSlot === "next");
-    shortcutNextBtn.textContent = recordingSlot === "next" ? "请按下快捷键…" : formatShortcut(switchShortcuts.next);
+  for (const btn of shortcutSlotButtons) {
+    const slot = btn.dataset.shortcutSlot;
+    if (!slot) {
+      continue;
+    }
+    btn.dataset.recording = String(recordingSlot === slot);
+    btn.textContent = recordingSlot === slot ? "请按下快捷键…" : formatShortcut(viewerShortcuts[slot]);
   }
   const keys = platformShortcuts();
   if (platformShortcutsOs) {
     platformShortcutsOs.textContent = keys.os === "darwin" ? "macOS" : (keys.os === "linux" ? "Linux" : "Windows");
-  }
-  if (platformShortcutFullscreen) {
-    platformShortcutFullscreen.textContent = keys.fullscreen;
-  }
-  if (platformShortcutRelease) {
-    platformShortcutRelease.textContent = keys.release;
-  }
-  if (platformShortcutMic) {
-    platformShortcutMic.textContent = keys.mic;
-  }
-  if (platformShortcutSas) {
-    platformShortcutSas.textContent = keys.sas;
   }
 }
 
@@ -300,7 +283,7 @@ function setSettingsOpen(open, tab = "") {
     if (open) {
       setSettingsTab(tab || activeSettingsTab);
       closeSettingsBtn?.focus();
-      switchShortcuts = loadSwitchShortcuts();
+      viewerShortcuts = loadShortcuts();
       renderShortcutControls();
       renderKeymapControls();
       showMessage(shortcutError);
@@ -1349,10 +1332,16 @@ function initializeViewerSettings() {
     saveCrossOSWheelInvert(keymapWheelInvertToggle.checked);
     renderKeymapControls();
   });
-  shortcutPrevBtn?.addEventListener("click", () => beginShortcutRecording("prev"));
-  shortcutNextBtn?.addEventListener("click", () => beginShortcutRecording("next"));
+  for (const btn of shortcutSlotButtons) {
+    btn.addEventListener("click", () => {
+      const slot = btn.dataset.shortcutSlot;
+      if (slot) {
+        beginShortcutRecording(slot);
+      }
+    });
+  }
   shortcutResetBtn?.addEventListener("click", () => {
-    switchShortcuts = resetSwitchShortcuts();
+    viewerShortcuts = resetShortcuts();
     stopShortcutRecording(true);
     renderShortcutControls();
   });
@@ -1360,7 +1349,7 @@ function initializeViewerSettings() {
     if (settingsBackdrop.hidden) {
       return;
     }
-    if (event.code === "Escape") {
+    if (event.code === "Escape" && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey) {
       event.preventDefault();
       event.stopPropagation();
       if (recordingSlot) {
@@ -1375,7 +1364,7 @@ function initializeViewerSettings() {
     }
     event.preventDefault();
     event.stopPropagation();
-    const parsed = shortcutFromEvent(event);
+    const parsed = shortcutFromEvent(event, recordingSlot);
     if (parsed.ignore) {
       return;
     }
@@ -1383,12 +1372,14 @@ function initializeViewerSettings() {
       showMessage(shortcutError, parsed.error);
       return;
     }
-    const otherSlot = recordingSlot === "prev" ? "next" : "prev";
-    if (sameShortcut(parsed.spec, switchShortcuts[otherSlot])) {
-      showMessage(shortcutError, "上一个与下一个设备的快捷键不能相同");
+    const conflict = SHORTCUT_SLOTS.find(
+      (slot) => slot !== recordingSlot && sameShortcut(parsed.spec, viewerShortcuts[slot])
+    );
+    if (conflict) {
+      showMessage(shortcutError, `该快捷键已用于「${SHORTCUT_LABELS[conflict] || conflict}」，请换用其他组合键`);
       return;
     }
-    switchShortcuts = saveSwitchShortcuts({ ...switchShortcuts, [recordingSlot]: parsed.spec });
+    viewerShortcuts = saveShortcuts({ ...viewerShortcuts, [recordingSlot]: parsed.spec });
     stopShortcutRecording(true);
   }, true);
 }
@@ -1615,8 +1606,8 @@ export function initializeDesktop(connect, selectConnected = null, options = {})
       void refresh();
     }
   });
-  syncNativeSwitchShortcuts(switchShortcuts);
-  window.addEventListener("load", () => syncNativeSwitchShortcuts(switchShortcuts), { once: true });
+  syncNativeSwitchShortcuts(viewerShortcuts);
+  window.addEventListener("load", () => syncNativeSwitchShortcuts(viewerShortcuts), { once: true });
   autoStartToggle?.addEventListener("change", async () => {
     if (!desktopKey || typeof window.linzhuoAutoStart !== "function") {
       return;

@@ -1,7 +1,19 @@
 import { hasOwn } from "./compat.js";
 import { metaKeyLabel, viewerPlatform } from "./keymap.js";
 
-const STORAGE_KEY = "linzhuo.switchShortcuts.v1";
+const LEGACY_SWITCH_STORAGE_KEY = "linzhuo.switchShortcuts.v1";
+const STORAGE_KEY = "linzhuo.shortcuts.v2";
+
+export const SHORTCUT_SLOTS = Object.freeze(["fullscreen", "release", "mic", "sas", "prev", "next"]);
+
+export const SHORTCUT_LABELS = Object.freeze({
+  fullscreen: "全屏 / 退出全屏",
+  release: "释放远程键鼠",
+  mic: "开关远程麦克风",
+  sas: "发送 Ctrl+Alt+Del",
+  prev: "切换到上一个设备",
+  next: "切换到下一个设备",
+});
 
 export const DEFAULT_SWITCH_SHORTCUTS = Object.freeze({
   prev: Object.freeze({ code: "ArrowLeft", ctrl: true, alt: true, shift: false, meta: false }),
@@ -27,84 +39,110 @@ export function defaultSwitchShortcuts(os = viewerPlatform()) {
   };
 }
 
-export function platformShortcuts(os = viewerPlatform()) {
+export function defaultShortcuts(os = viewerPlatform()) {
+  const sw = defaultSwitchShortcuts(os);
   if (os === "darwin") {
     return {
-      os,
-      fullscreen: "Ctrl+Cmd+F",
-      fullscreenTitle: "按 Ctrl+Cmd+F 或点击切换全屏",
-      release: "Ctrl+Cmd+Esc",
-      mic: "Ctrl+Option+M",
-      sas: "Ctrl+Option+Delete",
-      sasTitle: "向 Windows 发送 Ctrl+Alt+Del（Ctrl+Option+Delete）",
-    };
-  }
-  if (os === "linux") {
-    return {
-      os,
-      fullscreen: "F11",
-      fullscreenTitle: "按 F11（或 Ctrl+Alt+F）或点击切换全屏",
-      release: "F8",
-      mic: "Ctrl+Alt+M",
-      sas: "Ctrl+Alt+End",
-      sasTitle: "向 Windows 发送 Ctrl+Alt+Del（Ctrl+Alt+End）",
+      fullscreen: { code: "KeyF", ctrl: true, alt: false, shift: false, meta: true },
+      release: { code: "Escape", ctrl: true, alt: false, shift: false, meta: true },
+      mic: { code: "KeyM", ctrl: true, alt: true, shift: false, meta: false },
+      sas: { code: "Backspace", ctrl: true, alt: true, shift: false, meta: false },
+      prev: sw.prev,
+      next: sw.next,
     };
   }
   return {
-    os: os || "windows",
-    fullscreen: "F11",
-    fullscreenTitle: "按 F11 或点击切换全屏",
-    release: "F8",
-    mic: "Ctrl+Alt+M",
-    sas: "Ctrl+Alt+End",
-    sasTitle: "向 Windows 发送 Ctrl+Alt+Del（Ctrl+Alt+End）",
+    fullscreen: { code: "F11", ctrl: false, alt: false, shift: false, meta: false },
+    release: { code: "F8", ctrl: false, alt: false, shift: false, meta: false },
+    mic: { code: "KeyM", ctrl: true, alt: true, shift: false, meta: false },
+    sas: { code: "End", ctrl: true, alt: true, shift: false, meta: false },
+    prev: sw.prev,
+    next: sw.next,
   };
 }
 
-export function isFullscreenToggleEvent(event, code, os = viewerPlatform()) {
+export function platformShortcuts(os = viewerPlatform(), current = loadShortcuts(os)) {
+  const effectiveOS = os || "windows";
+  const fullscreen = formatShortcut(current.fullscreen, effectiveOS);
+  const release = formatShortcut(current.release, effectiveOS);
+  const mic = formatShortcut(current.mic, effectiveOS);
+  const sas = formatShortcut(current.sas, effectiveOS);
+  const defaults = defaultShortcuts(effectiveOS);
+  const fullIsDefault = sameShortcut(current.fullscreen, defaults.fullscreen);
+  const fullscreenTitle = effectiveOS === "linux" && fullIsDefault
+    ? `按 ${fullscreen}（或 Ctrl+Alt+F）或点击切换全屏`
+    : `按 ${fullscreen} 或点击切换全屏`;
+  return {
+    os: effectiveOS,
+    fullscreen,
+    fullscreenTitle,
+    release,
+    mic,
+    sas,
+    sasTitle: `向 Windows 发送 Ctrl+Alt+Del（${sas}）`,
+  };
+}
+
+export function isFullscreenToggleEvent(event, code, os = viewerPlatform(), current = loadShortcuts(os)) {
   if (!event || !code) {
     return false;
   }
-  if (code === "F11") {
+  if (matchesShortcutCode(event, code, current.fullscreen)) {
     return true;
   }
-  if (os === "darwin") {
-    return code === "KeyF" && event.ctrlKey && event.metaKey && !event.altKey && !event.shiftKey;
+  // Keep secondary convenience fallbacks ONLY when the user has not customized
+  // fullscreen away from the OS default (so rebinding frees the old key).
+  const defaults = defaultShortcuts(os);
+  if (!sameShortcut(current.fullscreen, defaults.fullscreen)) {
+    return false;
   }
-  if (os === "linux") {
-    return code === "KeyF" && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey;
+  if (os === "darwin" && code === "F11" && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey) {
+    return true;
+  }
+  if (os === "linux" && code === "KeyF" && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey) {
+    return true;
   }
   return false;
 }
 
-export function isReleaseInputEvent(event, code, os = viewerPlatform()) {
+export function isReleaseInputEvent(event, code, os = viewerPlatform(), current = loadShortcuts(os)) {
   if (!event || !code) {
     return false;
   }
-  if (code === "F8") {
+  if (matchesShortcutCode(event, code, current.release)) {
     return true;
   }
-  if (os === "darwin") {
-    return code === "Escape" && event.ctrlKey && event.metaKey && !event.altKey && !event.shiftKey;
+  const defaults = defaultShortcuts(os);
+  if (!sameShortcut(current.release, defaults.release)) {
+    return false;
   }
-  if (os === "linux") {
-    return code === "KeyG" && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey;
+  if (os === "darwin" && code === "F8" && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey) {
+    return true;
+  }
+  if (os === "linux" && code === "KeyG" && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey) {
+    return true;
   }
   return false;
 }
 
-export function isMicToggleEvent(event, code) {
-  return Boolean(event && code === "KeyM" && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey);
+export function isMicToggleEvent(event, code, os = viewerPlatform(), current = loadShortcuts(os)) {
+  return Boolean(event && code && matchesShortcutCode(event, code, current.mic));
 }
 
-export function isSendSasEvent(event, code, os = viewerPlatform()) {
-  if (!event || !event.ctrlKey || !event.altKey || event.shiftKey || event.metaKey) {
+export function isSendSasEvent(event, code, os = viewerPlatform(), current = loadShortcuts(os)) {
+  if (!event || !code) {
     return false;
   }
-  if (code === "End") {
+  if (matchesShortcutCode(event, code, current.sas)) {
     return true;
   }
-  return os === "darwin" && (code === "Backspace" || code === "Delete");
+  const defaults = defaultShortcuts(os);
+  if (os === "darwin" && sameShortcut(current.sas, defaults.sas)
+      && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey
+      && (code === "Delete" || code === "End")) {
+    return true;
+  }
+  return false;
 }
 
 const MODIFIER_CODES = new Set([
@@ -113,8 +151,6 @@ const MODIFIER_CODES = new Set([
   "ShiftLeft", "ShiftRight",
   "MetaLeft", "MetaRight",
 ]);
-
-const RESERVED_CODES = new Set(["F8", "F11", "Escape"]);
 
 const KEY_LABELS = {
   ArrowLeft: "←",
@@ -138,10 +174,17 @@ const KEY_LABELS = {
   Tab: "Tab",
   Home: "Home",
   End: "End",
+  Escape: "Esc",
+  Delete: "Del",
+  Insert: "Ins",
+  Enter: "Enter",
 };
 
 const CODE_TO_VK = {
+  Backspace: 0x08,
   Tab: 0x09,
+  Enter: 0x0D,
+  Escape: 0x1B,
   Space: 0x20,
   PageUp: 0x21,
   PageDown: 0x22,
@@ -151,6 +194,8 @@ const CODE_TO_VK = {
   ArrowUp: 0x26,
   ArrowRight: 0x27,
   ArrowDown: 0x28,
+  Insert: 0x2D,
+  Delete: 0x2E,
   Semicolon: 0xBA,
   Equal: 0xBB,
   Comma: 0xBC,
@@ -178,11 +223,14 @@ function cloneSpec(spec) {
 }
 
 function validSpec(spec) {
-  if (!spec || typeof spec.code !== "string" || !spec.code || MODIFIER_CODES.has(spec.code) || RESERVED_CODES.has(spec.code)) {
+  if (!spec || typeof spec.code !== "string" || !spec.code || MODIFIER_CODES.has(spec.code)) {
+    return false;
+  }
+  const hasModifier = Boolean(spec.ctrl || spec.alt || spec.meta);
+  if (spec.code === "Escape" && !hasModifier) {
     return false;
   }
   const isFunctionKey = /^F([1-9]|1[0-2])$/.test(spec.code);
-  const hasModifier = Boolean(spec.ctrl || spec.alt || spec.meta);
   return isFunctionKey || hasModifier;
 }
 
@@ -207,29 +255,41 @@ export function codeToVK(code) {
   return 0;
 }
 
-export function loadSwitchShortcuts() {
-  const fallback = defaultSwitchShortcuts();
+export function loadShortcuts(os = viewerPlatform()) {
+  const fallback = defaultShortcuts(os);
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      return fallback;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const result = {};
+      for (const slot of SHORTCUT_SLOTS) {
+        result[slot] = validSpec(parsed?.[slot]) ? cloneSpec(parsed[slot]) : fallback[slot];
+      }
+      return result;
     }
-    const parsed = JSON.parse(raw);
-    return {
-      prev: validSpec(parsed?.prev) ? cloneSpec(parsed.prev) : fallback.prev,
-      next: validSpec(parsed?.next) ? cloneSpec(parsed.next) : fallback.next,
-    };
+    // Migrate previously saved custom prev/next switch shortcuts if present.
+    const legacyRaw = localStorage.getItem(LEGACY_SWITCH_STORAGE_KEY);
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw);
+      if (validSpec(legacy?.prev)) {
+        fallback.prev = cloneSpec(legacy.prev);
+      }
+      if (validSpec(legacy?.next)) {
+        fallback.next = cloneSpec(legacy.next);
+      }
+    }
   } catch {
-    return fallback;
+    // Ignore storage errors.
   }
+  return fallback;
 }
 
-export function saveSwitchShortcuts(shortcuts) {
-  const fallback = defaultSwitchShortcuts();
-  const normalized = {
-    prev: validSpec(shortcuts?.prev) ? cloneSpec(shortcuts.prev) : fallback.prev,
-    next: validSpec(shortcuts?.next) ? cloneSpec(shortcuts.next) : fallback.next,
-  };
+export function saveShortcuts(shortcuts, os = viewerPlatform()) {
+  const fallback = defaultShortcuts(os);
+  const normalized = {};
+  for (const slot of SHORTCUT_SLOTS) {
+    normalized[slot] = validSpec(shortcuts?.[slot]) ? cloneSpec(shortcuts[slot]) : fallback[slot];
+  }
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
   } catch {
@@ -242,14 +302,43 @@ export function saveSwitchShortcuts(shortcuts) {
   return normalized;
 }
 
-export function resetSwitchShortcuts() {
-  return saveSwitchShortcuts(defaultSwitchShortcuts());
+export function resetShortcuts(os = viewerPlatform()) {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(LEGACY_SWITCH_STORAGE_KEY);
+  } catch {
+    // Ignore unavailable storage.
+  }
+  const defaults = defaultShortcuts(os);
+  syncNativeSwitchShortcuts(defaults);
+  for (const listener of listeners) {
+    listener(defaults);
+  }
+  return defaults;
 }
 
-export function onSwitchShortcutsChange(listener) {
+export function onShortcutsChange(listener) {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
+
+export function loadSwitchShortcuts(os = viewerPlatform()) {
+  const all = loadShortcuts(os);
+  return { prev: all.prev, next: all.next };
+}
+
+export function saveSwitchShortcuts(shortcuts, os = viewerPlatform()) {
+  const current = loadShortcuts(os);
+  const saved = saveShortcuts({ ...current, prev: shortcuts?.prev, next: shortcuts?.next }, os);
+  return { prev: saved.prev, next: saved.next };
+}
+
+export function resetSwitchShortcuts(os = viewerPlatform()) {
+  const reset = resetShortcuts(os);
+  return { prev: reset.prev, next: reset.next };
+}
+
+export const onSwitchShortcutsChange = onShortcutsChange;
 
 export function setShortcutRecording(active) {
   recording = Boolean(active);
@@ -269,8 +358,8 @@ export function sameShortcut(a, b) {
   );
 }
 
-export function matchesShortcut(event, spec) {
-  if (!event || !spec || event.code !== spec.code) {
+function matchesShortcutCode(event, code, spec) {
+  if (!event || !spec || code !== spec.code) {
     return false;
   }
   return Boolean(event.ctrlKey) === Boolean(spec.ctrl)
@@ -279,19 +368,16 @@ export function matchesShortcut(event, spec) {
     && Boolean(event.metaKey) === Boolean(spec.meta);
 }
 
-export function shortcutFromEvent(event) {
+export function matchesShortcut(event, spec) {
+  return Boolean(event && matchesShortcutCode(event, event.code, spec));
+}
+
+export function shortcutFromEvent(event, slot = "") {
   const { code } = event;
   if (!code || MODIFIER_CODES.has(code)) {
     return { ignore: true };
   }
   const os = viewerPlatform();
-  if (RESERVED_CODES.has(code) || isFullscreenToggleEvent(event, code, os) || isReleaseInputEvent(event, code, os)) {
-    const keys = platformShortcuts(os);
-    const reserved = os === "darwin"
-      ? `${keys.fullscreen}、${keys.release}、F8、F11 和 Esc`
-      : "F8、F11 和 Esc";
-    return { error: `${reserved} 为保留按键，请换用其他组合键` };
-  }
   const spec = {
     code,
     ctrl: Boolean(event.ctrlKey),
@@ -299,18 +385,24 @@ export function shortcutFromEvent(event) {
     shift: Boolean(event.shiftKey),
     meta: Boolean(event.metaKey),
   };
+  if (code === "Escape" && !spec.ctrl && !spec.alt && !spec.meta) {
+    return { error: "单独按 Esc 为保留键（可配合 Ctrl / Cmd 组合使用）" };
+  }
   if (!validSpec(spec)) {
     return {
       error: `请配合 Ctrl、${os === "darwin" ? "Option" : "Alt"} 或 ${metaKeyLabel(os)} 键使用（或使用 F1–F12 功能键）`,
     };
   }
-  if (codeToVK(code) === 0) {
+  if ((slot === "prev" || slot === "next") && codeToVK(code) === 0) {
     return { error: "暂不支持此按键作为切换快捷键，请换用方向键、字母、数字或方括号等" };
   }
   return { spec };
 }
 
-export function keyLabel(code) {
+export function keyLabel(code, os = viewerPlatform()) {
+  if (code === "Backspace") {
+    return os === "darwin" ? "Delete" : "Backspace";
+  }
   if (hasOwn(KEY_LABELS, code)) {
     return KEY_LABELS[code];
   }
@@ -326,8 +418,7 @@ export function keyLabel(code) {
   return code;
 }
 
-function shortcutModifiers(spec) {
-  const os = viewerPlatform();
+function shortcutModifiers(spec, os = viewerPlatform()) {
   const parts = [];
   if (spec.ctrl) parts.push("Ctrl");
   if (spec.alt) parts.push(os === "darwin" ? "Option" : "Alt");
@@ -336,24 +427,24 @@ function shortcutModifiers(spec) {
   return parts;
 }
 
-export function formatShortcut(spec) {
+export function formatShortcut(spec, os = viewerPlatform()) {
   if (!spec) {
     return "";
   }
-  return [...shortcutModifiers(spec), keyLabel(spec.code)].join("+");
+  return [...shortcutModifiers(spec, os), keyLabel(spec.code, os)].join("+");
 }
 
-export function formatShortcutPair(prev, next) {
+export function formatShortcutPair(prev, next, os = viewerPlatform()) {
   if (!prev || !next) {
     return "";
   }
   if (prev.ctrl === next.ctrl && prev.alt === next.alt && prev.shift === next.shift && prev.meta === next.meta) {
-    return [...shortcutModifiers(prev), `${keyLabel(prev.code)}/${keyLabel(next.code)}`].join("+");
+    return [...shortcutModifiers(prev, os), `${keyLabel(prev.code, os)}/${keyLabel(next.code, os)}`].join("+");
   }
-  return `${formatShortcut(prev)} / ${formatShortcut(next)}`;
+  return `${formatShortcut(prev, os)} / ${formatShortcut(next, os)}`;
 }
 
-export function syncNativeSwitchShortcuts(shortcuts = loadSwitchShortcuts()) {
+export function syncNativeSwitchShortcuts(shortcuts = loadShortcuts()) {
   if (typeof window.lanremoteSwitchShortcuts !== "function") {
     return;
   }

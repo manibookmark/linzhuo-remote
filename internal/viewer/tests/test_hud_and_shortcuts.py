@@ -190,16 +190,56 @@ class HudAndPlatformShortcutsTest(unittest.TestCase):
         }""")
         self.assertTrue(any(m.get("type") == "sas" for m in page.evaluate("window.sentMessages")))
 
-        # Settings modal shows macOS adapted defaults (Ctrl+Cmd+←/→ & platform list).
+        # Settings modal shows all 6 customizable macOS shortcuts with native defaults.
         page.evaluate("document.querySelector('#open-settings').click()")
         page.locator('.settings-nav-item[data-settings-tab="input"]').click()
+        expect(page.locator("#platform-shortcuts-os")).to_have_text("macOS")
+        expect(page.locator("#shortcut-fullscreen-btn")).to_have_text("Ctrl+Cmd+F")
+        expect(page.locator("#shortcut-release-btn")).to_have_text("Ctrl+Cmd+Esc")
+        expect(page.locator("#shortcut-mic-btn")).to_have_text("Ctrl+Option+M")
+        expect(page.locator("#shortcut-sas-btn")).to_have_text("Ctrl+Option+Delete")
         expect(page.locator("#shortcut-prev-btn")).to_have_text("Ctrl+Cmd+←")
         expect(page.locator("#shortcut-next-btn")).to_have_text("Ctrl+Cmd+→")
-        expect(page.locator("#platform-shortcuts-os")).to_have_text("macOS")
-        expect(page.locator("#platform-shortcut-fullscreen")).to_have_text("Ctrl+Cmd+F")
-        expect(page.locator("#platform-shortcut-release")).to_have_text("Ctrl+Cmd+Esc")
-        expect(page.locator("#platform-shortcut-mic")).to_have_text("Ctrl+Option+M")
-        expect(page.locator("#platform-shortcut-sas")).to_have_text("Ctrl+Option+Delete")
+
+        # Customizing fullscreen to F12 updates button + HUD live and triggers fullscreen on F12.
+        page.locator("#shortcut-fullscreen-btn").click()
+        expect(page.locator("#shortcut-fullscreen-btn")).to_have_text("请按下快捷键…")
+        page.keyboard.press("F12")
+        expect(page.locator("#shortcut-fullscreen-btn")).to_have_text("F12")
+        expect(page.locator("#shortcut-fullscreen-keys")).to_have_text("F12")
+
+        # Duplicate shortcut conflict is rejected with clear action name.
+        page.locator("#shortcut-release-btn").click()
+        page.keyboard.press("F12")
+        expect(page.locator("#shortcut-error")).to_contain_text("全屏 / 退出全屏")
+
+        # Customizing release to Ctrl+Option+Esc works (modified Esc does not cancel recording!).
+        page.evaluate("""() => {
+            document.dispatchEvent(new KeyboardEvent('keydown', {
+                code: 'Escape', key: 'Escape', ctrlKey: true, altKey: true, bubbles: true, cancelable: true
+            }));
+        }""")
+        expect(page.locator("#shortcut-release-btn")).to_have_text("Ctrl+Option+Esc")
+
+        # Close settings and verify custom F12 toggles fullscreen (while old Ctrl+Cmd+F no longer steals it).
+        page.locator("#close-settings").click()
+        page.evaluate("window.fullscreenCalls = []")
+        page.evaluate("""() => {
+            window.dispatchEvent(new KeyboardEvent('keydown', {
+                code: 'KeyF', key: 'f', ctrlKey: true, metaKey: true, bubbles: true, cancelable: true
+            }));
+        }""")
+        self.assertEqual(page.evaluate("window.fullscreenCalls"), [])
+        page.keyboard.press("F12")
+        page.wait_for_function("window.fullscreenCalls.length === 1 && window.fullscreenCalls[0] === true")
+
+        # Reset restores all 6 macOS defaults cleanly.
+        page.evaluate("document.querySelector('#open-settings').click()")
+        page.locator('.settings-nav-item[data-settings-tab="input"]').click()
+        page.locator("#shortcut-reset").click()
+        expect(page.locator("#shortcut-fullscreen-btn")).to_have_text("Ctrl+Cmd+F")
+        expect(page.locator("#shortcut-release-btn")).to_have_text("Ctrl+Cmd+Esc")
+        expect(page.locator("#shortcut-fullscreen-keys")).to_have_text("Ctrl+Cmd+F")
 
     def test_linux_native_shortcuts_avoid_workspace_conflicts(self):
         page = self.open_page("linux")
