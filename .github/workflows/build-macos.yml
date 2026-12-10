@@ -20,10 +20,19 @@ on:
         options:
           - project
           - developer-id
+      runner:
+        description: "GitHub Actions macOS runner"
+        type: choice
+        required: false
+        default: macos-15
+        options:
+          - macos-15
+          - macos-15-intel
+          - macos-14
 
 jobs:
   build-macos:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -36,14 +45,18 @@ jobs:
       - name: Verify mirrored macOS arm64 & amd64 FFmpeg static runtimes
         run: |
           set -euo pipefail
+          host_arch="$(uname -m)"
           curl -fsSL -o /tmp/ffmpeg-macos-arm64.zip https://yl.zj-ai.cn/linzhuo/runtime/ffmpeg-macos-arm64.zip
           unzip -o /tmp/ffmpeg-macos-arm64.zip -d /tmp/ffmpeg-check
           chmod +x /tmp/ffmpeg-check/ffmpeg
+          lipo -info /tmp/ffmpeg-check/ffmpeg | grep -q "arm64"
           otool -L /tmp/ffmpeg-check/ffmpeg
-          /tmp/ffmpeg-check/ffmpeg -hide_banner -version | head -n 5
-          /tmp/ffmpeg-check/ffmpeg -hide_banner -encoders | grep -E "h264_videotoolbox|libx264|libopus"
-          /tmp/ffmpeg-check/ffmpeg -hide_banner -loglevel warning -f lavfi -i testsrc2=size=1280x720:rate=30 -t 0.5 -vf format=nv12,setsar=1 -an -c:v h264_videotoolbox -profile:v high -bf 0 -g 180 -b:v 5000k -maxrate 5000k -bufsize 2500k -fps_mode passthrough -level:v 4.2 -realtime 1 -allow_sw 1 -flush_packets 1 -rtpflags skip_rtcp -payload_type 96 -f rtp "rtp://127.0.0.1:59991?pkt_size=1150" >/dev/null
-          echo "VIDEOTOOLBOX_ARM64_SMOKE_OK"
+          if [[ "$host_arch" == "arm64" ]]; then
+            /tmp/ffmpeg-check/ffmpeg -hide_banner -version | head -n 5
+            /tmp/ffmpeg-check/ffmpeg -hide_banner -encoders | grep -E "h264_videotoolbox|libx264|libopus"
+            /tmp/ffmpeg-check/ffmpeg -hide_banner -loglevel warning -f lavfi -i testsrc2=size=1280x720:rate=30 -t 0.5 -vf format=nv12,setsar=1 -an -c:v h264_videotoolbox -profile:v high -bf 0 -g 180 -b:v 5000k -maxrate 5000k -bufsize 2500k -fps_mode passthrough -level:v 4.2 -realtime 1 -allow_sw 1 -flush_packets 1 -rtpflags skip_rtcp -payload_type 96 -f rtp "rtp://127.0.0.1:59991?pkt_size=1150" >/dev/null
+            echo "VIDEOTOOLBOX_ARM64_SMOKE_OK"
+          fi
           rm -rf /tmp/ffmpeg-macos-arm64.zip /tmp/ffmpeg-check
           curl -fsSL -o /tmp/ffmpeg-macos-amd64.zip https://yl.zj-ai.cn/linzhuo/runtime/ffmpeg-macos-amd64.zip
           unzip -o /tmp/ffmpeg-macos-amd64.zip -d /tmp/ffmpeg-amd64-check
@@ -51,7 +64,13 @@ jobs:
           lipo -info /tmp/ffmpeg-amd64-check/ffmpeg | grep -q "x86_64"
           otool -L /tmp/ffmpeg-amd64-check/ffmpeg
           otool -l /tmp/ffmpeg-amd64-check/ffmpeg | grep -A 3 "LC_BUILD_VERSION" || true
-          echo "FFMPEG_AMD64_VERIFY_OK"
+          if [[ "$host_arch" == "x86_64" ]]; then
+            /tmp/ffmpeg-amd64-check/ffmpeg -hide_banner -version | head -n 5
+            /tmp/ffmpeg-amd64-check/ffmpeg -hide_banner -encoders | grep -E "h264_videotoolbox|libx264|libopus"
+            /tmp/ffmpeg-amd64-check/ffmpeg -hide_banner -loglevel warning -f lavfi -i testsrc2=size=1280x720:rate=30 -t 0.5 -vf format=nv12,setsar=1 -an -c:v h264_videotoolbox -profile:v high -bf 0 -g 180 -b:v 5000k -maxrate 5000k -bufsize 2500k -fps_mode passthrough -level:v 4.2 -realtime 1 -allow_sw 1 -flush_packets 1 -rtpflags skip_rtcp -payload_type 96 -f rtp "rtp://127.0.0.1:59991?pkt_size=1150" >/dev/null
+            echo "VIDEOTOOLBOX_AMD64_SMOKE_OK"
+          fi
+          echo "FFMPEG_VERIFY_OK"
           rm -rf /tmp/ffmpeg-macos-amd64.zip /tmp/ffmpeg-amd64-check
 
       - name: Import the selected macOS signing identity
