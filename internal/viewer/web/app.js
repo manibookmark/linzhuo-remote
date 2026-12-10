@@ -1,5 +1,5 @@
 import { timeoutSignal } from "./compat.js";
-import { connectionProblem, pairingEndpoint, waitForIce } from "./connection-status.js";
+import { connectionProblem, pairingEndpoint, pairingFingerprint, reconnectDevice, waitForIce } from "./connection-status.js";
 import { displayDeviceName, onAliasesChange } from "./aliases.js";
 import { connectDiscoveredDevice, desktopKey, initializeDesktop, rememberOwnerLink, setViewerActive } from "./host.js";
 import { logClient } from "./logs.js";
@@ -82,7 +82,7 @@ const PRESET_SHORT = {
 const RECONNECT_KEY = "linzhuo.autoReconnect.v1";
 const sessions = new Map(); // key -> session
 let active = null; // currently visible remote session (null = home device list)
-let pendingReconnects = loadSavedReconnects(); // [{ name, ip, mac, oldDeviceId, preset, wasActive, waitForNewId, expiresAt, trying }]
+let pendingReconnects = loadSavedReconnects();
 let switchShortcuts = loadSwitchShortcuts();
 let switchToastTimer = 0;
 let captured = false;
@@ -136,20 +136,6 @@ const fullscreen = makeFullscreen({
   onError: (message) => showStatus(message, Boolean(active?.hasFrame)),
 });
 
-function extractIP(addressOrInvite) {
-  if (!addressOrInvite) {
-    return "";
-  }
-  try {
-    if (addressOrInvite.includes("://")) {
-      return new URL(addressOrInvite).hostname || "";
-    }
-  } catch {
-    // Fall through to host:port parsing.
-  }
-  return String(addressOrInvite).split(":")[0] || "";
-}
-
 function loadSavedReconnects() {
   try {
     const raw = localStorage.getItem(RECONNECT_KEY);
@@ -188,19 +174,13 @@ function saveSessionsForAutoReconnect() {
   const now = Date.now();
   const expiresAt = now + 180_000;
   for (const session of sessions.values()) {
-    const ip = extractIP(session.address || session.invite);
-    const existing = pendingReconnects.find((r) =>
-      (session.mac && r.mac && r.mac.toLowerCase() === session.mac.toLowerCase()) ||
-      (ip && r.ip === ip && r.name === session.name)
-    );
+    if (!session.fingerprint) continue;
+    const existing = pendingReconnects.find((r) => (r.fingerprint || r.oldDeviceId) === session.fingerprint);
     const record = {
       name: session.name,
-      ip,
-      mac: session.mac || "",
-      oldDeviceId: session.deviceId || "",
+      fingerprint: session.fingerprint,
       preset: session.preset || presetField.value,
       wasActive: active === session,
-      waitForNewId: false,
       expiresAt,
       trying: false,
     };
@@ -218,24 +198,25 @@ function saveSessionsForAutoReconnect() {
 
 function queueHostUpdatingReconnect(session, nextVersion, customMessage) {
   session.updating = true;
-  const ip = extractIP(session.address || session.invite);
   const label = nextVersion ? `v${nextVersion}` : "新版本";
-  const notice = customMessage || `${session.name} 正在安装 ${label} 并自动重启，完成后将自动重连…`;
+  const routed = [session.viewerLink, session.hostLink].some((link) => link === "vpn" || link === "routed");
+  const canReconnect = session.fingerprint && !routed;
+  const notice = canReconnect
+    ? customMessage || `${session.name} 正在安装 ${label} 并自动重启，重启后将尝试自动重连…`
+    : `${session.name} 正在安装 ${label}，请在重启后重新连接。`;
   session.updatingNotice = notice;
   logClient("update", `host-updating received version=${nextVersion || "?"} msg=${customMessage || ""}`, session.name);
   showSwitchToast(notice, false);
   showError(notice);
 
+  if (!canReconnect) return;
   const expiresAt = Date.now() + 120_000;
-  const existing = pendingReconnects.find((r) => r.oldDeviceId && r.oldDeviceId === session.deviceId);
+  const existing = pendingReconnects.find((r) => (r.fingerprint || r.oldDeviceId) === session.fingerprint);
   const record = {
     name: session.name,
-    ip,
-    mac: session.mac || "",
-    oldDeviceId: session.deviceId || "",
+    fingerprint: session.fingerprint,
     preset: session.preset || presetField.value,
     wasActive: active === session,
-    waitForNewId: true,
     expiresAt,
     trying: false,
   };
@@ -245,32 +226,6 @@ function queueHostUpdatingReconnect(session, nextVersion, customMessage) {
     pendingReconnects.push(record);
   }
   persistPendingReconnects();
-}
-
-function matchPendingDevice(entry, deviceList) {
-  const entryMac = (entry.mac || "").toLowerCase();
-  const candidates = deviceList.filter((dev) => {
-    if (sessions.has(dev.id)) {
-      return false;
-    }
-    if (entry.waitForNewId && entry.oldDeviceId && dev.id === entry.oldDeviceId) {
-      return false;
-    }
-    return true;
-  });
-  if (entryMac) {
-    const byMac = candidates.find((dev) => (dev.mac || "").toLowerCase() === entryMac);
-    if (byMac) {
-      return byMac;
-    }
-  }
-  if (entry.ip) {
-    const byIpAndName = candidates.find((dev) => extractIP(dev.address) === entry.ip && dev.name === entry.name);
-    if (byIpAndName) {
-      return byIpAndName;
-    }
-  }
-  return candidates.find((dev) => dev.name === entry.name) || null;
 }
 
 function processPendingReconnects(discovered) {
@@ -288,8 +243,8 @@ function processPendingReconnects(discovered) {
     if (entry.trying) {
       continue;
     }
-    const dev = matchPendingDevice(entry, discovered);
-    if (!dev) {
+    const dev = reconnectDevice(entry, discovered);
+    if (!dev || sessions.has(dev.id)) {
       continue;
     }
     entry.trying = true;
@@ -1242,6 +1197,10 @@ function linkLabel(link) {
       return "有线";
     case "virtual":
       return "虚拟网卡";
+    case "vpn":
+      return "私有组网";
+    case "routed":
+      return "跨网段";
     default:
       return "";
   }
@@ -1293,7 +1252,8 @@ async function connect(invite, preset, meta = {}) {
   if (!globalThis.RTCPeerConnection) {
     throw new Error("此浏览器无法使用 WebRTC，请用最新版 Chrome、Edge 或 Safari 打开");
   }
-  const key = meta.deviceId || invite;
+  const fingerprint = pairingFingerprint(invite);
+  const key = meta.deviceId || fingerprint || invite;
   if (sessions.has(key)) {
     activateSession(sessions.get(key));
     return;
@@ -1314,6 +1274,7 @@ async function connect(invite, preset, meta = {}) {
   const session = {
     key,
     deviceId: meta.deviceId || "",
+    fingerprint,
     mac: meta.mac || "",
     address: meta.address || "",
     preset: normalizePresetKey(preset),
@@ -1740,19 +1701,49 @@ function sendRemoteKey(channel, code, down) {
   return false;
 }
 
-form.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const invite = inviteField.value.trim();
-  try {
-    const url = new URL(invite);
-    if (url.protocol !== "lanremote:") {
-      throw new Error();
-    }
-  } catch {
-    showError("请粘贴被控电脑显示的完整配对链接");
+const manualAddressOptions = document.querySelector("#pairing-address-options");
+const manualConnectError = document.querySelector("#manual-connect-error");
+const supportsAddressOverride = !window.linzhuoPhoneHost && !new URLSearchParams(location.hash.slice(1)).has("harmony");
+if (manualAddressOptions && supportsAddressOverride) {
+  manualAddressOptions.hidden = false;
+}
+
+function showManualError(message = "") {
+  if (!manualConnectError) {
+    showError(message);
     return;
   }
-  void connect(invite, presetField.value, { ownerLink: true }).catch((error) => showError(error.message));
+  manualConnectError.textContent = message;
+  manualConnectError.hidden = !message;
+}
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  showManualError();
+  let invite = inviteField.value.trim();
+  if (!invite.startsWith("lanremote://")) {
+    showManualError("请粘贴被控电脑显示的完整配对链接");
+    return;
+  }
+  const address = manualAddressOptions?.open ? document.querySelector("#pairing-address").value.trim() : "";
+  try {
+    if (supportsAddressOverride) {
+      const response = await fetch("/api/pairing/address", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: timeoutSignal(5000),
+        body: JSON.stringify({ invite, address }),
+      });
+      const result = await response.json();
+      if (!response.ok || typeof result.invite !== "string") {
+        throw new Error(result.error || "无法使用这个地址连接");
+      }
+      invite = result.invite;
+    }
+    await connect(invite, presetField.value, { ownerLink: true });
+  } catch (error) {
+    showManualError(error.message);
+  }
 });
 
 new ResizeObserver(sizePicture).observe(screen);

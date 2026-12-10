@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -240,7 +239,7 @@ func forwardServiceRename(ctx context.Context, inviteStr, custom string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+inv.Address.String()+"/rename", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+inv.Authority()+"/rename", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -248,7 +247,7 @@ func forwardServiceRename(ctx context.Context, inviteStr, custom string) error {
 	req.Header.Set("Authorization", "Bearer "+inv.Token)
 	client := &http.Client{
 		Transport: &http.Transport{
-			DialContext:         (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
+			DialContext:         inv.DialContext,
 			TLSClientConfig:     inv.TLSConfig(),
 			TLSHandshakeTimeout: 2 * time.Second,
 			DisableKeepAlives:   true,
@@ -286,7 +285,11 @@ func (h *host) rename(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !source.IsLoopback() && source != h.invite.Address.Addr() {
+	local := requestLocalAddress(r)
+	if !local.IsValid() {
+		local = h.invite.Address
+	}
+	if !source.IsLoopback() && source != local.Addr() {
 		signaling.Error(w, http.StatusForbidden, "只允许本机修改设备名称")
 		return
 	}

@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -465,7 +464,7 @@ func PeerInvite(address, fingerprintHex string) (pairing.Invite, error) {
 func FetchPeerLogs(ctx context.Context, peer pairing.Invite, mode string, lines int) (NodeReport, error) {
 	mode = NormalizeMode(mode)
 	lines = NormalizeLimit(lines)
-	endpoint := "https://" + peer.Address.String() + "/logs?mode=" + url.QueryEscape(mode) + "&lines=" + strconv.Itoa(lines)
+	endpoint := "https://" + peer.Authority() + "/logs?mode=" + url.QueryEscape(mode) + "&lines=" + strconv.Itoa(lines)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return NodeReport{}, err
@@ -474,7 +473,7 @@ func FetchPeerLogs(ctx context.Context, peer pairing.Invite, mode string, lines 
 		req.Header.Set("Authorization", "Bearer "+peer.Token)
 	}
 	transport := &http.Transport{
-		DialContext:         (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
+		DialContext:         peer.DialContext,
 		TLSClientConfig:     peer.TLSConfig(),
 		TLSHandshakeTimeout: 3 * time.Second,
 		DisableKeepAlives:   true,
@@ -489,7 +488,7 @@ func FetchPeerLogs(ctx context.Context, peer pairing.Invite, mode string, lines 
 		if errors.Is(err, pairing.ErrFingerprint) {
 			return NodeReport{}, errors.New("设备证书指纹已变化，请刷新设备列表后重试")
 		}
-		return NodeReport{}, fmt.Errorf("无法拉取 %s 的日志：%w", peer.Address, err)
+		return NodeReport{}, fmt.Errorf("无法拉取 %s 的日志：%w", peer.Authority(), err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {

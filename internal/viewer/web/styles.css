@@ -1432,6 +1432,12 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
   pointer-events: none;
 }
 .toast-top-left { inset: 54px auto auto 14px; }
+.toast-top-right {
+  inset: 54px 14px auto auto;
+  max-width: min(360px, calc(100% - 28px));
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
 .toast-bottom-left { inset: auto auto 14px 14px; pointer-events: auto; }
 .toast-feedback[data-error="true"],
 #audio-feedback { color: #ffbbc3; }
@@ -1951,4 +1957,22 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
 @media (max-width: 560px) {
   .local-bar, .stage-body, .workspace-footer { padding-inline: 14px; }
   .hud-shortcuts { display: none; }
+}
+
+.network-options {
+  margin-block: 10px;
+}
+
+.network-options label,
+label.network-options {
+  display: block;
+}
+
+.network-options select {
+  max-width: 100%;
+}
+
+.network-options summary {
+  cursor: pointer;
+  margin-bottom: 6px;
 }

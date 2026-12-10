@@ -112,6 +112,7 @@ type adaptSample struct {
 	targetFPS     int     // currently configured target FPS
 	rttMs         int     // viewer-reported WebRTC RTT in ms (-1 if unknown)
 	decMs         int     // viewer-reported average decode time per frame in ms (-1 if unknown)
+	viewerFPS     int     // viewer-reported decoded frames per second (0 if unavailable)
 	viewerDropped bool    // viewer framesDropped incremented in this window
 	stalled       bool    // viewer freezeCount incremented in this window
 	allowPerf     bool    // true in auto mode: allow automatic FPS/resolution downscaling
@@ -195,16 +196,22 @@ func (c *bitrateController) observeSample(s adaptSample) (bitrateLevel, perfLeve
 		c.cleanSince = s.now
 	}
 
-	// Compute / decode dimension (auto mode only).
-	var hostOverload, viewerOverload bool
+	// Compute / decode dimension (auto mode or manual high-res FPS guard).
+	var hostOverload, viewerOverload, decoderBehind bool
 	if s.allowPerf && s.maxPerf > 0 {
 		// Damage-driven desktops send only a few frames per second when idle.
 		// Use FPS as a load signal only while the screen generates active traffic.
 		activeCapture := !lowTraffic && s.targetFPS >= 30 && s.actualFPS > 0
 		hostOverload = activeCapture && s.actualFPS < float64(s.targetFPS)*0.62
+		// Decode time is an average of completed frames, so it can understate
+		// pressure. Compare receiver throughput with actual transmitted FPS,
+		// and require both decoder load and a healthy transport.
+		decoderBehind = activeCapture && s.viewerFPS > 0 &&
+			float64(s.viewerFPS) < s.actualFPS*0.75 && s.decMs >= (700+s.targetFPS-1)/s.targetFPS &&
+			s.loss < 0.01 && s.rttMs >= 0 && s.rttMs < 65
 		viewerOverload = (s.targetFPS >= 45 && s.decMs >= 18) ||
 			(s.targetFPS > 0 && s.targetFPS < 45 && s.decMs >= 38) ||
-			(s.viewerDropped && s.loss < 0.01)
+			(s.viewerDropped && s.loss < 0.01) || decoderBehind
 		if hostOverload || viewerOverload {
 			c.perfBadWindows++
 			c.perfCleanSince = s.now
@@ -254,6 +261,9 @@ func (c *bitrateController) observeSample(s adaptSample) (bitrateLevel, perfLeve
 		c.lastChange, c.perfCleanSince, c.warmupEnd = s.now, s.now, s.now.Add(8*time.Second)
 		if hostOverload {
 			return c.level, c.perfLevel, fmt.Sprintf("被控端编码帧率不足 %.0f/%d fps", s.actualFPS, s.targetFPS), true
+		}
+		if decoderBehind {
+			return c.level, c.perfLevel, fmt.Sprintf("主控端解码帧率不足 %d/%.0f fps", s.viewerFPS, s.actualFPS), true
 		}
 		if s.decMs >= 18 {
 			return c.level, c.perfLevel, fmt.Sprintf("主控端解码耗时较高 %dms", s.decMs), true
@@ -349,6 +359,17 @@ func isBitrateOnlyChange(current, next capture.Config) bool {
 		return false
 	}
 	current.BitrateKbps = next.BitrateKbps
+	return current == next
+}
+
+func isFrameRateOnlyChange(current, next capture.Config) bool {
+	if current.FPS == next.FPS {
+		return false
+	}
+	current.FPS = next.FPS
+	// The native encoder negotiates the profile at session startup and handles
+	// the lower frame rate without switching the H.264 level.
+	current.H264Level = next.H264Level
 	return current == next
 }
 

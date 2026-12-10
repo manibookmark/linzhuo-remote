@@ -37,7 +37,7 @@ func uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := http.MaxBytesReader(w, r.Body, transfer.MaxFileBytes)
-	request, err := http.NewRequestWithContext(r.Context(), http.MethodPost, "https://"+invite.Address.String()+transfer.UploadPath, body)
+	request, err := http.NewRequestWithContext(r.Context(), http.MethodPost, "https://"+invite.Authority()+transfer.UploadPath, body)
 	if err != nil {
 		signaling.Error(w, http.StatusBadRequest, "被控端地址无效")
 		return

@@ -23,44 +23,57 @@ type Invite struct {
 	Address     netip.AddrPort
 	Token       string
 	Fingerprint [sha256.Size]byte
+	hostname    string
+	port        uint16
 }
 
 var ErrFingerprint = errors.New("被控端证书与配对链接不符，请从被控端重新复制链接")
 
 func New(address netip.AddrPort) (Invite, tls.Certificate, error) {
-	var invite Invite
+	cert, err := newCertificate(address, 1)
+	if err != nil {
+		return Invite{}, tls.Certificate{}, err
+	}
+	invite, err := newInvite(address, cert)
+	return invite, cert, err
+}
+
+func newCertificate(address netip.AddrPort, years int) (tls.Certificate, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return invite, tls.Certificate{}, err
+		return tls.Certificate{}, err
 	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
-		return invite, tls.Certificate{}, err
+		return tls.Certificate{}, err
 	}
 	now := time.Now()
 	template := &x509.Certificate{
 		SerialNumber: serial.Add(serial, big.NewInt(1)),
 		NotBefore:    now.Add(-time.Hour),
-		NotAfter:     now.AddDate(1, 0, 0),
+		NotAfter:     now.AddDate(years, 0, 0),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		IPAddresses:  []net.IP{net.IP(address.Addr().AsSlice())},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
-		return invite, tls.Certificate{}, err
+		return tls.Certificate{}, err
 	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
+}
+
+func newInvite(address netip.AddrPort, cert tls.Certificate) (Invite, error) {
 	token := make([]byte, 32)
 	if _, err := rand.Read(token); err != nil {
-		return invite, tls.Certificate{}, err
+		return Invite{}, err
 	}
-	invite = Invite{Address: address, Token: base64.RawURLEncoding.EncodeToString(token), Fingerprint: sha256.Sum256(der)}
-	return invite, tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
+	return Invite{Address: address, Token: base64.RawURLEncoding.EncodeToString(token), Fingerprint: sha256.Sum256(cert.Certificate[0])}, nil
 }
 
 func (i Invite) String() string {
 	query := url.Values{"fp": {hex.EncodeToString(i.Fingerprint[:])}, "token": {i.Token}}
-	return (&url.URL{Scheme: "lanremote", Host: i.Address.String(), RawQuery: query.Encode()}).String()
+	return (&url.URL{Scheme: "lanremote", Host: i.endpoint(), RawQuery: query.Encode()}).String()
 }
 
 func Parse(raw string) (Invite, error) {
@@ -70,9 +83,9 @@ func Parse(raw string) (Invite, error) {
 	if err != nil || parsed.Scheme != "lanremote" || parsed.User != nil || parsed.Path != "" || parsed.Fragment != "" {
 		return invite, malformed
 	}
-	address, err := netip.ParseAddrPort(parsed.Host)
-	if err != nil || address.Port() == 0 || !IsLocal(address.Addr()) {
-		return invite, errors.New("配对链接需要包含有效的局域网 IPv4 地址和端口")
+	invite, err = invite.WithEndpoint(parsed.Host)
+	if err != nil {
+		return invite, err
 	}
 	query, err := url.ParseQuery(parsed.RawQuery)
 	if err != nil || len(query) != 2 || len(query["fp"]) != 1 || len(query["token"]) != 1 {
@@ -87,7 +100,6 @@ func Parse(raw string) (Invite, error) {
 	if err != nil || len(decoded) != 32 {
 		return invite, malformed
 	}
-	invite.Address = address
 	invite.Token = token
 	copy(invite.Fingerprint[:], fingerprint)
 	return invite, nil
@@ -112,8 +124,4 @@ func (i Invite) TLSConfig() *tls.Config {
 			return ErrFingerprint
 		},
 	}
-}
-
-func IsLocal(ip netip.Addr) bool {
-	return ip.Is4() && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast())
 }

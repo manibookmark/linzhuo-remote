@@ -45,7 +45,9 @@ func run(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "host":
 		flags := flag.NewFlagSet("host", flag.ContinueOnError)
-		listen := flags.String("listen", "", "局域网 IPv4 和端口。只有一个局域网地址时，自动选用该地址和 48731 端口")
+		listen := flags.String("listen", "", "私有 IPv4 或 IPv6 与端口。地址明确时自动选择，默认端口 48731")
+		scope := flags.String("scope", string(pairing.ScopePrivate), "被控网络范围：private（默认，含私有局域网与组网）、lan（仅直连局域网）或 custom（自定义网段）")
+		allowCIDRs := flags.String("allow-cidr", "", "自定义允许连接的私有/组网 CIDR 网段（逗号分隔，仅 --scope=custom 时使用）")
 		ffmpeg := flags.String("ffmpeg", "ffmpeg", "FFmpeg 可执行文件路径")
 		encoder := flags.String("encoder", "auto", "视频编码器，默认优先探测硬件编码")
 		if err := flags.Parse(args[1:]); err != nil {
@@ -54,13 +56,32 @@ func run(ctx context.Context, args []string) error {
 		if flags.NArg() != 0 {
 			return errors.New("host 收到了额外参数，请运行 linzhuo host --help")
 		}
+		var cidrs []netip.Prefix
+		netScope := pairing.NetworkScope(strings.TrimSpace(*scope))
+		if netScope == pairing.ScopeCustom {
+			var err error
+			cidrs, err = pairing.ParseCIDRs(*allowCIDRs)
+			if err != nil {
+				return err
+			}
+			if len(cidrs) == 0 {
+				return errors.New("--scope=custom 需要通过 --allow-cidr 指定至少一个私有/组网 CIDR 网段")
+			}
+		}
 		address, err := hostAddress(*listen)
 		if err != nil {
 			return err
 		}
 		sink := diag.CaptureWriter(os.Stderr)
 		slog.SetDefault(slog.New(slog.NewTextHandler(sink, &slog.HandlerOptions{Level: slog.LevelInfo})))
-		return host.Serve(ctx, host.Options{Listen: address, FFmpeg: *ffmpeg, Encoder: *encoder}, os.Stdout, log.New(sink, "", log.LstdFlags))
+		return host.Serve(ctx, host.Options{
+			Listen:         address,
+			MultiInterface: *listen == "",
+			NetworkScope:   netScope,
+			AllowedCIDRs:   cidrs,
+			FFmpeg:         *ffmpeg,
+			Encoder:        *encoder,
+		}, os.Stdout, log.New(sink, "", log.LstdFlags))
 	case "view":
 		flags := flag.NewFlagSet("view", flag.ContinueOnError)
 		port := flags.Uint("port", 0, "本机主控页面端口，默认自动选择")
@@ -353,13 +374,13 @@ func hostAddress(listen string) (netip.AddrPort, error) {
 	if listen != "" {
 		addr, err := netip.ParseAddrPort(listen)
 		if err != nil || !pairing.IsLocal(addr.Addr()) {
-			return netip.AddrPort{}, errors.New("--listen 需要局域网 IPv4 和端口，例如 192.168.1.20:48731")
+			return netip.AddrPort{}, errors.New("--listen 需要私有 IPv4 或 IPv6 与端口，例如 192.168.1.20:48731 或 [fd00::20]:48731")
 		}
 		return addr, nil
 	}
 	candidates := netinfo.Interfaces()
 	if len(candidates) == 0 {
-		return netip.AddrPort{}, errors.New("未找到局域网 IPv4，请确认有线或 Wi-Fi 已连接，或用 --listen 指定地址")
+		return netip.AddrPort{}, errors.New("未找到私有网络地址，请检查网线、Wi-Fi 或私有组网，或用 --listen 指定地址")
 	}
 	choice, ok := netinfo.Preferred(context.Background())
 	if ok {

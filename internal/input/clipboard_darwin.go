@@ -5,7 +5,6 @@ package input
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,7 +14,6 @@ import (
 const (
 	macClipboardRetry    = 15 * time.Millisecond
 	macClipboardCopyWait = 700 * time.Millisecond
-	macMaxClipboardFiles = 20
 	macKeyC              = uint16(0x08)
 	macKeyV              = uint16(0x09)
 )
@@ -244,9 +242,6 @@ func validateMacClipboardPaths(paths []string) ([]string, error) {
 	if len(paths) == 0 {
 		return nil, errors.New("没有可写入剪贴板的文件")
 	}
-	if len(paths) > macMaxClipboardFiles {
-		return nil, fmt.Errorf("一次最多跨设备粘贴 %d 个文件", macMaxClipboardFiles)
-	}
 	out := make([]string, 0, len(paths))
 	for _, raw := range paths {
 		clean := filepath.Clean(raw)
@@ -278,9 +273,6 @@ func filterMacClipboardFiles(raw []string, err error) ([]string, error) {
 		}
 		if info.Mode().IsRegular() {
 			files = append(files, path)
-			if len(files) > macMaxClipboardFiles {
-				return nil, fmt.Errorf("一次最多跨设备粘贴 %d 个文件", macMaxClipboardFiles)
-			}
 		}
 	}
 	if len(files) == 0 && sawFolder {

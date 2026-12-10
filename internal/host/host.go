@@ -40,6 +40,11 @@ type Options struct {
 	FFmpeg  string
 	Encoder string
 
+	MultiInterface bool
+	NetworkScope   pairing.NetworkScope
+	AllowedCIDRs   []netip.Prefix
+
+	identityPath    string
 	approvals       bool
 	confirmRequests bool // Linux requires local consent for unrecognized controllers.
 	remembered      rememberedDevices
@@ -65,16 +70,17 @@ type inputDevice interface {
 type captureFunc func(context.Context, capture.Config, func([]byte) error) error
 
 type host struct {
-	ctx     context.Context
-	api     *webrtc.API
-	invite  pairing.Invite
-	options Options
-	input   inputDevice
-	capture captureFunc
-	audio   audioCaptureFunc
-	logger  *log.Logger
-	link    netinfo.Link
-	rtx     *rtxSeqFactory
+	ctx       context.Context
+	api       *webrtc.API
+	invite    pairing.Invite
+	options   Options
+	input     inputDevice
+	capture   captureFunc
+	audio     audioCaptureFunc
+	logger    *log.Logger
+	link      netinfo.Link
+	rtx       *rtxSeqFactory
+	listeners *networkListeners
 	// routeAudio prepares host speakers and the virtual mic for a session and
 	// returns a function that restores them; nil when audio is simulated.
 	routeAudio func() func()
@@ -102,24 +108,28 @@ func Serve(ctx context.Context, options Options, output io.Writer, logger *log.L
 	}
 	defer device.Close()
 	options.restrictedHost = runtime.GOOS == "linux"
-	return serve(ctx, options, device, stream, logger, func(invite pairing.Invite, _ *host) {
-		fmt.Fprintf(output, "被控端已启动 %s（TCP 和 UDP）\n把下面的配对链接发给自己的主控设备。关闭被控端会使链接失效。\n\n%s\n\n按 Ctrl+C 停止远控。\n", invite.Address, invite)
+	return serve(ctx, options, device, stream, logger, func(invite pairing.Invite, h *host) {
+		fmt.Fprintf(output, "被控端已启动 %s（TCP 和 UDP）\n把可达地址对应的配对链接发给自己的主控设备。关闭被控端会使链接失效。\n\n", invite.Address)
+		for _, link := range h.pairingInvites() {
+			fmt.Fprintln(output, link)
+		}
+		fmt.Fprint(output, "\n按 Ctrl+C 停止远控。\n")
 	})
 }
 
 func serve(ctx context.Context, options Options, device inputDevice, runCapture captureFunc, logger *log.Logger, ready func(pairing.Invite, *host)) error {
-	if !pairing.IsLocal(options.Listen.Addr()) {
-		return errors.New("只能监听具体的局域网 IPv4 地址")
-	}
-	listener, udp, err := listenPair(options.Listen)
+	listeners, err := listenNetworks(options)
 	if err != nil {
 		return err
 	}
-	defer listener.Close()
-	address := listener.Addr().(*net.TCPAddr).AddrPort()
-	mux := webrtc.NewICEUDPMux(nil, udp)
-	defer mux.Close()
+	defer listeners.Close()
+	address := listeners.primary.local
 	createPairing := pairing.New
+	if options.identityPath != "" {
+		createPairing = func(address netip.AddrPort) (pairing.Invite, tls.Certificate, error) {
+			return pairing.LoadIdentity(address, options.identityPath)
+		}
+	}
 	if options.serviceMode {
 		options.requireInvite = true
 		createPairing = getServicePairing
@@ -130,15 +140,10 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 	}
 
 	settings := webrtc.SettingEngine{}
-	settings.SetICEUDPMux(mux)
-	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	settings.SetICEUDPMux(listeners)
+	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
 	settings.SetIncludeLoopbackCandidate(address.Addr().IsLoopback())
-	settings.SetIPFilter(func(ip net.IP) bool { return ip.Equal(net.IP(address.Addr().AsSlice())) })
-	settings.SetRemoteIPFilter(func(ip net.IP) bool {
-		addr, ok := netip.AddrFromSlice(ip)
-		addr = addr.Unmap()
-		return ok && pairing.IsLocal(addr) && addr.IsLoopback() == address.Addr().IsLoopback()
-	})
+	settings.SetRemoteIPFilter(listeners.allowsPeer)
 	// Pion uses disconnected + failed as the initial connectivity-check
 	// deadline, starting during answer generation. Allow gathering time as
 	// well as the viewer's 25-second ICE stage. Established sessions still
@@ -195,7 +200,7 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 			webrtc.WithSettingEngine(settings),
 		),
 		invite: invite, options: options, input: device, capture: runCapture, logger: logger,
-		link: netinfo.LinkOf(address.Addr()), rtx: rtxFactory, deviceName: options.deviceName,
+		link: netinfo.LinkOf(address.Addr()), rtx: rtxFactory, listeners: listeners, deviceName: options.deviceName,
 	}
 	h.audio = options.audio
 	h.routeAudio = options.routing
@@ -222,9 +227,11 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 		routes.HandleFunc("GET "+FileInboxPath, h.fileInbox)
 		routes.HandleFunc("GET "+FileDownloadPath, h.fileDownload)
 		routes.HandleFunc("POST "+ClipboardUploadPath, h.clipboardUpload)
+		routes.HandleFunc("DELETE "+ClipboardUploadPath, h.clipboardDiscardBatch)
 		routes.HandleFunc("GET "+ClipboardDownloadPath, h.clipboardDownload)
+		routes.HandleFunc("GET "+ClipboardManifestPath, h.clipboardManifest)
 	}
-	server := signaling.Server(routes)
+	server := signaling.Server(listeners.requirePeer(routes))
 	if options.approvals || options.confirmRequests {
 		server.WriteTimeout = 30 * time.Second
 	}
@@ -232,10 +239,12 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 	if runtime.GOOS == "linux" && options.confirmRequests && !options.requireInvite {
 		server.TLSConfig.ClientAuth = tls.RequestClientCert
 	}
+	listenersDone := listeners.follow(ctx, server, logger)
 	shutdownDone := make(chan struct{})
 	go func() {
 		defer close(shutdownDone)
 		<-ctx.Done()
+		<-listenersDone
 		shutdownCtx, stop := context.WithTimeout(context.Background(), 3*time.Second)
 		defer stop()
 		if err := server.Shutdown(shutdownCtx); err != nil {
@@ -243,7 +252,7 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 		}
 	}()
 	ready(invite, h)
-	err = server.ServeTLS(listener, "", "")
+	err = server.ServeTLS(listeners.primary.tcp, "", "")
 	cancel()
 	<-shutdownDone
 	h.mu.Lock()
@@ -260,13 +269,17 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 
 func listenPair(requested netip.AddrPort) (*net.TCPListener, *net.UDPConn, error) {
 	var lastErr error
+	tcpNetwork, udpNetwork := "tcp4", "udp4"
+	if requested.Addr().Is6() {
+		tcpNetwork, udpNetwork = "tcp6", "udp6"
+	}
 	for range 5 {
-		listener, err := net.ListenTCP("tcp4", net.TCPAddrFromAddrPort(requested))
+		listener, err := net.ListenTCP(tcpNetwork, net.TCPAddrFromAddrPort(requested))
 		if err != nil {
 			return nil, nil, fmt.Errorf("无法监听 TCP：%w", err)
 		}
 		address := listener.Addr().(*net.TCPAddr).AddrPort()
-		udp, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(address))
+		udp, err := net.ListenUDP(udpNetwork, net.UDPAddrFromAddrPort(address))
 		if err == nil {
 			// Windows defaults to 64 KiB UDP socket buffers, which overflows on a
 			// single 1080p/1440p IDR keyframe burst over Wi-Fi.
@@ -284,6 +297,9 @@ func listenPair(requested netip.AddrPort) (*net.TCPListener, *net.UDPConn, error
 }
 
 func localRequester(w http.ResponseWriter, r *http.Request) (netip.Addr, bool) {
+	if peer, ok := r.Context().Value(admittedPeerKey{}).(netip.Addr); ok {
+		return peer, true
+	}
 	remote, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil || !pairing.IsLocal(remote.Addr().Unmap()) {
 		signaling.Error(w, http.StatusForbidden, "被控端仅接受局域网连接")
@@ -343,7 +359,8 @@ func (h *host) connect(w http.ResponseWriter, r *http.Request) {
 		signaling.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	config, err := h.profile(request.Preset)
+	link := netinfo.PeerLink(requestLocalAddress(r).Addr(), source)
+	config, err := h.profileForLink(request.Preset, link)
 	if err != nil || request.Offer.Type != webrtc.SDPTypeOffer || request.Offer.SDP == "" {
 		if h.logger != nil {
 			h.logger.Printf("[host] /connect 参数无效 (%s): preset=%q sdpType=%q err=%v", source, request.Preset, request.Offer.Type, err)
@@ -356,9 +373,7 @@ func (h *host) connect(w http.ResponseWriter, r *http.Request) {
 	s := &session{host: h, id: rand.Text(), ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		connected: make(chan struct{}), control: make(chan *webrtc.DataChannel, 1), bgWake: make(chan struct{}, 1),
 		keyFrameReq: make(chan struct{}, 1),
-		source: source, token: token, preset: request.Preset, viewerW: viewerW, viewerH: viewerH}
-	s.viewerRTTMs.Store(-1)
-	s.viewerDecMs.Store(-1)
+		source: source, token: token, preset: request.Preset, viewerW: viewerW, viewerH: viewerH, link: link}
 	h.mu.Lock()
 	if h.ctx.Err() != nil {
 		h.mu.Unlock()
@@ -454,6 +469,10 @@ func parseScreenHeader(raw string) (int, int) {
 }
 
 func (h *host) profile(preset string) (capture.Config, error) {
+	return h.profileForLink(preset, h.link)
+}
+
+func (h *host) profileForLink(preset string, link netinfo.Link) (capture.Config, error) {
 	config := capture.Config{FFmpeg: h.options.FFmpeg, Encoder: h.options.Encoder}
 	switch preset {
 	case "auto", "auto-wifi":
@@ -463,26 +482,26 @@ func (h *host) profile(preset string) (capture.Config, error) {
 		}
 		dispW, dispH, gpu := capture.PrimaryDisplayInfo()
 		diagInfo := capture.DesktopDiagnostics()
-		chosen := chooseAutoProfile(h.link, viewerLink, dispW, dispH, gpu)
+		chosen := chooseAutoProfile(link, viewerLink, dispW, dispH, gpu)
 		chosen.FFmpeg = h.options.FFmpeg
 		chosen.Encoder = h.options.Encoder
 		if h.logger != nil {
 			h.logger.Printf("[auto-quality] host=%s viewer=%s display=%dx%d gpu=%q adapters=%q -> %dx%d@%dfps %dkbps L%d",
-				h.link, viewerLink, dispW, dispH, gpu, strings.Join(diagInfo.Adapters, ","), chosen.Width, chosen.Height, chosen.FPS, chosen.BitrateKbps, chosen.H264Level)
+				link, viewerLink, dispW, dispH, gpu, strings.Join(diagInfo.Adapters, ","), chosen.Width, chosen.Height, chosen.FPS, chosen.BitrateKbps, chosen.H264Level)
 		}
 		return chosen, nil
 	case "quality":
-		if h.link == netinfo.WiFi {
-			// Over Wi-Fi, native 4K@45fps (22.2ms frame budget, exact 2000 ticks
-			// on the 90kHz RTP clock) feels markedly smoother than 30fps while
-			// staying comfortably within hardware 4K encode and software FFmpeg
+		if link == netinfo.WiFi || link == netinfo.Overlay || link == netinfo.Routed {
+			// Over Wi-Fi / overlay / routed paths, native 4K@45fps (22.2ms frame budget,
+			// exact 2000 ticks on the 90kHz RTP clock) feels markedly smoother than 30fps
+			// while staying comfortably within hardware 4K encode and software FFmpeg
 			// 4K decode budgets; the 4K perf guard still steps to 30fps if needed.
 			config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 3840, 2160, 45, 12000, 52
 		} else {
 			config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 3840, 2160, 60, 14000, 52
 		}
 	case "qhd":
-		if h.link == netinfo.WiFi {
+		if link == netinfo.WiFi || link == netinfo.Overlay || link == netinfo.Routed {
 			config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 2560, 1600, 60, 10000, 52
 		} else {
 			config.Width, config.Height, config.FPS, config.BitrateKbps, config.H264Level = 2560, 1600, 60, 12000, 52
@@ -505,6 +524,12 @@ func (h *host) profile(preset string) (capture.Config, error) {
 // completely (zero-copy ddagrab -> h264_nvenc) while VBR-CQ keeps desktop
 // bandwidth around 1-3 Mbps.
 func chooseAutoProfile(hostLink, viewerLink netinfo.Link, dispW, dispH int, gpuVendor string) capture.Config {
+	if hostLink == netinfo.Overlay || hostLink == netinfo.Routed || viewerLink == netinfo.Overlay || viewerLink == netinfo.Routed {
+		if gpuVendor == "software" {
+			return capture.Config{Width: 1280, Height: 720, FPS: 30, BitrateKbps: 2500, H264Level: 31}
+		}
+		return capture.Config{Width: 1920, Height: 1080, FPS: 60, BitrateKbps: 4500, H264Level: 42}
+	}
 	anyWiFi := hostLink == netinfo.WiFi || viewerLink == netinfo.WiFi
 	bothWired := hostLink == netinfo.Wired && (viewerLink == netinfo.Wired || viewerLink == netinfo.Unknown)
 

@@ -66,3 +66,36 @@ func TestForwardDiagnosesSignalingStage(t *testing.T) {
 		check(t, invite, invite.Address.String()+" 完成 TLS 握手，未收到信令响应")
 	})
 }
+
+func TestChangePairingAddressKeepsIdentity(t *testing.T) {
+	inv, _, err := pairing.New(netip.MustParseAddrPort("192.168.10.5:48731"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := func(address string) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"invite": inv.String(), "address": address})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/pairing/address", strings.NewReader(string(body)))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		changePairingAddress(w, req)
+		return w
+	}
+	for _, address := range []string{"mac.example.test:48731", "[fd00::2]:48731", "100.64.0.2:48731"} {
+		w := change(address)
+		var result struct{ Invite string }
+		if err := json.Unmarshal(w.Body.Bytes(), &result); w.Code != http.StatusOK || err != nil {
+			t.Fatalf("address %q produced status %d, decode error %v", address, w.Code, err)
+		}
+		updated, err := pairing.Parse(result.Invite)
+		if err != nil || updated.Authority() != address || updated.Fingerprint != inv.Fingerprint || updated.Token != inv.Token {
+			t.Fatalf("address %q did not preserve the pairing identity: %v", address, err)
+		}
+	}
+	if w := change("8.8.8.8:48731"); w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), inv.Token) {
+		t.Fatalf("invalid address produced status %d", w.Code)
+	}
+}

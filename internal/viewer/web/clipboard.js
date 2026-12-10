@@ -4,26 +4,92 @@ import { clipboardModifierMatches, viewerPlatform } from "./keymap.js";
 import { logClient } from "./logs.js";
 
 const feedback = document.querySelector("#clipboard-feedback");
+const fileFeedback = document.querySelector("#clipboard-file-feedback");
+const fileEventType = "application/x-ndjson";
 const sizeLimit = 60 * 1024;
 const encoder = new TextEncoder();
 
 const contexts = new WeakMap();
 let clipboard = null;
 let messageTimer = 0;
+let fileMessageTimer = 0;
 let snapshotCounter = 0;
 
 function hasNativeBridge() {
   return Boolean(desktopKey && typeof window.lanremoteClipboard === "function");
 }
 
-function showMessage(text = "", failed = false, keep = false) {
+function showMessage(text = "", failed = false) {
   clearTimeout(messageTimer);
   feedback.textContent = text;
   feedback.dataset.error = String(failed);
   feedback.hidden = !text;
-  if (text && !keep) {
+  if (text) {
     messageTimer = setTimeout(() => showMessage(), failed ? 6000 : 2400);
   }
+}
+
+function renderFileFeedback(context, message = "", failed = false) {
+  if (clipboard !== context || !fileFeedback) {
+    return;
+  }
+  clearTimeout(fileMessageTimer);
+  const progress = [context?.pasteJob?.fileStatus, context?.copyJob?.fileStatus].filter(Boolean);
+  const text = progress.length ? progress.join("\n") : message;
+  if (fileFeedback.textContent !== text) {
+    fileFeedback.textContent = text;
+  }
+  fileFeedback.dataset.error = String(!progress.length && failed);
+  fileFeedback.hidden = !text;
+  if (message && !progress.length) {
+    fileMessageTimer = setTimeout(() => renderFileFeedback(context), failed ? 6000 : 2400);
+  }
+}
+
+function updateFileProgress(context, job, label, { completed, total } = {}) {
+  job.fileStatus = Number.isSafeInteger(completed) && Number.isSafeInteger(total) && total > 0
+    ? `${label} ${completed}/${total} 个文件`
+    : `${label}…`;
+  renderFileFeedback(context);
+}
+
+async function readFileResponse(response, onProgress) {
+  if (!response.ok || !response.headers.get("Content-Type")?.startsWith(fileEventType)) {
+    return response.json();
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  try {
+    let done = false;
+    while (!done) {
+      const chunk = await reader.read();
+      done = chunk.done;
+      const lines = (pending + decoder.decode(chunk.value, { stream: !done })).split("\n");
+      pending = done ? "" : lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line);
+        if (event.done === true || typeof event.error === "string") {
+          return event;
+        }
+        onProgress(event);
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  throw new Error("文件传输未完成，请重试");
+}
+
+function fileTransferHeaders() {
+  return {
+    "Content-Type": "application/json",
+    "X-LanRemote-Desktop": desktopKey,
+    ...(typeof ReadableStream === "function" && typeof TextDecoder === "function"
+      ? { Accept: fileEventType } : {}),
+  };
 }
 
 async function readLocalSeq() {
@@ -72,13 +138,16 @@ function finishPaste(context, job, message = "", failed = false) {
     return;
   }
   clearTimeout(job.timer);
+  job.transfer?.abort();
   if (job.anchorResolve) {
     const resolve = job.anchorResolve;
     job.anchorResolve = null;
     resolve(null);
   }
   context.pasteJob = null;
-  if (clipboard === context) {
+  if (job.fileStatus) {
+    renderFileFeedback(context, message, failed);
+  } else if (clipboard === context) {
     showMessage(message, failed);
   }
 }
@@ -88,18 +157,26 @@ function finishCopy(context, job, message = "", failed = false) {
     return;
   }
   clearTimeout(job.timer);
+  job.transfer?.abort();
   context.copyJob = null;
-  if (clipboard === context && (message || failed)) {
+  if (job.fileStatus) {
+    renderFileFeedback(context, message, failed);
+  } else if (clipboard === context && (message || failed)) {
     showMessage(message, failed);
   }
 }
 
 function cancelCopyJob(context) {
-  if (!context?.copyJob) {
+  const job = context?.copyJob;
+  if (!job) {
     return;
   }
-  clearTimeout(context.copyJob.timer);
+  clearTimeout(job.timer);
+  job.transfer?.abort();
   context.copyJob = null;
+  if (job.fileStatus) {
+    renderFileFeedback(context);
+  }
 }
 
 function consumeLocalPaste(context, seq = null, text = null) {
@@ -160,6 +237,21 @@ function receiveResult(context, message) {
     return;
   }
 
+  const readJob = context.readJob;
+  if (readJob && readJob.posted && readJob.id === message.id) {
+    readJob.posted = false;
+    clearTimeout(readJob.timer);
+    context.readJob = null;
+    if (typeof message.error === "string" && message.error) {
+      readJob.reject(new Error(message.error));
+    } else if (typeof message.text === "string") {
+      readJob.resolve(message.text);
+    } else {
+      readJob.resolve("");
+    }
+    return;
+  }
+
   const copyJob = context.copyJob;
   if (copyJob && copyJob.posted && copyJob.id === message.id) {
     copyJob.posted = false;
@@ -167,8 +259,10 @@ function receiveResult(context, message) {
       finishCopy(context, copyJob, "");
     } else if (typeof message.error === "string" && message.error) {
       finishCopy(context, copyJob, message.error, true);
-    } else if (Array.isArray(message.files) && message.files.length > 0 && desktopKey && context.session?.id) {
-      void pullRemoteFiles(context, copyJob, message.files);
+    } else if (desktopKey && context.session?.id && typeof message.fileBatch === "string" && message.fileBatch) {
+      void pullRemoteFiles(context, copyJob, { fileBatch: message.fileBatch }, message.fileCount);
+    } else if (desktopKey && context.session?.id && Array.isArray(message.files) && message.files.length > 0) {
+      void pullRemoteFiles(context, copyJob, { files: message.files }, message.files.length);
     } else if (typeof message.text === "string" && message.text) {
       void writeLocal(context, copyJob, message.text);
     } else if (typeof message.text === "string") {
@@ -179,30 +273,35 @@ function receiveResult(context, message) {
   }
 }
 
-async function pullRemoteFiles(context, job, files) {
+async function pullRemoteFiles(context, job, fileReference, count) {
   clearTimeout(job.timer);
-  job.timer = setTimeout(() => finishCopy(context, job, "拉取远端文件超时，请重试", true), 300_000);
-  if (clipboard === context) {
-    showMessage(`正在将 ${files.length} 个文件复制到本机剪贴板…`, false, true);
-  }
+  job.transfer = new AbortController();
+  const label = "正在下载";
+  updateFileProgress(context, job, label, { completed: 0, total: count });
   try {
     const expectedSeqStr = await job.localSeqAtStartPromise;
+    if (!currentCopyJob(context, job)) {
+      return;
+    }
     const expectedSeq = expectedSeqStr ? Number(expectedSeqStr) : 0;
     const response = await fetch("/api/host/clipboard/pull-files", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-LanRemote-Desktop": desktopKey,
-      },
+      signal: job.transfer.signal,
+      headers: fileTransferHeaders(),
       body: JSON.stringify({
         invite: context.session.invite,
         session: context.session.id,
-        files,
+        ...fileReference,
         expectedSeq: Number.isFinite(expectedSeq) && expectedSeq > 0 ? expectedSeq : 0,
       }),
     });
-    const result = await response.json();
-    if (!response.ok) {
+    const result = await readFileResponse(response, (event) => {
+      if (currentCopyJob(context, job)) updateFileProgress(context, job, label, event);
+    });
+    if (!currentCopyJob(context, job)) {
+      return;
+    }
+    if (!response.ok || result?.error) {
       throw new Error(result?.error || "拉取远端剪贴板文件失败");
     }
     if (result?.skipped) {
@@ -210,6 +309,9 @@ async function pullRemoteFiles(context, job, files) {
       return;
     }
     const afterSeq = result?.seq ? String(result.seq) : await readLocalSeq();
+    if (!currentCopyJob(context, job)) {
+      return;
+    }
     if (afterSeq !== null) {
       // Mark this session as having synced the newly written local clipboard,
       // while other sessions keep their older consumedLocalSeq so PC1 -> PC2 copy works.
@@ -218,7 +320,7 @@ async function pullRemoteFiles(context, job, files) {
       context.hasPendingLocalPaste = false;
       context.anchorId = "";
     }
-    finishCopy(context, job, `已复制 ${result.count || files.length} 个文件到本机剪贴板，按 ${viewerPlatform() === "darwin" ? "Cmd+V" : "Ctrl+V"} 即可粘贴`);
+    finishCopy(context, job, `已复制 ${result.count || count} 个文件到本机剪贴板，按 ${viewerPlatform() === "darwin" ? "Cmd+V" : "Ctrl+V"} 即可粘贴`);
   } catch (error) {
     finishCopy(context, job, error instanceof Error && error.message ? error.message : "拉取远端剪贴板文件失败", true);
   }
@@ -286,6 +388,7 @@ export function attachClipboard(channel, session = null) {
     }
     clipboard = null;
     showMessage();
+    renderFileFeedback(null);
     return;
   }
   let ctx = contexts.get(channel);
@@ -295,6 +398,7 @@ export function attachClipboard(channel, session = null) {
       session,
       supported: false,
       filesSupported: false,
+      fileBatches: false,
       anchorSupported: false,
       hostOS: "",
       ready: false,
@@ -317,6 +421,7 @@ export function attachClipboard(channel, session = null) {
   }
   clipboard = ctx;
   showMessage();
+  renderFileFeedback(ctx);
 }
 
 export function detachClipboard(channel) {
@@ -326,16 +431,24 @@ export function detachClipboard(channel) {
   const ctx = contexts.get(channel);
   if (ctx) {
     clearTimeout(ctx.pasteJob?.timer);
+    ctx.pasteJob?.transfer?.abort();
     if (ctx.pasteJob?.anchorResolve) {
       ctx.pasteJob.anchorResolve(null);
       ctx.pasteJob.anchorResolve = null;
     }
     ctx.pasteJob = null;
+    if (ctx.readJob) {
+      clearTimeout(ctx.readJob.timer);
+      const pending = ctx.readJob;
+      ctx.readJob = null;
+      pending.reject(new Error("远程连接已断开"));
+    }
     cancelCopyJob(ctx);
     contexts.delete(channel);
     if (clipboard === ctx) {
       clipboard = null;
       showMessage();
+      renderFileFeedback(null);
     }
   }
 }
@@ -349,6 +462,12 @@ export function readyClipboard(channel, ready = true) {
   if (!ready) {
     if (ctx.pasteJob) {
       finishPaste(ctx, ctx.pasteJob, "连接中断，剪贴板操作已取消", true);
+    }
+    if (ctx.readJob) {
+      clearTimeout(ctx.readJob.timer);
+      const pending = ctx.readJob;
+      ctx.readJob = null;
+      pending.reject(new Error("远程连接已断开"));
     }
     cancelCopyJob(ctx);
   } else if (ctx === clipboard && ctx.captured && ctx.supported && ctx.needsLocalCheck) {
@@ -451,6 +570,7 @@ export function clipboardMessage(channel, message, encoded) {
   if (message.type === "capabilities") {
     ctx.supported = message.clipboard === true;
     ctx.filesSupported = message.clipboardFiles === true;
+    ctx.fileBatches = ctx.filesSupported && message.clipboardFileBatches === true;
     ctx.anchorSupported = message.clipboardAnchor === true;
     ctx.hostOS = typeof message.hostOS === "string" ? message.hostOS : "";
     if (ctx === clipboard && ctx.captured && ctx.supported && ctx.ready && ctx.needsLocalCheck) {
@@ -510,6 +630,35 @@ export async function performClipboard(kind, onRemotePasteFallback = null) {
   }
 }
 
+export function readRemoteClipboardText() {
+  const context = clipboard;
+  if (!context?.supported || !context.ready || context.channel.readyState !== "open") {
+    return Promise.reject(new Error("远程电脑不支持剪贴板读取，或尚未就绪。"));
+  }
+  if (context.readJob) {
+    return Promise.reject(new Error("正在读取对方剪贴板，请稍候。"));
+  }
+  const id = randomUUID();
+  return new Promise((resolve, reject) => {
+    const job = { id, posted: false, resolve, reject, timer: 0 };
+    context.readJob = job;
+    job.timer = setTimeout(() => {
+      if (context.readJob === job) {
+        context.readJob = null;
+        reject(new Error("读取电脑剪贴板超时，请重试。"));
+      }
+    }, 6000);
+    try {
+      context.channel.send(JSON.stringify({ type: "clipboard-read", id }));
+      job.posted = true;
+    } catch {
+      clearTimeout(job.timer);
+      context.readJob = null;
+      reject(new Error("发送剪贴板读取请求失败，请重新连接。"));
+    }
+  });
+}
+
 // The phone's IME edits a local field first. Only the explicitly submitted text goes to the peer.
 export function pasteTypedText(text) {
   const context = clipboard;
@@ -555,10 +704,14 @@ function performCopy(context) {
     return seq;
   });
   context.copyJob = job;
-  job.timer = setTimeout(() => finishCopy(context, job, ""), 6000);
+  const batchCopy = context.fileBatches && desktopKey && context.session?.id;
+  job.timer = setTimeout(() => finishCopy(context, job, ""), batchCopy ? 10000 : 6000);
 
   try {
-    context.channel.send(JSON.stringify({ type: "clipboard-copy", id: job.id }));
+    context.channel.send(JSON.stringify({
+      type: "clipboard-copy", id: job.id,
+      ...(batchCopy ? { fileBatches: true } : {}),
+    }));
     job.posted = true;
   } catch {
     finishCopy(context, job, "无法发送剪贴板请求，请重新连接", true);
@@ -637,49 +790,67 @@ async function performPaste(context, onRemotePasteFallback) {
       request.id = job.id;
     }
     clearTimeout(job.timer);
-    job.timer = setTimeout(() => finishPaste(context, job, "跨设备传输文件超时，请重试", true), 300_000);
-    showMessage("正在传输文件到对方电脑…", false, true);
+    job.transfer = new AbortController();
+    const label = "正在上传";
+    updateFileProgress(context, job, label);
     try {
       const fileRes = await fetch("/api/host/clipboard/paste-files", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-LanRemote-Desktop": desktopKey,
-        },
+        signal: job.transfer.signal,
+        headers: fileTransferHeaders(),
         body: JSON.stringify({
           invite: context.session.invite,
           session: context.session.id,
+          ...(context.fileBatches ? { useBatch: true } : {}),
         }),
       });
-      const filePayload = await fileRes.json();
+      const filePayload = await readFileResponse(fileRes, (event) => {
+        if (currentPasteJob(context, job)) updateFileProgress(context, job, label, event);
+      });
       if (!currentPasteJob(context, job)) {
         return;
       }
-      if (!fileRes.ok) {
+      if (!fileRes.ok || filePayload?.error) {
         logClient("clipboard", `paste-files failed status=${fileRes.status} err=${filePayload?.error || ""}`, context.session?.name || "", "warn");
-        // Consume this local clipboard state (e.g. copied folder or oversized file)
-        // so subsequent remote-internal Ctrl+V presses are not blocked repeatedly.
-        consumeLocalPaste(context, localSeq);
+        if (fileRes.status === 400) {
+          // Unsupported content should not block subsequent remote-internal pastes.
+          consumeLocalPaste(context, localSeq);
+        }
         finishPaste(context, job, filePayload?.error || "跨设备粘贴文件失败", true);
         return;
       }
-      if (!filePayload?.empty && Array.isArray(filePayload?.files) && filePayload.files.length > 0) {
+      if (filePayload?.empty) {
+        job.fileStatus = "";
+        renderFileFeedback(context);
+      } else {
+        if (typeof filePayload?.batch === "string" && filePayload.batch) {
+          request.fileBatch = filePayload.batch;
+        } else if (Array.isArray(filePayload?.files) && filePayload.files.length > 0) {
+          request.files = filePayload.files;
+        } else {
+          throw new Error("文件传输未完成，请重试");
+        }
         job.kind = "paste-files";
-        job.fileCount = filePayload.count || filePayload.files.length;
+        job.fileCount = filePayload.count || request.files?.length;
         request.type = "clipboard-paste-files";
-        request.files = filePayload.files;
+        if (request.fileBatch) request.fileCount = job.fileCount;
+        job.fileStatus = "正在写入对方剪贴板…";
+        renderFileFeedback(context);
         clearTimeout(job.timer);
-        job.timer = setTimeout(() => finishPaste(context, job, "等待对方粘贴文件超时，请重试", true), 6000);
+        job.timer = setTimeout(() => finishPaste(context, job, "等待对方粘贴文件超时，请重试", true), request.fileBatch ? 30000 : 6000);
       }
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error || "unknown");
+      if (!currentPasteJob(context, job)) {
+        return;
+      }
+      const detail = error instanceof Error ? error.message : String(error || "");
       logClient("clipboard", `paste-files exception: ${detail}`, context.session?.name || "", "warn");
-      finishPaste(context, job, "跨设备粘贴文件失败，请重试", true);
+      finishPaste(context, job, detail || "跨设备粘贴文件失败，请重试", true);
       return;
     }
   }
 
-  if (!request.files) {
+  if (job.kind !== "paste-files") {
     clearTimeout(job.timer);
     job.timer = setTimeout(() => finishPaste(context, job, "剪贴板操作超时，请重试", true), 6000);
     try {
@@ -753,6 +924,10 @@ async function performPaste(context, onRemotePasteFallback) {
   }
   const encoded = JSON.stringify(request);
   if (encoder.encode(encoded).byteLength > sizeLimit) {
+    if (job.kind === "paste-files") {
+      finishPaste(context, job, "对方版本无法接收这批文件，请更新后重试", true);
+      return;
+    }
     if (anchor) {
       const checkResult = await checkRemoteAnchor(context, job, anchor);
       if (!currentPasteJob(context, job)) {
@@ -772,9 +947,6 @@ async function performPaste(context, onRemotePasteFallback) {
     context.channel.send(encoded);
     job.reading = false;
     job.posted = true;
-    if (job.kind === "paste-files") {
-      showMessage(`正在粘贴 ${job.fileCount} 个文件到对方电脑…`, false, true);
-    }
   } catch {
     finishPaste(context, job, "无法发送剪贴板请求，请重新连接", true);
   }

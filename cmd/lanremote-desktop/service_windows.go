@@ -170,6 +170,9 @@ func (*winServiceBridge) SetupHeadless(ctx context.Context, installVDD, installS
 		if customName := host.LoadUserDeviceName(); customName != "" {
 			args = append(args, "--device-name", customName)
 		}
+		if netCfg, err := json.Marshal(host.LoadUserNetworkSettings()); err == nil {
+			args = append(args, "--network-scope", string(netCfg))
+		}
 	}
 	resultFile := filepath.Join(workDir, "result.txt")
 	args = append(args, "--result", resultFile)
@@ -340,6 +343,7 @@ func runElevatedSetupHeadless(args []string) error {
 	installSvc := fs.Bool("install-service", false, "install and start LinzhuoService")
 	ffmpegPath := fs.String("ffmpeg", "", "existing ffmpeg.exe path")
 	deviceName := fs.String("device-name", "", "custom device name to sync to service")
+	networkScopeJSON := fs.String("network-scope", "", "JSON DesktopNetworkSettings to sync to service")
 	resultPath := fs.String("result", "", "result output file")
 	if err := fs.Parse(args); err != nil {
 		writeResultFile(*resultPath, err)
@@ -358,6 +362,12 @@ func runElevatedSetupHeadless(args []string) error {
 	if setupErr == nil && *installSvc {
 		if *deviceName != "" {
 			_ = host.SaveServiceDeviceName(*deviceName)
+		}
+		if *networkScopeJSON != "" {
+			var netCfg host.DesktopNetworkSettings
+			if json.Unmarshal([]byte(*networkScopeJSON), &netCfg) == nil {
+				_ = host.SaveServiceNetworkSettings(netCfg)
+			}
 		}
 		setupErr = installAndStartLinzhuoService(*ffmpegPath)
 	}

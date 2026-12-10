@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { connectionProblem, pairingEndpoint, waitForIce } from "./web/connection-status.js";
+import { connectionProblem, pairingEndpoint, pairingFingerprint, reconnectDevice, waitForIce } from "./web/connection-status.js";
 
 test("a slow interface does not discard an already gathered LAN candidate", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -48,6 +48,18 @@ test("a failed UDP path points to the paired port without exposing the token", (
   assert.match(connectionProblem(session), /被控端公布的 UDP 地址为 10\.0\.2\.15:48731/);
   session.peer.iceConnectionState = "completed";
   assert.match(connectionProblem(session), /已找到 UDP 路径/);
+});
+
+test("reconnection follows the pinned fingerprint across IP changes", () => {
+  const fingerprint = "a2".repeat(32);
+  const invite = `lanremote://[fe80::1%25eth0]:48731?fp=${fingerprint}&token=private`;
+  assert.equal(pairingEndpoint(invite), "[fe80::1%25eth0]:48731");
+  assert.equal(pairingFingerprint(invite), fingerprint);
+  assert.equal(pairingFingerprint(invite + `&fp=${fingerprint}`), "");
+  const substitute = { id: "b2".repeat(32), name: "工作电脑", address: "10.0.0.8:48731" };
+  const paired = { id: fingerprint, name: "工作电脑", address: "10.0.0.9:48731" };
+  assert.equal(reconnectDevice({ fingerprint }, [substitute]), null);
+  assert.equal(reconnectDevice({ fingerprint }, [substitute, paired]), paired);
 });
 
 test("the first-frame diagnosis distinguishes receipt, decoding, and presentation", () => {

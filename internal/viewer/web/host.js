@@ -53,6 +53,14 @@ const hostSettings = document.querySelector("#host-settings");
 const hostPortRow = document.querySelector("#host-port-row");
 const hostPort = document.querySelector("#host-port");
 const hostListenAddress = document.querySelector("#host-listen-address");
+const hostNetworkForm = document.querySelector("#host-network-form");
+const hostNetworkScope = document.querySelector("#host-network-scope");
+const hostNetworkCIDRsRow = document.querySelector("#host-network-cidrs-row");
+const hostNetworkCIDRs = document.querySelector("#host-network-cidrs");
+const hostNetworkSave = document.querySelector("#host-network-save");
+const hostNetworkNote = document.querySelector("#host-network-note");
+const pairingAddressRow = document.querySelector("#host-pairing-address-row");
+const pairingAddress = document.querySelector("#host-pairing-address");
 const shareOnLaunchRow = document.querySelector("#share-on-launch-row");
 const shareOnLaunch = document.querySelector("#share-on-launch");
 const forgetControllers = document.querySelector("#forget-controllers");
@@ -175,6 +183,7 @@ let observedRequest = "";
 let requestFeedbackTimer = 0;
 let hostAction = "";
 let hostActionError = "";
+let networkSnapshot = "";
 let micInstalling = false;
 let headlessBusy = false;
 let localNameEditing = false;
@@ -363,6 +372,10 @@ async function syncAutoStart() {
 function setManualOpen(open) {
   if (manualBackdrop) {
     manualBackdrop.hidden = !open;
+    const manualErr = document.querySelector("#manual-connect-error");
+    if (manualErr && !open) {
+      showMessage(manualErr);
+    }
     if (open) {
       inviteInput?.focus();
     }
@@ -577,6 +590,59 @@ function renderNearby(title, detail) {
   showMessage(discoveryError, status.discoveryError);
 }
 
+function renderPairingLink(invite) {
+  if (pairingAddress) {
+    const addresses = invite && Array.isArray(status.pairingAddresses) ? status.pairingAddresses : [];
+    if (addresses.join("\n") !== pairingAddress.dataset.addresses) {
+      const selected = pairingAddress.value;
+      pairingAddress.replaceChildren(...addresses.map((address) => new Option(address, address)));
+      pairingAddress.dataset.addresses = addresses.join("\n");
+      if (addresses.includes(selected)) pairingAddress.value = selected;
+    }
+    pairingAddressRow.hidden = addresses.length < 2;
+    if (pairingAddress.value) {
+      invite = invite.replace(/^lanremote:\/\/[^?]+/, () => `lanremote://${pairingAddress.value}`);
+    }
+  }
+  if (hostInvite.value !== invite) {
+    hostInvite.value = invite;
+    showMessage(copyFeedback);
+    showMessage(hostQuickFeedback);
+  }
+  hostLink.hidden = !invite;
+  if (hostLinkEmpty) {
+    hostLinkEmpty.hidden = Boolean(invite);
+  }
+  if (hostCopyQuick) {
+    hostCopyQuick.hidden = !invite;
+  }
+}
+
+function renderHostNetwork(phase) {
+  if (!hostNetworkForm) return;
+  hostNetworkForm.hidden = !status.network;
+  if (hostNetworkForm.hidden) return;
+  const snapshot = JSON.stringify(status.network);
+  if (snapshot !== networkSnapshot) {
+    networkSnapshot = snapshot;
+    hostNetworkScope.value = status.network.scope;
+    hostNetworkCIDRs.value = (status.network.cidrs || []).join(", ");
+  }
+  const managed = Boolean(status.serviceManaged);
+  const disabled = Boolean(hostAction) || managed || phase !== "idle";
+  hostNetworkCIDRsRow.hidden = hostNetworkScope.value !== "custom";
+  hostNetworkScope.disabled = disabled;
+  hostNetworkCIDRs.disabled = disabled;
+  hostNetworkSave.disabled = disabled;
+  if (managed) {
+    hostNetworkNote.textContent = "无人值守服务正在运行，关闭服务后可修改网络范围。";
+    hostNetworkNote.hidden = false;
+  } else {
+    hostNetworkNote.textContent = "暂停本机被控后可修改网络范围。";
+    hostNetworkNote.hidden = phase === "idle";
+  }
+}
+
 function render() {
   if (nearbyOnly) {
     const title = status.state === "starting" ? "正在查找附近设备…" : "暂未发现附近设备";
@@ -621,19 +687,8 @@ function render() {
   stopButton.disabled = phase === "stopping";
   stopButton.textContent = phase === "stopping" ? "暂停中…" : "暂停被控";
 
-  const invite = accepting ? status.invite || "" : "";
-  if (hostInvite.value !== invite) {
-    hostInvite.value = invite;
-    showMessage(copyFeedback);
-    showMessage(hostQuickFeedback);
-  }
-  hostLink.hidden = !invite;
-  if (hostLinkEmpty) {
-    hostLinkEmpty.hidden = Boolean(invite);
-  }
-  if (hostCopyQuick) {
-    hostCopyQuick.hidden = !invite;
-  }
+  renderPairingLink(accepting ? status.invite || "" : "");
+  renderHostNetwork(phase);
   showMessage(hostError, hostActionError || status.error);
 
   if (shareKey) {
@@ -1497,6 +1552,15 @@ function initializeNearby(connect) {
     endOutgoing();
   });
   if (!nearbyOnly) {
+    pairingAddress?.addEventListener("change", render);
+    hostNetworkScope?.addEventListener("change", render);
+    hostNetworkForm?.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (hostNetworkSave.disabled) return;
+      const scope = hostNetworkScope.value;
+      const cidrs = scope === "custom" ? hostNetworkCIDRs.value.split(/[\s,，]+/).filter(Boolean) : [];
+      void changeHost("network", { scope, cidrs });
+    });
     startButton.addEventListener("click", () => void changeHost("start"));
     stopButton.addEventListener("click", () => void changeHost("stop"));
     shareOnLaunch.addEventListener("change", () => void changeHost("share-on-launch", { enabled: shareOnLaunch.checked }));

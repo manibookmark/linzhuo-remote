@@ -78,6 +78,7 @@ func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
 	routes.HandleFunc("POST /api/host/stop", d.authorized(origin, desktopAction(d.host.Stop)))
 	routes.HandleFunc("POST /api/host/request", d.authorized(origin, d.request))
 	routes.HandleFunc("POST /api/host/approve", d.authorized(origin, d.approve))
+	routes.HandleFunc("POST /api/host/network", d.authorized(origin, d.setNetwork))
 	routes.HandleFunc("GET /api/host/logs", d.authorized(origin, d.logs))
 	if d.linuxDesktop {
 		routes.HandleFunc("POST /api/host/start", d.authorized(origin, d.startSharing))
@@ -99,6 +100,20 @@ func (d *desktopEndpoints) register(routes *http.ServeMux, origin string) {
 	routes.HandleFunc("POST /api/host/vdd/install", d.authorized(origin, d.installVirtualDisplay))
 	routes.HandleFunc("POST /api/host/headless/setup", d.authorized(origin, d.setupHeadless))
 	routes.HandleFunc("POST /api/host/headless/uninstall", d.authorized(origin, d.uninstallService))
+}
+
+func (d *desktopEndpoints) setNetwork(w http.ResponseWriter, r *http.Request) {
+	var settings host.DesktopNetworkSettings
+	if err := signaling.ReadJSON(w, r, &settings); err != nil {
+		signaling.Error(w, http.StatusBadRequest, "网络范围参数无效，请检查 CIDR 格式")
+		return
+	}
+	status, err := d.host.SetNetworkSettings(settings)
+	if err != nil {
+		signaling.Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeDesktopStatus(w, status)
 }
 
 func (d *desktopEndpoints) setShareOnLaunch(w http.ResponseWriter, r *http.Request) {

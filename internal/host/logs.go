@@ -106,11 +106,12 @@ func discoveryPeers(search *discovery.Service) []diag.PeerInfo {
 	return out
 }
 
-func (d *Desktop) syncPeersSnapshot(ctx context.Context, self diag.PeerInfo, search *discovery.Service) {
+func (d *Desktop) syncPeersSnapshot(ctx context.Context, self diag.PeerInfo) {
 	path := diag.PeersSnapshotPath()
 	d.mu.Lock()
 	svcMode := d.serviceMode
 	invite := d.status.Invite
+	pairingAddress := d.status.Address
 	d.mu.Unlock()
 	svcPeersPath := ""
 	svcStatusPath := ""
@@ -141,23 +142,45 @@ func (d *Desktop) syncPeersSnapshot(ctx context.Context, self diag.PeerInfo, sea
 	lastKey := ""
 	var lastWrite time.Time
 	writeIfNeeded := func(force bool) {
-		devs := search.Devices()
+		d.mu.Lock()
+		st := d.status
+		network := d.network
+		var search *discovery.Service
+		var listener *host
+		if d.run != nil && d.run.ctx == ctx {
+			search, listener = d.run.search, d.run.host
+		}
+		d.mu.Unlock()
+		var devs []discovery.Device
+		if search != nil {
+			devs = search.Devices()
+		}
 		peers := discoveryPeers(search)
 		curName := d.DeviceName()
 		self.Name = curName
 		if svcStatusPath != "" {
-			d.mu.Lock()
-			st := d.status
-			d.mu.Unlock()
+			var addresses []string
+			if listener != nil {
+				invites := listener.pairingInvites()
+				addresses = pairingAddresses(invites)
+				if len(invites) > 0 {
+					st.Address = invites[0].Address.String()
+				} else {
+					st.Address = ""
+				}
+			}
 			writeServiceStatusSnapshot(svcStatusPath, ServiceStatusSnapshot{
-				PairingInstance: pairingInstance,
-				OwnerPID:        pid,
-				Version:         update.BuildVersion,
-				UpdatedAt:       time.Now(),
-				State:           st.State,
-				Address:         st.Address,
-				Name:            curName,
-				Devices:         devs,
+				PairingInstance:  pairingInstance,
+				PairingAddress:   pairingAddress,
+				OwnerPID:         pid,
+				Version:          update.BuildVersion,
+				UpdatedAt:        time.Now(),
+				State:            st.State,
+				Address:          st.Address,
+				PairingAddresses: addresses,
+				Network:          &network,
+				Name:             curName,
+				Devices:          devs,
 			})
 		}
 		keyBytes, _ := json.Marshal(struct {

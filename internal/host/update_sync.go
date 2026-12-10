@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"sort"
 	"strings"
@@ -235,7 +234,7 @@ func FetchPeerUpdate(ctx context.Context, peer pairing.Invite, method string, in
 		}{Install: install})
 		body = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "https://"+peer.Address.String()+"/update", body)
+	req, err := http.NewRequestWithContext(ctx, method, "https://"+peer.Authority()+"/update", body)
 	if err != nil {
 		return UpdateStatus{}, err
 	}
@@ -246,7 +245,7 @@ func FetchPeerUpdate(ctx context.Context, peer pairing.Invite, method string, in
 		req.Header.Set("Content-Type", "application/json")
 	}
 	transport := &http.Transport{
-		DialContext:         (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
+		DialContext:         peer.DialContext,
 		TLSClientConfig:     peer.TLSConfig(),
 		TLSHandshakeTimeout: 3 * time.Second,
 		DisableKeepAlives:   true,

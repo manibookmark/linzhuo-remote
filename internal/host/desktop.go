@@ -40,15 +40,18 @@ type ServiceBridge interface {
 // by the LocalSystem LinzhuoService agent so a normal user GUI on the same PC
 // can inspect host state and nearby LAN peers without colliding on UDP 48732.
 type ServiceStatusSnapshot struct {
-	PairingInstance string             `json:"pairingInstance,omitempty"`
-	OwnerPID        int                `json:"ownerPid"`
-	Version         string             `json:"version,omitempty"`
-	UpdatedAt       time.Time          `json:"updatedAt"`
-	State           string             `json:"state"`
-	Address         string             `json:"address,omitempty"`
-	Invite          string             `json:"-"` // Read separately using the service owner ACL.
-	Name            string             `json:"name"`
-	Devices         []discovery.Device `json:"devices"`
+	PairingInstance  string                  `json:"pairingInstance,omitempty"`
+	PairingAddress   string                  `json:"pairingAddress,omitempty"`
+	OwnerPID         int                     `json:"ownerPid"`
+	Version          string                  `json:"version,omitempty"`
+	UpdatedAt        time.Time               `json:"updatedAt"`
+	State            string                  `json:"state"`
+	Address          string                  `json:"address,omitempty"`
+	PairingAddresses []string                `json:"pairingAddresses,omitempty"`
+	Network          *DesktopNetworkSettings `json:"network,omitempty"`
+	Invite           string                  `json:"-"` // Read separately using the service owner ACL.
+	Name             string                  `json:"name"`
+	Devices          []discovery.Device      `json:"devices"`
 }
 
 type DesktopStatus struct {
@@ -61,6 +64,8 @@ type DesktopStatus struct {
 	Detail                         string                   `json:"detail,omitempty"`
 	RuntimeProgress                *capture.RuntimeProgress `json:"runtimeProgress,omitempty"`
 	Address                        string                   `json:"address,omitempty"`
+	PairingAddresses               []string                 `json:"pairingAddresses,omitempty"`
+	Network                        *DesktopNetworkSettings  `json:"network,omitempty"`
 	ListenPort                     uint16                   `json:"listenPort,omitempty"`
 	ShareOnLaunch                  bool                     `json:"shareOnLaunch,omitempty"`
 	RememberedControllers          int                      `json:"rememberedControllers,omitempty"`
@@ -100,8 +105,9 @@ type Desktop struct {
 	serviceBridge  ServiceBridge
 	serviceMode    bool
 	listenPort     uint16
+	network        DesktopNetworkSettings
 	remembered     rememberedDevices
-	ownerInvites   map[netip.AddrPort]pairing.Invite
+	ownerInvites   map[[32]byte]pairing.Invite
 	micInstalling  bool
 	micRefreshing  bool
 	micChecked     time.Time
@@ -136,6 +142,7 @@ func NewDesktop(ctx context.Context) *Desktop {
 		defaultName: defName,
 		customName:  custom,
 		name:        effectiveDeviceName(custom, defName),
+		network:     loadDesktopNetwork(false),
 	}
 	if runtime.GOOS == "linux" {
 		d.listenPort = loadDesktopPort()
@@ -201,9 +208,12 @@ func (d *Desktop) SetServiceMode(enabled bool) {
 	if enabled {
 		d.customName = loadCustomDeviceName(true)
 		d.name = effectiveDeviceName(d.customName, d.defaultName)
+		d.network = loadDesktopNetwork(true)
+		network := d.network
 		d.status.Name = d.name
 		d.status.CustomName = d.customName
 		d.status.DefaultName = d.defaultName
+		d.status.Network = &network
 	}
 	d.mu.Unlock()
 }
@@ -283,7 +293,12 @@ func (d *Desktop) Status() DesktopStatus {
 				}
 			}
 			status.Address = snap.Address
+			status.PairingAddresses = snap.PairingAddresses
 			status.Invite = snap.Invite
+			if snap.Network != nil {
+				network := *snap.Network
+				status.Network = &network
+			}
 			status.ServiceVersion = snap.Version
 			if snap.Devices != nil {
 				status.Devices = snap.Devices
@@ -296,6 +311,13 @@ func (d *Desktop) Status() DesktopStatus {
 	}
 	if listener != nil {
 		status.Request = listener.pendingRequest()
+		invites := listener.pairingInvites()
+		status.PairingAddresses = pairingAddresses(invites)
+		if len(invites) > 0 {
+			status.Invite, status.Address = invites[0].String(), invites[0].Address.String()
+		} else {
+			status.Invite, status.Address = "", ""
+		}
 	}
 	return status
 }
@@ -617,8 +639,27 @@ func readServiceStatusSnapshot() (ServiceStatusSnapshot, bool) {
 	if time.Since(snap.UpdatedAt) > 20*time.Second {
 		return ServiceStatusSnapshot{}, false
 	}
-	snap.Invite = readServiceInvite(snap.PairingInstance, snap.Address)
+	pairingAddress := snap.PairingAddress
+	if pairingAddress == "" {
+		pairingAddress = snap.Address
+	}
+	snap.Invite = readServiceInvite(snap.PairingInstance, pairingAddress)
+	if snap.Address != pairingAddress {
+		snap.Invite = retargetServiceInvite(snap.Invite, snap.Address)
+	}
 	return snap, true
+}
+
+func retargetServiceInvite(raw, address string) string {
+	invite, err := pairing.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	invite, err = invite.WithEndpoint(address)
+	if err != nil {
+		return ""
+	}
+	return invite.String()
 }
 
 func writeServiceStatusSnapshot(path string, snap ServiceStatusSnapshot) {
@@ -643,9 +684,11 @@ func writeServiceStatusSnapshot(path string, snap ServiceStatusSnapshot) {
 }
 
 func (d *Desktop) statusFor(state string) DesktopStatus {
+	network := d.network
 	return DesktopStatus{
 		Available:     true,
 		ListenPort:    d.listenPort,
+		Network:       &network,
 		ShareOnLaunch: d.status.ShareOnLaunch,
 		State:         state,
 		Name:          d.name,
@@ -685,10 +728,11 @@ func (d *Desktop) runHost(run *desktopRun) string {
 	if ctx.Err() != nil {
 		return ""
 	}
-	ip, err := desktopAddress(ctx)
+	scope, allowedCIDRs := d.networkSettings()
+	ip, err := desktopAddress(ctx, scope)
 	if err != nil {
 		log.Printf("选择局域网地址失败: %v", err)
-		return "没有找到局域网 IPv4 地址。请连接 Wi-Fi 或网线后重试。"
+		return "没有找到符合当前网络范围的私有地址。请检查网线、Wi-Fi 或组网连接。"
 	}
 	ffmpeg, err := desktopFFmpeg(ctx, func(progress capture.RuntimeProgress) {
 		d.mu.Lock()
@@ -737,8 +781,16 @@ func (d *Desktop) runHost(run *desktopRun) string {
 	if serviceMode {
 		port = DefaultPort
 	}
+	identityPath, err := desktopPreferencePath("host-identity.pem")
+	if err != nil && !serviceMode {
+		return "无法定位本机配对证书的保存位置。"
+	}
 	options := Options{
 		Listen:          netip.AddrPortFrom(ip, port),
+		MultiInterface:  true,
+		NetworkScope:    scope,
+		AllowedCIDRs:    allowedCIDRs,
+		identityPath:    identityPath,
 		FFmpeg:          ffmpeg,
 		Encoder:         "auto",
 		approvals:       runtime.GOOS != "linux",
@@ -783,7 +835,17 @@ func (d *Desktop) runHost(run *desktopRun) string {
 			Name: curName, Address: invite.Address.String(), Fingerprint: hex.EncodeToString(invite.Fingerprint[:]),
 		}
 		self := selfPeerInfo(curName, invite.Address.String(), invite.Fingerprint)
-		started, searchErr := discovery.Start(ctx, localDev)
+		startDiscovery := func() (*discovery.Service, error) {
+			for _, endpoint := range listener.pairingInvites() {
+				ip := endpoint.Address.Addr()
+				if ip.Is4() && !pairing.IsOverlayAddress(ip) && netinfo.IsDirectLANPeer(ip, ip) {
+					localDev.Address = endpoint.Address.String()
+					return discovery.Start(ctx, localDev)
+				}
+			}
+			return discovery.Listen(ctx)
+		}
+		started, searchErr := startDiscovery()
 		if searchErr == nil {
 			searchMu.Lock()
 			search = started
@@ -797,9 +859,8 @@ func (d *Desktop) runHost(run *desktopRun) string {
 			if searchErr != nil {
 				log.Printf("局域网自动发现启动失败（将在后台自动重试）: %v", searchErr)
 				d.status.DiscoveryError = "正在重试开启局域网自动发现，也可先用配对链接连接。"
-			} else {
-				go d.syncPeersSnapshot(ctx, self, started)
 			}
+			go d.syncPeersSnapshot(ctx, self)
 		}
 		d.mu.Unlock()
 		if searchErr != nil {
@@ -810,7 +871,7 @@ func (d *Desktop) runHost(run *desktopRun) string {
 						return
 					case <-time.After(1500 * time.Millisecond):
 					}
-					retry, retryErr := discovery.Start(ctx, localDev)
+					retry, retryErr := startDiscovery()
 					if retryErr != nil {
 						continue
 					}
@@ -824,7 +885,6 @@ func (d *Desktop) runHost(run *desktopRun) string {
 					}
 					d.mu.Unlock()
 					log.Printf("局域网自动发现已自动恢复（第 %d 次重试）", attempt)
-					go d.syncPeersSnapshot(ctx, self, retry)
 					return
 				}
 				d.mu.Lock()
@@ -874,10 +934,19 @@ func computerName() string {
 	return name
 }
 
-func desktopAddress(ctx context.Context) (netip.Addr, error) {
+func desktopAddress(ctx context.Context, scope pairing.NetworkScope) (netip.Addr, error) {
 	choice, _ := netinfo.Preferred(ctx)
+	if scope == pairing.ScopeLAN && !choice.Physical() {
+		choice = netinfo.Interface{}
+		for _, nic := range netinfo.Ranked(netinfo.Interfaces()) {
+			if nic.Physical() {
+				choice = nic
+				break
+			}
+		}
+	}
 	if !choice.Addr.IsValid() {
-		return netip.Addr{}, errors.New("no active private IPv4 address")
+		return netip.Addr{}, errors.New("no active private network address")
 	}
 	log.Printf("局域网地址 %s（%s，%s）", choice.Addr, choice.Name, choice.Link)
 	return choice.Addr, nil

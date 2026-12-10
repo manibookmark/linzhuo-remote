@@ -332,6 +332,52 @@ func TestIsBitrateOnlyChange(t *testing.T) {
 	}
 }
 
+func TestIsFrameRateOnlyChange(t *testing.T) {
+	base := capture.Config{Width: 1920, Height: 1080, FPS: 60, BitrateKbps: 8000, H264Level: 42}
+	lower := applyAdaptiveConfig(base, 0, 1)
+	if !isFrameRateOnlyChange(base, lower) || !isFrameRateOnlyChange(lower, base) {
+		t.Fatal("an FPS-only change should be supported in either direction")
+	}
+	for _, next := range []capture.Config{base, applyAdaptiveConfig(base, 1, 1), applyAdaptiveConfig(base, 0, 2)} {
+		if isFrameRateOnlyChange(base, next) {
+			t.Fatalf("unexpected in-place frame rate change: %+v", next)
+		}
+	}
+}
+
+func TestBitrateControllerUsesDecodeThroughputOnHealthyLinks(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		viewerFPS int
+		kbps      float64
+		decMs     int
+		loss      float64
+		wantPerf  int
+	}{
+		{"decoder cannot sustain capture rate", 39, 6500, 14, 0, 1},
+		{"decoder keeps up", 58, 6500, 14, 0, 0},
+		{"low traffic static scene", 39, 150, 14, 0, 0},
+		{"loss may explain low throughput", 39, 6500, 14, 0.02, 0},
+		{"decoder has time to spare", 39, 6500, 3, 0, 0},
+		{"viewer did not report throughput", 0, 6500, 14, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			c := newBitrateController(0, start)
+			for _, elapsed := range []time.Duration{6, 8, 10} {
+				c.observeSample(adaptSample{
+					now: start.Add(elapsed * time.Second), winPkts: 600, capKbps: 8000,
+					actualKbps: tc.kbps, targetFPS: 60, actualFPS: 58, rttMs: 10,
+					decMs: tc.decMs, loss: tc.loss, viewerFPS: tc.viewerFPS, allowPerf: true, maxPerf: 2,
+				})
+			}
+			if c.perfLevel != tc.wantPerf || c.level != 0 {
+				t.Fatalf("perf=%d, bitrate=%d; want perf=%d and unchanged bitrate", c.perfLevel, c.level, tc.wantPerf)
+			}
+		})
+	}
+}
+
 func TestUpdateCaptureBitrateWaitsForAcknowledgment(t *testing.T) {
 	requested := make(chan int, 1)
 	releaseEncoder := make(chan struct{})

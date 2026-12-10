@@ -1,6 +1,11 @@
 package input
 
 import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 	"unsafe"
@@ -100,5 +105,25 @@ func TestEncodeWinDropFiles(t *testing.T) {
 	}
 	if _, err := encodeWinDropFiles([]string{`relative\file.txt`}); err == nil {
 		t.Fatal("accepted relative path in CF_HDROP")
+	}
+}
+
+func TestWinDropFilesRoundTripAboveFormerCountLimit(t *testing.T) {
+	dir := t.TempDir()
+	var paths []string
+	for i := range 48 {
+		path := filepath.Join(dir, fmt.Sprintf("文件-%02d.txt", i))
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+	}
+	raw, err := encodeWinDropFiles(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeWinDropFiles(context.Background(), raw)
+	if err != nil || !slices.Equal(got, paths) {
+		t.Fatalf("decoded %d of %d clipboard paths: %v", len(got), len(paths), err)
 	}
 }

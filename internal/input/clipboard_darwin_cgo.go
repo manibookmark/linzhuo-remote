@@ -194,13 +194,18 @@ func macPasteboardReadFiles(ctx context.Context) ([]string, error) {
 	if rc == 0 || outLen == 0 || outBuf == nil {
 		return nil, nil
 	}
-	raw := C.GoBytes(unsafe.Pointer(outBuf), C.int(outLen))
-	parts := bytes.Split(raw, []byte{0})
-	paths := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if len(p) > 0 {
-			paths = append(paths, string(p))
+	length := int(outLen)
+	if length < 0 || C.size_t(length) != outLen {
+		return nil, errors.New("macOS 剪贴板文件列表过大")
+	}
+	raw := unsafe.Slice((*byte)(unsafe.Pointer(outBuf)), length)
+	var paths []string
+	for len(raw) > 0 {
+		path, rest, _ := bytes.Cut(raw, []byte{0})
+		if len(path) > 0 {
+			paths = append(paths, string(path))
 		}
+		raw = rest
 	}
 	return paths, nil
 }

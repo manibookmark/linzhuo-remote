@@ -48,6 +48,20 @@ func TestLoopbackSession(t *testing.T) {
 	})
 }
 
+func TestIPv6LoopbackSession(t *testing.T) {
+	listener, err := net.ListenTCP("tcp6", &net.TCPAddr{IP: net.IPv6loopback})
+	if err != nil {
+		t.Skipf("IPv6 unavailable: %v", err)
+	}
+	probe, probeErr := net.DialTimeout("tcp6", listener.Addr().String(), time.Second)
+	_ = listener.Close()
+	if probeErr != nil {
+		t.Skipf("IPv6 loopback connection unavailable: %v", probeErr)
+	}
+	_ = probe.Close()
+	testLoopbackSession(t, Options{Listen: netip.MustParseAddrPort("[::1]:0"), restrictedHost: true}, false)
+}
+
 func assertRemoteTrack(t *testing.T, peer *webrtc.PeerConnection, track *webrtc.TrackRemote, wantGroup, wantID string) {
 	t.Helper()
 	if track.ID() != wantID || track.StreamID() != wantGroup {
@@ -79,7 +93,9 @@ func testLoopbackSession(t *testing.T, options Options, closeViewer bool) {
 		clipboard = &testClipboard{testInput: device, started: make(chan string, 1), proceed: make(chan struct{})}
 		hostDevice = clipboard
 	}
-	options.Listen = netip.MustParseAddrPort("127.0.0.1:0")
+	if !options.Listen.IsValid() {
+		options.Listen = netip.MustParseAddrPort("127.0.0.1:0")
+	}
 	options.routing = func() func() { return func() {} }
 	options.onSession = func(active bool, _ string) { connected <- active }
 	if approvals {
@@ -163,7 +179,11 @@ func testLoopbackSession(t *testing.T, options Options, closeViewer bool) {
 	settings := webrtc.SettingEngine{}
 	settings.SetSCTPMaxMessageSize(64 << 10)
 	settings.SetIncludeLoopbackCandidate(true)
-	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	network := webrtc.NetworkTypeUDP4
+	if invite.Address.Addr().Is6() {
+		network = webrtc.NetworkTypeUDP6
+	}
+	settings.SetNetworkTypes([]webrtc.NetworkType{network})
 	settings.SetIPFilter(func(ip net.IP) bool { return ip.IsLoopback() })
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
 	peer, err := api.NewPeerConnection(webrtc.Configuration{})
@@ -886,7 +906,11 @@ func TestLoopbackMicForwarding(t *testing.T) {
 
 	settings := webrtc.SettingEngine{}
 	settings.SetIncludeLoopbackCandidate(true)
-	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	network := webrtc.NetworkTypeUDP4
+	if invite.Address.Addr().Is6() {
+		network = webrtc.NetworkTypeUDP6
+	}
+	settings.SetNetworkTypes([]webrtc.NetworkType{network})
 	settings.SetIPFilter(func(ip net.IP) bool { return ip.IsLoopback() })
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
 	peer, err := api.NewPeerConnection(webrtc.Configuration{})
@@ -1179,7 +1203,11 @@ func TestLoopbackTracklessReplaceTrackAndPlayoutDelay(t *testing.T) {
 	}
 	settings := webrtc.SettingEngine{}
 	settings.SetIncludeLoopbackCandidate(true)
-	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	network := webrtc.NetworkTypeUDP4
+	if invite.Address.Addr().Is6() {
+		network = webrtc.NetworkTypeUDP6
+	}
+	settings.SetNetworkTypes([]webrtc.NetworkType{network})
 	settings.SetIPFilter(func(ip net.IP) bool { return ip.IsLoopback() })
 	api := webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithSettingEngine(settings))
 	peer, err := api.NewPeerConnection(webrtc.Configuration{})
@@ -1425,7 +1453,11 @@ func TestAudioAndMicAutoRecovery(t *testing.T) {
 
 	settings := webrtc.SettingEngine{}
 	settings.SetIncludeLoopbackCandidate(true)
-	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	network := webrtc.NetworkTypeUDP4
+	if invite.Address.Addr().Is6() {
+		network = webrtc.NetworkTypeUDP6
+	}
+	settings.SetNetworkTypes([]webrtc.NetworkType{network})
 	settings.SetIPFilter(func(ip net.IP) bool { return ip.IsLoopback() })
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
 	peer, err := api.NewPeerConnection(webrtc.Configuration{})
@@ -1847,7 +1879,11 @@ func TestLiveQualitySwitchMidSession(t *testing.T) {
 
 	settings := webrtc.SettingEngine{}
 	settings.SetIncludeLoopbackCandidate(true)
-	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	network := webrtc.NetworkTypeUDP4
+	if invite.Address.Addr().Is6() {
+		network = webrtc.NetworkTypeUDP6
+	}
+	settings.SetNetworkTypes([]webrtc.NetworkType{network})
 	settings.SetIPFilter(func(ip net.IP) bool { return ip.IsLoopback() })
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
 	peer, err := api.NewPeerConnection(webrtc.Configuration{})

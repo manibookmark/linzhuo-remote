@@ -238,7 +238,10 @@ static void linzhuoCalcScaledSize(size_t srcW, size_t srcH, int maxW, int maxH, 
     uint64_t _keyIntervalActiveMs;
     uint64_t _keyIntervalIdleMs;
     int64_t _lastPTS90k;
-    int _targetFPS;
+    _Atomic int _targetFPS;
+    int _captureFPS;
+    int _lastFrameGateFPS;
+    int64_t _nextFramePTS90k;
     int _bitrateKbps;
     int _llrcEnabled;
     int _maxInFlight;
@@ -253,6 +256,7 @@ static void linzhuoCalcScaledSize(size_t srcW, size_t srcH, int maxW, int maxH, 
 @property (nonatomic, assign) float *interleaveBuf;
 @property (nonatomic, assign) size_t interleaveCap;
 - (void)stopAndClose;
+- (BOOL)shouldEncodeSampleAtPTS90k:(int64_t)nowPTS90k;
 - (void)encodePixelBuffer:(CVPixelBufferRef)img backingSurface:(IOSurfaceRef)surface forceKey:(BOOL)forceKey isHeartbeat:(BOOL)isHeartbeat;
 @end
 
@@ -431,7 +435,10 @@ static void linzhuoVTOutputCallback(
         _keyIntervalActiveMs = 3000;
         _keyIntervalIdleMs = 5000;
         _lastPTS90k = 0;
-        _targetFPS = 60;
+        atomic_store(&_targetFPS, 60);
+        _captureFPS = 60;
+        _lastFrameGateFPS = 60;
+        _nextFramePTS90k = 0;
         _llrcEnabled = 0;
         _maxInFlight = 3;
         _copyBuf = NULL;
@@ -569,7 +576,10 @@ static void linzhuoVTOutputCallback(
         pts90k = _lastPTS90k + 1;
     }
     _lastPTS90k = pts90k;
-    int fps = _targetFPS > 0 ? _targetFPS : 60;
+    int fps = atomic_load(&_targetFPS);
+    if (fps <= 0) {
+        fps = 60;
+    }
     CMTime pts = CMTimeMake(pts90k, 90000);
     CMTime dur = CMTimeMake(90000 / fps, 90000);
     void *refCon = NULL;
@@ -604,6 +614,38 @@ static void linzhuoVTOutputCallback(
     if (forceKey) {
         atomic_store(&_lastKeySubmitMs, nowMs);
     }
+}
+
+- (BOOL)shouldEncodeSampleAtPTS90k:(int64_t)nowPTS90k {
+    int fps = atomic_load(&_targetFPS);
+    if (fps <= 0) {
+        fps = 60;
+    }
+    if (_lastFrameGateFPS != fps) {
+        _lastFrameGateFPS = fps;
+        _nextFramePTS90k = 0;
+        // Never set ExpectedFrameRate under LowLatencyRateControl: Apple's LLRC
+        // rate controller drops alternating frames (kVTEncodeInfo_FrameDropped)
+        // when ExpectedFrameRate is combined with real-time VFR desktop timestamps.
+        if (!_llrcEnabled && _vtSession) {
+            VTSessionSetProperty(_vtSession, kVTCompressionPropertyKey_ExpectedFrameRate,
+                                 (__bridge CFNumberRef)@(fps));
+        }
+    }
+    if (fps < _captureFPS && _frameCount > 0) {
+        int64_t period = 90000 / fps;
+        int64_t tolerance = 90000 / (_captureFPS * 6);
+        if (_nextFramePTS90k != 0 && nowPTS90k + tolerance < _nextFramePTS90k) {
+            return NO;
+        }
+        // Preserve cadence with small capture jitter. After a missed period,
+        // rebase the deadline instead of trying to catch up.
+        if (_nextFramePTS90k == 0 || nowPTS90k >= _nextFramePTS90k + period) {
+            _nextFramePTS90k = nowPTS90k;
+        }
+        _nextFramePTS90k += period;
+    }
+    return YES;
 }
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type API_AVAILABLE(macos(12.3)) {
@@ -734,6 +776,13 @@ static void linzhuoVTOutputCallback(
     _lastPixelBuf = CVPixelBufferRetain(img);
     if (prev) {
         CVPixelBufferRelease(prev);
+    }
+    CMTime samplePTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
+    int64_t nowPTS90k = CMTIME_IS_NUMERIC(samplePTS)
+        ? CMTimeConvertScale(samplePTS, 90000, kCMTimeRoundingMethod_Default).value
+        : (int64_t)([[NSProcessInfo processInfo] systemUptime] * 90000.0);
+    if (atomic_load(&_keyFramePending) == 0 && ![self shouldEncodeSampleAtPTS90k:nowPTS90k]) {
+        return;
     }
     BOOL forceKey = (_frameCount == 0);
     [self encodePixelBuffer:img backingSurface:NULL forceKey:forceKey isHeartbeat:NO];
@@ -912,7 +961,7 @@ static char* copyNSErrorMessage(NSError *err, const char *fallback) {
 }
 
 static uintptr_t linzhuoSCKStartVideo(
-    int displayIdx, int maxW, int maxH, int fps, int bitrateKbps, int profileCode,
+    int displayIdx, int maxW, int maxH, int fps, int captureFPS, int bitrateKbps, int profileCode,
     int pipeFD, int *actualW, int *actualH, uintptr_t *failedHandle, char **errOut
 ) {
     *errOut = NULL;
@@ -972,10 +1021,13 @@ static uintptr_t linzhuoSCKStartVideo(
             size_t outW = 0, outH = 0;
             linzhuoCalcScaledSize(srcW, srcH, maxW, maxH, &outW, &outH);
             if (fps <= 0) fps = 30;
+            if (captureFPS < fps) captureFPS = fps;
             if (bitrateKbps < sckMinimumBitrateKbps) bitrateKbps = 2000;
 
             LinzhuoSCKSession *sess = [[LinzhuoSCKSession alloc] init];
-            sess->_targetFPS = fps;
+            atomic_store(&sess->_targetFPS, fps);
+            sess->_lastFrameGateFPS = fps;
+            sess->_captureFPS = captureFPS;
             sess.audioOnly = 0;
 
             VTCompressionSessionRef vtSession = linzhuoCreateVTSession(sess, outW, outH, fps, bitrateKbps, profileCode, errOut);
@@ -992,7 +1044,7 @@ static uintptr_t linzhuoSCKStartVideo(
             cfg.height = outH;
             cfg.scalesToFit = YES;
             cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
-            cfg.minimumFrameInterval = CMTimeMake(1, fps);
+            cfg.minimumFrameInterval = CMTimeMake(1, captureFPS);
             cfg.showsCursor = YES;
             cfg.queueDepth = 3;
 
@@ -1045,7 +1097,7 @@ static uintptr_t linzhuoSCKStartVideo(
 }
 
 static uintptr_t linzhuoCGDSStartVideo(
-    int displayIdx, int maxW, int maxH, int fps, int bitrateKbps, int profileCode,
+    int displayIdx, int maxW, int maxH, int fps, int captureFPS, int bitrateKbps, int profileCode,
     int pipeFD, int *actualW, int *actualH, uintptr_t *failedHandle, char **errOut
 ) {
     *errOut = NULL;
@@ -1087,10 +1139,13 @@ static uintptr_t linzhuoCGDSStartVideo(
         size_t outW = 0, outH = 0;
         linzhuoCalcScaledSize(srcW, srcH, maxW, maxH, &outW, &outH);
         if (fps <= 0) fps = 30;
+        if (captureFPS < fps) captureFPS = fps;
         if (bitrateKbps < sckMinimumBitrateKbps) bitrateKbps = 2000;
 
         LinzhuoSCKSession *sess = [[LinzhuoSCKSession alloc] init];
-        sess->_targetFPS = fps;
+        atomic_store(&sess->_targetFPS, fps);
+        sess->_lastFrameGateFPS = fps;
+        sess->_captureFPS = captureFPS;
         sess.audioOnly = 0;
         sess.cgdsStoppedSem = dispatch_semaphore_create(0);
 
@@ -1139,6 +1194,10 @@ static uintptr_t linzhuoCGDSStartVideo(
                 IOSurfaceDecrementUseCount(prevSurf);
                 CFRelease(prevSurf);
             }
+            int64_t nowPTS90k = (int64_t)([[NSProcessInfo processInfo] systemUptime] * 90000.0);
+            if (atomic_load(&s->_keyFramePending) == 0 && ![s shouldEncodeSampleAtPTS90k:nowPTS90k]) {
+                return;
+            }
             BOOL forceKey = (s->_frameCount == 0);
             [s encodePixelBuffer:pb backingSurface:frameSurface forceKey:forceKey isHeartbeat:NO];
         };
@@ -1151,7 +1210,7 @@ static uintptr_t linzhuoCGDSStartVideo(
             props[(__bridge NSString *)g_cgds.keyPreserveAspect] = @YES;
         }
         if (g_cgds.keyMinFrameTime) {
-            props[(__bridge NSString *)g_cgds.keyMinFrameTime] = @(1.0 / (double)fps);
+            props[(__bridge NSString *)g_cgds.keyMinFrameTime] = @(1.0 / (double)captureFPS);
         }
         if (g_cgds.keyQueueDepth) {
             props[(__bridge NSString *)g_cgds.keyQueueDepth] = @6;
@@ -1208,6 +1267,14 @@ typedef struct {
     int vtLastErr;
     int llrc;
 } LinzhuoNativeCaptureDiag;
+
+static void linzhuoSCKSetVideoFPS(uintptr_t handle, int fps) {
+    if (handle == 0 || fps <= 0) {
+        return;
+    }
+    LinzhuoSCKSession *sess = (__bridge LinzhuoSCKSession *)(void *)handle;
+    atomic_store(&sess->_targetFPS, fps);
+}
 
 static void linzhuoSCKRequestKeyFrame(uintptr_t handle) {
     if (handle == 0) {
@@ -1511,16 +1578,21 @@ func streamNativeDarwinVideo(ctx context.Context, config Config, encoder encoder
 	var actualW, actualH C.int
 	var cErr *C.char
 	var failedHandle C.uintptr_t
+	targetFPS := config.FrameRateUpdates.currentOr(config.FPS)
+	captureFPS := max(targetFPS, config.FPS)
+	if config.FrameRateUpdates != nil {
+		captureFPS = max(captureFPS, config.FrameRateUpdates.maxFPS)
+	}
 	var handle uintptr
 	if useCGDS {
 		handle = uintptr(C.linzhuoCGDSStartVideo(
-			C.int(displayIdx), C.int(config.Width), C.int(config.Height), C.int(config.FPS),
+			C.int(displayIdx), C.int(config.Width), C.int(config.Height), C.int(targetFPS), C.int(captureFPS),
 			C.int(config.BitrateKbps), C.int(profileCode),
 			C.int(fd), &actualW, &actualH, &failedHandle, &cErr,
 		))
 	} else {
 		handle = uintptr(C.linzhuoSCKStartVideo(
-			C.int(displayIdx), C.int(config.Width), C.int(config.Height), C.int(config.FPS),
+			C.int(displayIdx), C.int(config.Width), C.int(config.Height), C.int(targetFPS), C.int(captureFPS),
 			C.int(config.BitrateKbps), C.int(profileCode),
 			C.int(fd), &actualW, &actualH, &failedHandle, &cErr,
 		))
@@ -1529,6 +1601,9 @@ func streamNativeDarwinVideo(ctx context.Context, config Config, encoder encoder
 		return false, sckStartError(r, fd, uintptr(failedHandle), cErr, label+" 视频启动失败")
 	}
 
+	stopFPSUpdates := config.FrameRateUpdates.bind(func(fps int) {
+		C.linzhuoSCKSetVideoFPS(C.uintptr_t(handle), C.int(fps))
+	})
 	stopUpdates := config.BitrateUpdates.bind(ctx, func(kbps int) error {
 		result := C.linzhuoSCKSetVideoBitrate(C.uintptr_t(handle), C.int(kbps))
 		if result.active == 0 {
@@ -1568,6 +1643,7 @@ func streamNativeDarwinVideo(ctx context.Context, config Config, encoder encoder
 			// Release any pending native pipe write before joining the update
 			// worker or stopping the sample queue it uses.
 			_ = r.Close()
+			stopFPSUpdates()
 			stopUpdates()
 			C.linzhuoSCKStop(C.uintptr_t(handle))
 		})

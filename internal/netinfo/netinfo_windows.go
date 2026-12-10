@@ -2,10 +2,13 @@ package netinfo
 
 import (
 	"net/netip"
+	"strconv"
 	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"lanremote/internal/pairing"
 )
 
 const (
@@ -25,7 +28,7 @@ func platformInterfaces() []Interface {
 	var buffer []byte
 	for range 3 {
 		buffer = make([]byte, size)
-		err := windows.GetAdaptersAddresses(windows.AF_INET,
+		err := windows.GetAdaptersAddresses(windows.AF_UNSPEC,
 			gaaFlagIncludeGateways|gaaFlagSkipAnycast|gaaFlagSkipMulticast|gaaFlagSkipDNSServer,
 			0, (*windows.IpAdapterAddresses)(unsafe.Pointer(&buffer[0])), &size)
 		if err == nil {
@@ -71,16 +74,27 @@ func platformInterfaces() []Interface {
 			if err != nil {
 				continue
 			}
-			inet4, ok := sockaddr.(*syscall.SockaddrInet4)
-			if !ok {
+			var addr netip.Addr
+			switch ip := sockaddr.(type) {
+			case *syscall.SockaddrInet4:
+				addr = netip.AddrFrom4(ip.Addr)
+			case *syscall.SockaddrInet6:
+				addr = netip.AddrFrom16(ip.Addr).Unmap()
+				if addr.Is6() && addr.IsLinkLocalUnicast() {
+					zone := friendly
+					if zone == "" || (adapter.IfIndex != 0 && adapter.Ipv6IfIndex != adapter.IfIndex) {
+						zone = strconv.FormatUint(uint64(adapter.Ipv6IfIndex), 10)
+					}
+					addr = addr.WithZone(zone)
+				}
+			default:
 				continue
 			}
-			addr := netip.AddrFrom4(inet4.Addr)
-			if !addr.IsPrivate() {
+			if !pairing.IsLocal(addr) || addr.IsLoopback() {
 				continue
 			}
-			prefix := netip.PrefixFrom(addr, int(unicast.OnLinkPrefixLength)).Masked()
-			result = append(result, Interface{Name: friendly, Addr: addr, Prefix: prefix, Link: link, Gateway: gateway})
+			prefix := netip.PrefixFrom(addr.WithZone(""), int(unicast.OnLinkPrefixLength)).Masked()
+			result = append(result, Interface{Name: friendly, Addr: addr, Prefix: prefix, Link: classifyAddress(link, addr, friendly, description), Gateway: gateway})
 		}
 	}
 	return result

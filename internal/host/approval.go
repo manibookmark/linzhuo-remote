@@ -125,7 +125,11 @@ func (h *host) requestApproval(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if h.options.requireInvite || !netinfo.IsDirectLANPeer(h.invite.Address.Addr(), source) {
+	local := requestLocalAddress(r)
+	if !local.IsValid() {
+		local = h.invite.Address
+	}
+	if h.options.requireInvite || !netinfo.IsDirectLANPeer(local.Addr(), source) {
 		signaling.Error(w, http.StatusForbidden, "此设备需要机主提供的配对链接")
 		return
 	}
@@ -191,6 +195,7 @@ func (h *host) requestApproval(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	invite := h.invite
+	invite.Address = local
 	invite.Token = token
 	if h.logger != nil {
 		h.logger.Printf("[host] /request 已签发一次性连接授权: 来自 %s(%s)", request.Name, source)

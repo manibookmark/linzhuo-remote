@@ -17,11 +17,12 @@ import (
 )
 
 const (
-	MaxFileBytes  = 512 << 20
-	NameHeader    = "X-LanRemote-Filename"
-	SessionHeader = "X-LanRemote-Session"
-	UploadPath    = "/files/upload"
-	Timeout       = 10 * time.Minute
+	MaxFileBytes         = 512 << 20
+	ClipboardBatchHeader = "X-LanRemote-Clipboard-Batch"
+	NameHeader           = "X-LanRemote-Filename"
+	SessionHeader        = "X-LanRemote-Session"
+	UploadPath           = "/files/upload"
+	Timeout              = 10 * time.Minute
 )
 
 type Result struct {

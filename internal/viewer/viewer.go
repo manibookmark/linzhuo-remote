@@ -93,10 +93,24 @@ func localServer(port uint16, desktop *desktopEndpoints) (*http.Server, *net.TCP
 			signaling.Error(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		addresses, err := invite.Resolve(ctx)
+		if err != nil {
+			signaling.Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		link := netinfo.Unknown
+		for _, address := range addresses {
+			if link = netinfo.RouteLink(ctx, address); link != netinfo.Unknown {
+				break
+			}
+		}
 		signaling.JSON(w, http.StatusOK, struct {
 			Link string `json:"link"`
-		}{string(netinfo.RouteLink(r.Context(), invite.Address))})
+		}{string(link)})
 	})
+	routes.HandleFunc("POST /api/pairing/address", changePairingAddress)
 	routes.HandleFunc("POST /api/files/upload", uploadFile)
 	routes.HandleFunc("POST /api/files/inbox", fileInbox)
 	routes.HandleFunc("POST /api/files/download", downloadFile)
@@ -122,6 +136,29 @@ func localServer(port uint16, desktop *desktopEndpoints) (*http.Server, *net.TCP
 		routes.ServeHTTP(w, r)
 	}))
 	return server, listener, origin, nil
+}
+
+func changePairingAddress(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Invite  string `json:"invite"`
+		Address string `json:"address"`
+	}
+	if err := signaling.ReadJSON(w, r, &req); err != nil {
+		signaling.Error(w, http.StatusBadRequest, "配对参数无效")
+		return
+	}
+	invite, err := pairing.Parse(req.Invite)
+	if err == nil && strings.TrimSpace(req.Address) != "" {
+		invite, err = invite.WithEndpoint(req.Address)
+	}
+	if err != nil {
+		signaling.Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	signaling.JSON(w, http.StatusOK, struct {
+		Invite  string `json:"invite"`
+		Address string `json:"address"`
+	}{invite.String(), invite.Authority()})
 }
 
 func serveLocal(ctx context.Context, server *http.Server, listener net.Listener) error {
@@ -150,7 +187,7 @@ func forwardWithHeaders(w http.ResponseWriter, r *http.Request, rawInvite string
 		return
 	}
 	request, err := http.NewRequestWithContext(r.Context(), http.MethodPost,
-		"https://"+invite.Address.String()+path, bytes.NewReader(body))
+		"https://"+invite.Authority()+path, bytes.NewReader(body))
 	if err != nil {
 		signaling.Error(w, http.StatusBadRequest, "被控端地址无效")
 		return
@@ -176,17 +213,18 @@ func forwardWithHeaders(w http.ResponseWriter, r *http.Request, rawInvite string
 	}
 	response, err := peerClient(invite, timeout).Do(request)
 	if err != nil {
-		log.Printf("[viewer] POST https://%s%s 网络错误: %v", invite.Address, path, err)
+		address := invite.Authority()
+		log.Printf("[viewer] POST https://%s%s 网络错误: %v", address, path, err)
 		var message string
 		switch {
 		case errors.Is(err, pairing.ErrFingerprint):
 			message = pairing.ErrFingerprint.Error()
 		case tlsConnected.Load():
-			message = fmt.Sprintf("已与 %s 完成 TLS 握手，未收到信令响应。请确认被控服务仍在运行。", invite.Address)
+			message = fmt.Sprintf("已与 %s 完成 TLS 握手，未收到信令响应。请确认被控服务仍在运行。", address)
 		case tcpConnected.Load():
-			message = fmt.Sprintf("已连接 %s 的 TCP 端口，TLS 握手未完成。请确认该端口运行的是当前配对的邻桌服务。", invite.Address)
+			message = fmt.Sprintf("已连接 %s 的 TCP 端口，TLS 握手未完成。请确认该端口运行的是当前配对的邻桌服务。", address)
 		default:
-			message = fmt.Sprintf("无法连接被控端 %s 的 TCP 端口。请确认已开启被控、地址可达，并检查该端口的入站规则。", invite.Address)
+			message = fmt.Sprintf("无法连接被控端 %s 的 TCP 端口。请确认已开启被控、地址可达，并检查该端口的入站规则。", address)
 		}
 		signaling.Error(w, http.StatusBadGateway, message)
 		return
@@ -231,7 +269,7 @@ func recordClientLog(w http.ResponseWriter, r *http.Request) {
 
 func peerClient(invite pairing.Invite, timeout time.Duration) *http.Client {
 	transport := &http.Transport{
-		DialContext:     (&net.Dialer{Timeout: 4 * time.Second}).DialContext,
+		DialContext:     invite.DialContext,
 		TLSClientConfig: invite.TLSConfig(), TLSHandshakeTimeout: 4 * time.Second,
 		DisableKeepAlives: true,
 	}

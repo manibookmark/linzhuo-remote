@@ -84,7 +84,7 @@ func requestSharedFile(w http.ResponseWriter, r *http.Request, rawInvite, sessio
 		signaling.Error(w, http.StatusBadRequest, err.Error())
 		return nil
 	}
-	request, err := http.NewRequestWithContext(r.Context(), http.MethodGet, "https://"+invite.Address.String()+path, nil)
+	request, err := http.NewRequestWithContext(r.Context(), http.MethodGet, "https://"+invite.Authority()+path, nil)
 	if err != nil {
 		signaling.Error(w, http.StatusBadRequest, "被控端地址无效")
 		return nil

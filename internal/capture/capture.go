@@ -39,6 +39,7 @@ type Config struct {
 	H264Level        int
 	H264Profile      string
 	BitrateUpdates   *BitrateUpdates
+	FrameRateUpdates *FrameRateUpdates
 	KeyFrameRequests <-chan struct{}
 	VirtualTarget    DisplayModeSpec
 	VDDAttached    bool

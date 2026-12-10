@@ -290,6 +290,15 @@ func TestChooseAutoProfile(t *testing.T) {
 	if cfg, err := hWiFi.profile("qhd"); err != nil || cfg.Width != 2560 || cfg.Height != 1600 || cfg.FPS != 60 || cfg.BitrateKbps != 10000 || cfg.H264Level != 52 {
 		t.Fatalf("qhd wifi = %+v, err=%v", cfg, err)
 	}
+	// Overlay / routed private network: start safely at 1080p60 4.5Mbps (720p30 for software).
+	got = chooseAutoProfile(netinfo.Overlay, netinfo.Unknown, 3840, 2160, "apple")
+	if got.Width != 1920 || got.Height != 1080 || got.FPS != 60 || got.BitrateKbps != 4500 || got.H264Level != 42 {
+		t.Fatalf("overlay apple = %+v", got)
+	}
+	got = chooseAutoProfile(netinfo.Routed, netinfo.Wired, 2560, 1600, "software")
+	if got.Width != 1280 || got.Height != 720 || got.FPS != 30 || got.BitrateKbps != 2500 || got.H264Level != 31 {
+		t.Fatalf("routed software = %+v", got)
+	}
 	// Log live display/GPU probe on the local host.
 	w, h, gpu := capture.PrimaryDisplayInfo()
 	t.Logf("PrimaryDisplayInfo: %dx%d gpu=%q", w, h, gpu)

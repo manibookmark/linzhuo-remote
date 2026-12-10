@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -14,10 +15,9 @@ import (
 )
 
 const (
-	cfUnicodeText     = 13
-	cfHDrop           = 15
-	maxClipboardFiles = 20
-	gmemMoveable      = 0x0002
+	cfUnicodeText  = 13
+	cfHDrop        = 15
+	gmemMoveable   = 0x0002
 	hwndMessage       = ^uintptr(2) // HWND(-3)
 	clipboardRetry    = 15 * time.Millisecond
 	clipboardWait     = 700 * time.Millisecond
@@ -534,13 +534,10 @@ func encodeWinDropFiles(paths []string) ([]byte, error) {
 	if len(paths) == 0 {
 		return nil, errors.New("没有可写入剪贴板的文件")
 	}
-	if len(paths) > maxClipboardFiles {
-		return nil, fmt.Errorf("一次最多跨设备粘贴 %d 个文件", maxClipboardFiles)
-	}
 	var units []uint16
 	for _, raw := range paths {
 		clean := filepath.Clean(raw)
-		if clean == "" || !filepath.IsAbs(clean) {
+		if clean == "" || !filepath.IsAbs(clean) || strings.ContainsRune(clean, 0) {
 			return nil, errors.New("剪贴板文件路径无效")
 		}
 		units = append(units, utf16.Encode([]rune(clean))...)
@@ -605,6 +602,14 @@ func writeWinClipboardDropFiles(ctx context.Context, payload []byte) error {
 }
 
 func readWinClipboardFiles(ctx context.Context) ([]string, error) {
+	raw, err := readWinDropFiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return decodeWinDropFiles(ctx, raw)
+}
+
+func readWinDropFiles(ctx context.Context) ([]byte, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := waitOpenClipboard(ctx, 0); err != nil {
@@ -623,7 +628,7 @@ func readWinClipboardFiles(ctx context.Context) ([]string, error) {
 	}
 	size, _, _ := globalSize.Call(handle)
 	headerSize := unsafe.Sizeof(dropFilesHeader{})
-	if size < headerSize+4 || size > 4<<20 {
+	if size < headerSize+4 || size > uintptr(^uint(0)>>1) {
 		return nil, errClipboardNoFiles
 	}
 	ptr, _, err := globalLock.Call(handle)
@@ -634,8 +639,16 @@ func readWinClipboardFiles(ctx context.Context) ([]string, error) {
 
 	raw := make([]byte, size)
 	moveMemory.Call(uintptr(unsafe.Pointer(&raw[0])), ptr, size)
+	return raw, nil
+}
+
+func decodeWinDropFiles(ctx context.Context, raw []byte) ([]string, error) {
+	headerSize := unsafe.Sizeof(dropFilesHeader{})
+	if uintptr(len(raw)) < headerSize+4 {
+		return nil, errClipboardNoFiles
+	}
 	header := *(*dropFilesHeader)(unsafe.Pointer(&raw[0]))
-	if uintptr(header.pFiles) < headerSize || uintptr(header.pFiles) >= size || header.fWide == 0 {
+	if offset := uintptr(header.pFiles); offset < headerSize || offset > uintptr(len(raw))-4 || offset%2 != 0 || header.fWide == 0 {
 		return nil, errClipboardNoFiles
 	}
 	unitBytes := raw[header.pFiles:]
@@ -652,6 +665,9 @@ func readWinClipboardFiles(ctx context.Context) ([]string, error) {
 		if i == start {
 			break
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		path := string(utf16.Decode(units[start:i]))
 		start = i + 1
 		info, statErr := os.Stat(path)
@@ -664,9 +680,6 @@ func readWinClipboardFiles(ctx context.Context) ([]string, error) {
 		}
 		if info.Mode().IsRegular() {
 			files = append(files, path)
-			if len(files) > maxClipboardFiles {
-				return nil, fmt.Errorf("一次最多跨设备粘贴 %d 个文件", maxClipboardFiles)
-			}
 		}
 	}
 	if len(files) == 0 {

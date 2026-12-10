@@ -56,8 +56,9 @@ type session struct {
 	clipFiles       clipboardFileStore
 	clipMu          sync.Mutex
 	clipSnapshots   map[string]uint64
-	clipSnapOrder   []string
-	clipCopyStop    context.CancelFunc
+	clipSnapOrder      []string
+	clipCopyStop       context.CancelFunc
+	clipCopyGeneration uint64
 	lastMotion      uint64
 	lastControl     uint64
 	pendingMove     *positionedEvent
@@ -65,13 +66,11 @@ type session struct {
 	problem         string
 	token           string
 	source          netip.Addr
+	link            netinfo.Link
 	rtcpStats       videoRTCPStats
 	lastTelemetry   atomic.Int64
 	controlDC       atomic.Pointer[webrtc.DataChannel]
-	viewerFreezes   atomic.Uint64
-	viewerDropped   atomic.Uint64
-	viewerRTTMs     atomic.Int32
-	viewerDecMs     atomic.Int32
+	viewerStats     atomic.Pointer[viewerVideoStats]
 	viewerBuffer    atomic.Pointer[bufferPacingReport]
 	viewerLink      atomic.Value
 	viewerW         int
@@ -92,6 +91,16 @@ type session struct {
 const playoutDelayURI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
 
 var playoutDelayZero = []byte{0, 0, 0}
+
+type viewerVideoStats struct {
+	at      time.Time
+	fps     int
+	rttMs   int
+	decMs   int
+	freezes uint64
+	dropped uint64
+	hidden  bool
+}
 
 type videoRTCPStats struct {
 	nack     atomic.Uint64
@@ -246,24 +255,26 @@ func (s *session) handleChannel(channel *webrtc.DataChannel) {
 			s.prepareAudioRouting()
 			micAvailable, micDevice, micProblem := s.host.micInfo()
 			clipboardEnabled := clipboard != nil && clipboard.ClipboardAvailable()
+			clipboardFilesEnabled := clipboardEnabled && s.host.options.approvals && hasFileClipboard
 			capabilities := struct {
-				Type            string `json:"type"`
-				Clipboard       bool   `json:"clipboard"`
-				ClipboardFiles  bool   `json:"clipboardFiles"`
-				ClipboardAnchor bool   `json:"clipboardAnchor,omitempty"`
-				PositionedWheel bool   `json:"positionedWheel"`
-				Files           bool   `json:"files"`
-				FileReceive     bool   `json:"fileReceive"`
-				Audio           bool   `json:"audio"`
-				Mic             bool   `json:"mic"`
-				MicDevice       string `json:"micDevice,omitempty"`
-				MicProblem      string `json:"micProblem,omitempty"`
-				HostLink        string `json:"hostLink"`
-				HostOS          string `json:"hostOS,omitempty"`
-				LiveQuality     bool   `json:"liveQuality"`
-				ServiceMode     bool   `json:"serviceMode,omitempty"`
-				BackgroundPause bool   `json:"backgroundPause,omitempty"`
-			}{"capabilities", clipboardEnabled, clipboardEnabled && s.host.options.approvals && hasFileClipboard, clipboardEnabled && hasSeqClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, micAvailable, micDevice, micProblem, string(s.host.link), runtime.GOOS, true, capture.IsRunningAsSystem(), true}
+				Type                 string `json:"type"`
+				Clipboard            bool   `json:"clipboard"`
+				ClipboardFiles       bool   `json:"clipboardFiles"`
+				ClipboardFileBatches bool   `json:"clipboardFileBatches,omitempty"`
+				ClipboardAnchor      bool   `json:"clipboardAnchor,omitempty"`
+				PositionedWheel      bool   `json:"positionedWheel"`
+				Files                bool   `json:"files"`
+				FileReceive          bool   `json:"fileReceive"`
+				Audio                bool   `json:"audio"`
+				Mic                  bool   `json:"mic"`
+				MicDevice            string `json:"micDevice,omitempty"`
+				MicProblem           string `json:"micProblem,omitempty"`
+				HostLink             string `json:"hostLink"`
+				HostOS               string `json:"hostOS,omitempty"`
+				LiveQuality          bool   `json:"liveQuality"`
+				ServiceMode          bool   `json:"serviceMode,omitempty"`
+				BackgroundPause      bool   `json:"backgroundPause,omitempty"`
+			}{"capabilities", clipboardEnabled, clipboardFilesEnabled, clipboardFilesEnabled, clipboardEnabled && hasSeqClipboard, true, s.host.options.approvals, s.host.options.approvals, s.audioTrack != nil, micAvailable, micDevice, micProblem, string(s.effectiveLink()), runtime.GOOS, true, capture.IsRunningAsSystem(), true}
 			payload, _ := json.Marshal(capabilities)
 			_ = channel.SendText(string(payload))
 			s.controlDC.Store(channel)
@@ -494,16 +505,16 @@ func (s *session) handleTelemetry(msgType string, data []byte) bool {
 	if json.Unmarshal(data, &t) != nil {
 		return true
 	}
-	s.viewerFreezes.Store(t.Freezes)
-	s.viewerDropped.Store(t.Dropped)
-	s.viewerRTTMs.Store(int32(t.RTTMs))
-	s.viewerDecMs.Store(int32(t.DecMs))
+	s.viewerStats.Store(&viewerVideoStats{
+		at: now, fps: min(max(t.FPS, 0), 240), rttMs: t.RTTMs, decMs: t.DecMs,
+		freezes: t.Freezes, dropped: t.Dropped, hidden: t.Hidden || t.Paused,
+	})
 	if t.Link != "" && len(t.Link) <= 16 {
 		s.viewerLink.Store(t.Link)
 	}
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		var report *bufferPacingReport
-		if !t.Paused && !t.Hidden && t.FPS > 0 && (s.host.link == netinfo.WiFi || s.viewerLinkName() == string(netinfo.WiFi)) {
+		if !t.Paused && !t.Hidden && t.FPS > 0 && s.usesPacedLink() {
 			report = nextBufferPacing(s.viewerBuffer.Load(), now, t.JBMs, t.JBMinMs)
 		}
 		s.viewerBuffer.Store(report)
@@ -524,6 +535,25 @@ func (s *session) viewerLinkName() string {
 		return v
 	}
 	return ""
+}
+
+func (s *session) effectiveLink() netinfo.Link {
+	if s.link != "" {
+		return s.link
+	}
+	if s.host != nil {
+		return s.host.link
+	}
+	return netinfo.Unknown
+}
+
+func (s *session) usesPacedLink() bool {
+	link := s.effectiveLink()
+	return link == netinfo.WiFi || link == netinfo.Overlay || link == netinfo.Routed || s.viewerLinkName() == string(netinfo.WiFi)
+}
+
+func (s *session) profile(preset string) (capture.Config, error) {
+	return s.host.profileForLink(preset, s.effectiveLink())
 }
 
 func isValidPreset(preset string) bool {
@@ -622,7 +652,7 @@ func (s *session) notifyStream(cfg capture.Config, maxKbps int, preset string, a
 		PerfLevel    int    `json:"perfLevel"`
 		HostLink     string `json:"hostLink"`
 		Reason       string `json:"reason,omitempty"`
-	}{"stream", preset, autoMode, cfg.Width, cfg.Height, cfg.FPS, cfg.BitrateKbps, maxKbps, bitrateLevel, perfLevel, string(s.host.link), reason})
+	}{"stream", preset, autoMode, cfg.Width, cfg.Height, cfg.FPS, cfg.BitrateKbps, maxKbps, bitrateLevel, perfLevel, string(s.effectiveLink()), reason})
 	_ = channel.SendText(string(payload))
 }
 
@@ -788,14 +818,14 @@ func (s *session) run(config capture.Config) {
 		if currentPreset == "auto-wifi" {
 			viewerLink = "wifi"
 		}
-		virtualTarget = capture.ChooseVirtualDisplayTarget(s.viewerW, s.viewerH, string(s.host.link), viewerLink, gpu)
+		virtualTarget = capture.ChooseVirtualDisplayTarget(s.viewerW, s.viewerH, string(s.effectiveLink()), viewerLink, gpu)
 		if capture.NeedsVirtualDisplay() || capture.HasOnlyParsecVirtualDisplay() {
 			if installed, _ := capture.VDDStatus(); installed {
 				if lease, vErr := capture.EnsureVirtualDisplay(s.ctx, virtualTarget); vErr == nil && lease != nil {
 					defer lease.Close()
 					vddAttached = true
 					if autoMode {
-						if refreshed, pErr := s.host.profile(currentPreset); pErr == nil {
+						if refreshed, pErr := s.profile(currentPreset); pErr == nil {
 							refreshed.H264Profile = s.h264Profile
 							config = refreshed
 						}
@@ -815,17 +845,18 @@ func (s *session) run(config capture.Config) {
 	controller := newBitrateController(0, time.Now())
 	config = applyAdaptiveConfig(baseConfig, controller.level, controller.perfLevel)
 	s.host.logger.Printf("远控已连接，来源 %s，本机网络 %s，画质档位 %s（%d×%d %d fps），码率 %d/%d kbps",
-		s.source, s.host.link, currentPreset, config.Width, config.Height, config.FPS, config.BitrateKbps, baseConfig.BitrateKbps)
+		s.source, s.effectiveLink(), currentPreset, config.Width, config.Height, config.FPS, config.BitrateKbps, baseConfig.BitrateKbps)
 	s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, controller.level, controller.perfLevel, "")
-	pacer := newBurstPacer(s.host.link == netinfo.Wired)
+	pacer := newBurstPacer(s.effectiveLink() == netinfo.Wired)
 	defer pacer.close()
 	s.host.rtx.reset()
 	var congestedUntil time.Time
 	var rewriter rtpRewriter
 	lastLog := time.Now()
 	var winPkts, winBytes, winFrames, winGaps uint64
-	var prevNack, prevPLI, prevFIR, prevRR, prevFreezes, prevDropped uint64
-	var freezeBaseline, dropBaseline, announced bool
+	var prevNack, prevPLI, prevFIR, prevRR uint64
+	var prevViewer *viewerVideoStats
+	var announced bool
 	var haveSeq bool
 	var lastSeq uint16
 	var restartAdaptReason string
@@ -850,12 +881,11 @@ func (s *session) run(config capture.Config) {
 			prevPLI = s.rtcpStats.pli.Load()
 			prevFIR = s.rtcpStats.fir.Load()
 			prevRR = s.rtcpStats.rrCount.Load()
-			freezeBaseline, dropBaseline = false, false
+			prevViewer = nil
 			// Clear stale pre-pause network metrics and restore full preset
 			// bitrate on resume so an old Wi-Fi blip never leaves the resumed
 			// session trapped in a degraded adaptive tier.
-			s.viewerRTTMs.Store(-1)
-			s.viewerDecMs.Store(-1)
+			s.viewerStats.Store(nil)
 			s.viewerBuffer.Store(nil)
 			s.host.rtx.reset()
 			congestedUntil = time.Time{}
@@ -874,7 +904,7 @@ func (s *session) run(config capture.Config) {
 		s.qualityMu.Unlock()
 		if pendingEarly != "" {
 			cancelCapture()
-			if nextBase, pErr := s.host.profile(pendingEarly); pErr == nil {
+			if nextBase, pErr := s.profile(pendingEarly); pErr == nil {
 				nextBase.H264Profile = s.h264Profile
 				nextBase.VirtualTarget = virtualTarget
 				nextBase.VDDAttached = vddAttached
@@ -904,10 +934,11 @@ func (s *session) run(config capture.Config) {
 		attemptConfig.KeyFrameRequests = s.keyFrameReq
 		if runtime.GOOS == "darwin" {
 			attemptConfig.BitrateUpdates = capture.NewBitrateUpdates()
+			attemptConfig.FrameRateUpdates = capture.NewFrameRateUpdates(baseConfig.FPS)
 		}
 		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 			now := time.Now()
-			wired := s.host.link == netinfo.Wired && s.viewerLinkName() != string(netinfo.WiFi)
+			wired := s.effectiveLink() == netinfo.Wired && !s.usesPacedLink()
 			smooth := config.Width >= 2560 || config.Height >= 1440
 			if report := s.viewerBuffer.Load(); report.fresh(now) && report.smooth {
 				smooth = true
@@ -932,6 +963,12 @@ func (s *session) run(config capture.Config) {
 			s.host.logger.Printf("[adapt] 画质调整 %d×%d@%dfps %dkbps → %d×%d@%dfps %dkbps（%s）",
 				config.Width, config.Height, config.FPS, config.BitrateKbps,
 				candidate.Width, candidate.Height, candidate.FPS, candidate.BitrateKbps, reason)
+			if isFrameRateOnlyChange(config, candidate) && attemptConfig.FrameRateUpdates.TrySet(candidate.FPS) {
+				config, nextAdaptCfg = candidate, nil
+				s.host.logger.Printf("[adapt] 已在线调整帧率至 %d fps", config.FPS)
+				s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, level, perf, reason)
+				return
+			}
 			updates := attemptConfig.BitrateUpdates
 			if updates.Available() && isBitrateOnlyChange(config, candidate) {
 				bitrateApplied = updateCaptureBitrate(captureCtx, updates.Set, candidate.BitrateKbps, func(err error) {
@@ -986,13 +1023,17 @@ func (s *session) run(config capture.Config) {
 				curPLI := s.rtcpStats.pli.Load()
 				curFIR := s.rtcpStats.fir.Load()
 				curRR := s.rtcpStats.rrCount.Load()
-				curFreezes := s.viewerFreezes.Load()
-				curDropped := s.viewerDropped.Load()
-				rttMs := int(s.viewerRTTMs.Load())
-				decMs := int(s.viewerDecMs.Load())
-				if lastTel := s.lastTelemetry.Load(); lastTel == 0 || now.UnixNano()-lastTel > int64(6*time.Second) {
-					rttMs, decMs = -1, -1
+				viewer := s.viewerStats.Load()
+				rttMs, decMs, viewerFPS := -1, -1, 0
+				var stalled, viewerDropped bool
+				if viewer != nil && !viewer.hidden && now.Sub(viewer.at) <= 6*time.Second {
+					rttMs, decMs, viewerFPS = viewer.rttMs, viewer.decMs, viewer.fps
+					if prevViewer != nil && !prevViewer.hidden {
+						stalled = viewer.freezes > prevViewer.freezes
+						viewerDropped = viewer.dropped > prevViewer.dropped
+					}
 				}
+				prevViewer = viewer
 				rrFrac := float64(s.rtcpStats.rrFrac.Load()) / 256.0
 				if curRR == prevRR {
 					rrFrac = 0 // no fresh receiver report in this window
@@ -1007,7 +1048,7 @@ func (s *session) run(config capture.Config) {
 					smooth := (report.fresh(now) && report.smooth) ||
 						config.Width >= 2560 || config.Height >= 1440 ||
 						curNack > prevNack
-					wired := s.host.link == netinfo.Wired && s.viewerLinkName() != string(netinfo.WiFi)
+					wired := s.effectiveLink() == netinfo.Wired && !s.usesPacedLink()
 					if !wired && (curNack > prevNack || loss >= 0.03 || rttMs >= 200) {
 						congestedUntil = now.Add(8 * time.Second)
 					}
@@ -1015,19 +1056,15 @@ func (s *session) run(config capture.Config) {
 					s.host.rtx.setCongested(congested)
 					pacer.configureLink(wired, smooth, congested)
 				}
-				stalled := freezeBaseline && curFreezes > prevFreezes
-				prevFreezes, freezeBaseline = curFreezes, true
-				viewerDropped := dropBaseline && curDropped > prevDropped
-				prevDropped, dropBaseline = curDropped, true
 				if !announced {
 					announced = true
 					s.notifyStream(config, baseConfig.BitrateKbps, currentPreset, autoMode, controller.level, controller.perfLevel, "")
 				}
 				s.host.logger.Printf(
-					"[video-tx] fps=%.1f pkts/s=%.0f kbps=%.0f cap=%d gaps=%d rtcp(nack=%d pli=%d fir=%d rrLost=%d frac=%.1f%% jitter=%d) rtt=%dms decMs=%dms perf=%d viewer=%s firstBurst=%d",
+					"[video-tx] fps=%.1f pkts/s=%.0f kbps=%.0f cap=%d gaps=%d rtcp(nack=%d pli=%d fir=%d rrLost=%d frac=%.1f%% jitter=%d) rtt=%dms decMs=%dms viewerFPS=%d perf=%d viewer=%s firstBurst=%d",
 					actualFPS, float64(winPkts)/dt, actualKbps, config.BitrateKbps, winGaps,
 					curNack-prevNack, curPLI-prevPLI, curFIR-prevFIR, s.rtcpStats.rrLost.Load(), rrFrac*100,
-					s.rtcpStats.rrJitter.Load(), rttMs, decMs, controller.perfLevel, s.viewerLinkName(), pacer.firstWait-1,
+					s.rtcpStats.rrJitter.Load(), rttMs, decMs, viewerFPS, controller.perfLevel, s.viewerLinkName(), pacer.firstWait-1,
 				)
 				allowPerf := autoMode
 				maxPerf := maxPerfLevel(baseConfig)
@@ -1048,6 +1085,7 @@ func (s *session) run(config capture.Config) {
 					targetFPS:     config.FPS,
 					rttMs:         rttMs,
 					decMs:         decMs,
+					viewerFPS:     viewerFPS,
 					viewerDropped: viewerDropped,
 					stalled:       stalled,
 					allowPerf:     allowPerf,
@@ -1076,7 +1114,7 @@ func (s *session) run(config capture.Config) {
 			break
 		}
 		if pendingPreset != "" {
-			if nextBase, pErr := s.host.profile(pendingPreset); pErr == nil {
+			if nextBase, pErr := s.profile(pendingPreset); pErr == nil {
 				nextBase.H264Profile = s.h264Profile
 				nextBase.VirtualTarget = virtualTarget
 				nextBase.VDDAttached = vddAttached
@@ -1113,12 +1151,11 @@ func (s *session) run(config capture.Config) {
 			prevPLI = s.rtcpStats.pli.Load()
 			prevFIR = s.rtcpStats.fir.Load()
 			prevRR = s.rtcpStats.rrCount.Load()
-			freezeBaseline, dropBaseline = false, false
+			prevViewer = nil
 			// Clear stale pre-pause network metrics and restore full preset
 			// bitrate on resume so an old Wi-Fi blip never leaves the resumed
 			// session trapped in a degraded adaptive tier.
-			s.viewerRTTMs.Store(-1)
-			s.viewerDecMs.Store(-1)
+			s.viewerStats.Store(nil)
 			s.viewerBuffer.Store(nil)
 			s.host.rtx.reset()
 			congestedUntil = time.Time{}

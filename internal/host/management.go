@@ -2,7 +2,6 @@ package host
 
 import (
 	"encoding/hex"
-	"net/netip"
 
 	"lanremote/internal/discovery"
 	"lanremote/internal/pairing"
@@ -19,9 +18,9 @@ func (d *Desktop) RememberOwnerInvite(raw string) (int, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.ownerInvites == nil {
-		d.ownerInvites = make(map[netip.AddrPort]pairing.Invite)
+		d.ownerInvites = make(map[[32]byte]pairing.Invite)
 	}
-	d.ownerInvites[invite.Address] = invite
+	d.ownerInvites[invite.Fingerprint] = invite
 	return len(d.ownerInvites), nil
 }
 
@@ -37,7 +36,8 @@ func (d *Desktop) managementPeers() []managementPeer {
 	peers := make([]managementPeer, 0, len(d.ownerInvites))
 	for _, invite := range d.ownerInvites {
 		id := hex.EncodeToString(invite.Fingerprint[:])
-		dev := discovery.Device{ID: id, Fingerprint: id, Name: invite.Address.Addr().String(), Address: invite.Address.String()}
+		address := invite.Authority()
+		dev := discovery.Device{ID: id, Fingerprint: id, Name: address, Address: address}
 		for _, nearby := range discovered {
 			if nearby.Address == dev.Address && nearby.Fingerprint == id {
 				dev = nearby

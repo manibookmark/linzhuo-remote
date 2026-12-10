@@ -45,6 +45,8 @@ type clipboardResult struct {
 	ID          string              `json:"id"`
 	Text        *string             `json:"text,omitempty"`
 	Files       []clipboardFileMeta `json:"files,omitempty"`
+	FileBatch   string              `json:"fileBatch,omitempty"`
+	FileCount   int                 `json:"fileCount,omitempty"`
 	Error       string              `json:"error,omitempty"`
 	UsedRemote  bool                `json:"usedRemote,omitempty"`
 	AnchorValid bool                `json:"anchorValid,omitempty"`
@@ -82,6 +84,7 @@ func (s *session) cancelClipboardCopy() {
 	s.clipMu.Lock()
 	stop := s.clipCopyStop
 	s.clipCopyStop = nil
+	s.clipCopyGeneration++
 	s.clipMu.Unlock()
 	if stop != nil {
 		stop()
@@ -94,7 +97,11 @@ func (s *session) sendClipboardResult(channel *webrtc.DataChannel, result clipbo
 	}
 	payload := encodeClipboardResult(result)
 	if len(payload) > clipboardMessageLimit {
-		result.Text, result.Error = nil, "文本过长，剪贴板消息最多支持 60 KiB。"
+		if len(result.Files) > 0 {
+			result.Files, result.Error = nil, "文件清单太长，请更新主控端后重试。"
+		} else {
+			result.Text, result.Error = nil, "文本过长，剪贴板消息最多支持 60 KiB。"
+		}
 		payload = encodeClipboardResult(result)
 	}
 	_ = channel.SendText(payload)
@@ -124,7 +131,7 @@ func (s *session) handleClipboard(channel *webrtc.DataChannel, device clipboardD
 		if asyncDev, ok := device.(asyncCopyDevice); ok {
 			_, hasFiles := device.(fileClipboardDevice)
 			allowFiles := hasFiles && s.host != nil && s.host.options.approvals
-			s.startAsyncClipboardCopy(channel, asyncDev, allowFiles, header.ID)
+			s.startAsyncClipboardCopy(channel, asyncDev, allowFiles, clipboardBatchRequested(raw), header.ID)
 			return true
 		}
 	}
@@ -140,7 +147,34 @@ func (s *session) handleClipboard(channel *webrtc.DataChannel, device clipboardD
 	return true
 }
 
-func (s *session) startAsyncClipboardCopy(channel *webrtc.DataChannel, device asyncCopyDevice, allowFiles bool, id string) {
+func clipboardBatchRequested(raw []byte) bool {
+	var request struct {
+		FileBatches bool `json:"fileBatches"`
+	}
+	return json.Unmarshal(raw, &request) == nil && request.FileBatches
+}
+
+func (s *session) setCopiedFiles(ctx context.Context, result *clipboardResult, files []string, fileBatches bool, generation uint64) bool {
+	batch, err := prepareClipboardCopy(ctx, files)
+	s.clipMu.Lock()
+	defer s.clipMu.Unlock()
+	if ctx.Err() != nil || (generation != 0 && s.clipCopyGeneration != generation) {
+		return false
+	}
+	if err != nil {
+		result.Error = err.Error()
+		return true
+	}
+	s.clipFiles.setCopied(batch)
+	if fileBatches {
+		result.FileBatch, result.FileCount = batch.id, len(batch.manifest)
+	} else {
+		result.Files = batch.manifest
+	}
+	return true
+}
+
+func (s *session) startAsyncClipboardCopy(channel *webrtc.DataChannel, device asyncCopyDevice, allowFiles, fileBatches bool, id string) {
 	s.eventMu.Lock()
 	if s.ctx.Err() != nil {
 		s.eventMu.Unlock()
@@ -166,19 +200,26 @@ func (s *session) startAsyncClipboardCopy(channel *webrtc.DataChannel, device as
 		s.sendClipboardResult(channel, result)
 		return
 	}
-	waitCtx, waitCancel := context.WithTimeout(s.ctx, 1500*time.Millisecond)
+	copyCtx, copyCancel := context.WithCancel(s.ctx)
+	waitFor := 1500 * time.Millisecond
+	if allowFiles && fileBatches {
+		waitFor = 8 * time.Second
+	}
+	waitCtx, waitCancel := context.WithTimeout(copyCtx, waitFor)
 	s.clipMu.Lock()
-	s.clipCopyStop = waitCancel
+	s.clipCopyStop = copyCancel
+	generation := s.clipCopyGeneration
 	s.clipMu.Unlock()
 	s.eventMu.Unlock()
 
 	go func() {
-		defer waitCancel()
+		defer copyCancel()
 		text, files, waitErr := device.ClipboardWaitCopy(waitCtx, before)
+		waitCancel()
 		if !allowFiles {
 			files = nil
 		}
-		if s.ctx.Err() != nil {
+		if copyCtx.Err() != nil {
 			return
 		}
 		result := clipboardResult{Type: "clipboard-result", ID: id}
@@ -199,13 +240,9 @@ func (s *session) startAsyncClipboardCopy(channel *webrtc.DataChannel, device as
 			return
 		}
 		if len(files) > 0 {
-			metas, regErr := s.clipFiles.registerCopied(files)
-			if regErr != nil {
-				result.Error = regErr.Error()
-			} else {
-				result.Files = metas
+			if s.setCopiedFiles(copyCtx, &result, files, fileBatches, generation) {
+				s.sendClipboardResult(channel, result)
 			}
-			s.sendClipboardResult(channel, result)
 			return
 		}
 		result.Text = &text
@@ -227,7 +264,11 @@ func (s *session) runClipboard(device clipboardDevice, action string, raw []byte
 	if s.ctx.Err() != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
+	timeout := 2 * time.Second
+	if action == "clipboard-paste-files" {
+		timeout = 25 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, timeout)
 	defer cancel()
 	var err error
 	var text string
@@ -276,21 +317,37 @@ func (s *session) runClipboard(device clipboardDevice, action string, raw []byte
 			return
 		}
 		var request struct {
-			Files  []string `json:"files"`
-			Anchor string   `json:"anchor"`
+			Files     []string `json:"files"`
+			FileBatch string   `json:"fileBatch"`
+			FileCount int      `json:"fileCount"`
+			Anchor    string   `json:"anchor"`
 		}
-		if json.Unmarshal(raw, &request) != nil || len(request.Files) == 0 {
+		if json.Unmarshal(raw, &request) != nil || request.FileCount < 0 {
 			result.Error = "没有可粘贴的文件。"
 			return
 		}
+		if request.FileBatch == "" && len(request.Files) == 0 ||
+			request.FileBatch != "" && (!validClipboardID(request.FileBatch) || len(request.Files) > 0) {
+			result.Error = "剪贴板文件批次无效。"
+			return
+		}
 		if hasSeq && request.Anchor != "" && s.clipboardChangedSince(request.Anchor, seqDev.ClipboardSeq()) {
+			if request.FileBatch != "" {
+				s.clipFiles.discardPastedBatch(request.FileBatch)
+			}
 			err = seqDev.ClipboardSendPaste(ctx)
 			if err == nil {
 				result.UsedRemote = true
 			}
 			break
 		}
-		paths, resolveErr := s.clipFiles.resolvePasted(request.Files)
+		var paths []string
+		var resolveErr error
+		if request.FileBatch != "" {
+			paths, resolveErr = s.clipFiles.takePastedBatch(request.FileBatch, request.FileCount)
+		} else {
+			paths, resolveErr = s.clipFiles.resolvePasted(request.Files)
+		}
 		if resolveErr != nil {
 			result.Error = resolveErr.Error()
 			return
@@ -331,12 +388,7 @@ func (s *session) runClipboard(device clipboardDevice, action string, raw []byte
 		return
 	}
 	if len(files) > 0 {
-		metas, regErr := s.clipFiles.registerCopied(files)
-		if regErr != nil {
-			result.Error = regErr.Error()
-			return
-		}
-		result.Files = metas
+		s.setCopiedFiles(s.ctx, result, files, clipboardBatchRequested(raw), 0)
 		return
 	}
 	if action != "clipboard-paste" && action != "clipboard-paste-files" && action != "clipboard-check-anchor" {
