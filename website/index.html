@@ -12,8 +12,8 @@
   <title>邻桌 Linzhuo · 开源跨设备局域网远控</title>
   <link rel="canonical" href="https://lz.zj-ai.cn/">
   <link rel="icon" type="image/png" href="./assets/linzhuo-app-icon.png?v=offline1">
-  <link rel="stylesheet" href="./styles.css?v=1.0.0">
-  <script src="./platforms.js?v=1.0.0" defer></script>
+  <link rel="stylesheet" href="./styles.css?v=1.0.1">
+  <script src="./platforms.js?v=1.0.1" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到正文</a>
@@ -48,7 +48,7 @@
           <div class="hero-cta-group">
             <a class="btn-primary" id="hero-primary-cta" href="#download">选择平台下载 <span aria-hidden="true">↓</span></a>
             <p class="hero-meta">
-              <span id="hero-meta-release">Windows / macOS / Linux v1.0.0 · Android v0.2.0</span>
+              <span id="hero-meta-release">Windows / macOS / Linux v1.0.1 · Android v0.2.0</span>
               <span class="hero-meta-sep" aria-hidden="true">·</span>
               <a href="#download">全部 5 个平台</a>
               <span class="hero-meta-sep" aria-hidden="true">·</span>
@@ -145,7 +145,7 @@
                           </div>
                         </div>
                         <div class="mock-toast">
-                          <span>已复制剪贴板文件（单文件上限 512 MiB）</span>
+                          <span>已复制剪贴板文件（流式批量互传，不限总大小）</span>
                           <span>Ctrl+Alt+←/→ 切换主机</span>
                         </div>
                       </div>
@@ -314,12 +314,12 @@
           <section class="platform-panel" id="windows" aria-labelledby="tab-windows">
             <div class="platform-summary">
               <h3>Windows 桌面客户端</h3>
-              <p class="platform-release">Windows 10 / 11 x64 正式版 v1.0.0 · Windows 7 SP1 兼容预览版</p>
+              <p class="platform-release">Windows 10 / 11 x64 正式版 v1.0.1 · Windows 7 SP1 兼容预览版</p>
               <p>在目标电脑上运行联网安装器，它会识别 Windows 版本和系统位数，下载对应版本。Windows 7 SP1 提供 32 位和 64 位预览版。</p>
               <div class="platform-actions">
-                <a class="btn-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-windows-online-setup.exe">下载 Windows 联网安装器 <span aria-hidden="true">↓</span></a>
+                <a class="btn-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-windows-online-setup.exe">下载 Windows 联网安装器 <span aria-hidden="true">↓</span></a>
                 <div class="secondary-links">
-                  <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-windows-x64.exe">Windows 10 / 11 x64 绿色版</a>
+                  <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-windows-x64.exe">Windows 10 / 11 x64 绿色版</a>
                   <a href="https://yl.zj-ai.cn/linzhuo/downloads/SHA256SUMS.txt">SHA-256 校验清单</a>
                 </div>
               </div>
@@ -335,12 +335,12 @@
           <section class="platform-panel" id="macos" aria-labelledby="tab-macos">
             <div class="platform-summary">
               <h3>macOS 通用客户端</h3>
-              <p class="platform-release">v1.0.0 · macOS 12.0 及以上（Apple 芯片与 Intel 通用）</p>
+              <p class="platform-release">v1.0.1 · macOS 12.0 及以上（Apple 芯片与 Intel 通用）</p>
               <p>与 Windows 完整互通，macOS 12.3+ 原生采用 ScreenCaptureKit 与 VideoToolbox 零拷贝直推 H.264，支持跨系统快捷键映射。</p>
               <div class="platform-actions">
-                <a class="btn-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-macos-universal.dmg">下载通用 DMG 安装包 <span aria-hidden="true">↓</span></a>
+                <a class="btn-primary" href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-macos-universal.dmg">下载通用 DMG 安装包 <span aria-hidden="true">↓</span></a>
                 <div class="secondary-links">
-                  <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-macos-universal.zip">ZIP 压缩包</a>
+                  <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-macos-universal.zip">ZIP 压缩包</a>
                   <a href="https://yl.zj-ai.cn/linzhuo/downloads/SHA256SUMS.txt">SHA-256 校验清单</a>
                 </div>
               </div>
@@ -356,13 +356,13 @@
           <section class="platform-panel platform-panel-linux" id="linux" aria-labelledby="tab-linux">
             <div class="platform-summary">
               <h3>Linux 桌面版与信创包</h3>
-              <p class="platform-release">桌面版 v1.0.0 · DEB / RPM / 便携包 · 5 种 CPU 架构</p>
+              <p class="platform-release">桌面版 v1.0.1 · DEB / RPM / 便携包 · 5 种 CPU 架构</p>
               <p>主控界面在本机浏览器打开，被控端支持 X11 与具备 RemoteDesktop / ScreenCast 门户的 Wayland 桌面。在 Ubuntu 允许并记住常用主控后，可从「附近设备」重连，也可在两端复制、粘贴纯文本。</p>
               <div class="platform-actions">
                 <a class="btn-primary" id="linux-primary-cta" href="https://yl.zj-ai.cn/linzhuo/downloads/linzhuo-linux-install.sh">下载 Ubuntu / Debian 联网安装脚本 <span aria-hidden="true">↓</span></a>
                 <div class="secondary-links">
                   <a href="#linux-packages">其他发行版与架构</a>
-                  <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-amd64.tar.gz">统信 UOS 推荐（amd64 便携包）</a>
+                  <a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-amd64.tar.gz">统信 UOS 推荐（amd64 便携包）</a>
                   <a href="https://yl.zj-ai.cn/linzhuo/downloads/SHA256SUMS.txt">SHA-256 校验清单</a>
                 </div>
               </div>
@@ -370,14 +370,14 @@
             <dl class="platform-facts">
               <div><dt>联网安装与更新</dt><dd>Ubuntu 24.04 / 26.04、Debian 13 的 amd64 和 arm64 电脑可用同一脚本。在下载目录运行 <code>sudo bash ./linzhuo-linux-install.sh</code>，脚本会按系统和架构安装，并通过邻桌签名 APT 仓库接收更新。已安装官方 DEB（含 v0.9.5 离线版）的电脑可直接运行此脚本，原位升级。</dd></div>
               <div><dt>按发行版选包</dt><dd>Ubuntu、Debian、银河麒麟桌面 V10 选 <strong>DEB</strong>；Fedora、RHEL、openEuler 选 <strong>RPM</strong>；统信 UOS V20 1070（默认签名策略拒绝 DEB）及免安装场景选 <strong>tar.gz 便携包</strong>。</dd></div>
-              <div><dt>安装与启动</dt><dd>下载目录运行 <code>sudo apt install ./Linzhuo-1.0.0-linux-amd64.deb</code> 或 <code>sudo dnf install ./Linzhuo-1.0.0-linux-amd64.rpm</code>；便携包解压后普通用户运行 <code>./linzhuo</code>。</dd></div>
+              <div><dt>安装与启动</dt><dd>下载目录运行 <code>sudo apt install ./Linzhuo-1.0.1-linux-amd64.deb</code> 或 <code>sudo dnf install ./Linzhuo-1.0.1-linux-amd64.rpm</code>；便携包解压后普通用户运行 <code>./linzhuo</code>。</dd></div>
               <div><dt>架构确认</dt><dd>终端运行 <code>uname -m</code> 核对 CPU 架构，APT 系统也可用 <code>dpkg --print-architecture</code>。</dd></div>
             </dl>
 
             <div class="linux-matrix" id="linux-packages">
               <div class="table-scroll">
                 <table class="data-table">
-                  <caption>全部 5 种 CPU 架构与 3 种打包格式（v1.0.0）</caption>
+                  <caption>全部 5 种 CPU 架构与 3 种打包格式（v1.0.1）</caption>
                   <thead>
                     <tr>
                       <th scope="col">架构标识</th>
@@ -391,37 +391,37 @@
                     <tr>
                       <th scope="row"><code>amd64</code></th>
                       <td>x86_64（Intel、AMD、海光、兆芯）· Ubuntu / 麒麟 / 统信已实测</td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-amd64.deb" aria-label="下载 amd64 DEB">DEB</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-amd64.rpm" aria-label="下载 amd64 RPM">RPM</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-amd64.tar.gz" aria-label="下载 amd64 便携包">tar.gz</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-amd64.deb" aria-label="下载 amd64 DEB">DEB</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-amd64.rpm" aria-label="下载 amd64 RPM">RPM</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-amd64.tar.gz" aria-label="下载 amd64 便携包">tar.gz</a></td>
                     </tr>
                     <tr>
                       <th scope="row"><code>arm64</code></th>
                       <td>aarch64（飞腾、鲲鹏等 64 位 ARM）· 已构建待实机验证</td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-arm64.deb" aria-label="下载 arm64 DEB">DEB</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-arm64.rpm" aria-label="下载 arm64 RPM">RPM</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-arm64.tar.gz" aria-label="下载 arm64 便携包">tar.gz</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-arm64.deb" aria-label="下载 arm64 DEB">DEB</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-arm64.rpm" aria-label="下载 arm64 RPM">RPM</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-arm64.tar.gz" aria-label="下载 arm64 便携包">tar.gz</a></td>
                     </tr>
                     <tr>
                       <th scope="row"><code>loong64</code></th>
                       <td>loongarch64（龙芯 3A5000 / 3A6000 上游新世界 ABI）· 已构建待实机验证</td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-loong64.deb" aria-label="下载 loong64 DEB">DEB</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-loong64.rpm" aria-label="下载 loong64 RPM">RPM</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-loong64.tar.gz" aria-label="下载 loong64 便携包">tar.gz</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-loong64.deb" aria-label="下载 loong64 DEB">DEB</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-loong64.rpm" aria-label="下载 loong64 RPM">RPM</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-loong64.tar.gz" aria-label="下载 loong64 便携包">tar.gz</a></td>
                     </tr>
                     <tr>
                       <th scope="row"><code>mips64le</code></th>
                       <td>小端 MIPS64（龙芯 3A3000 / 4000，Debian 称 mips64el）· 已构建待实机验证</td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-mips64le.deb" aria-label="下载 mips64le DEB">DEB</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-mips64le.rpm" aria-label="下载 mips64le RPM">RPM</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-mips64le.tar.gz" aria-label="下载 mips64le 便携包">tar.gz</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-mips64le.deb" aria-label="下载 mips64le DEB">DEB</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-mips64le.rpm" aria-label="下载 mips64le RPM">RPM</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-mips64le.tar.gz" aria-label="下载 mips64le 便携包">tar.gz</a></td>
                     </tr>
                     <tr>
                       <th scope="row"><code>riscv64</code></th>
                       <td>64 位 RISC-V · 已构建待实机验证</td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-riscv64.deb" aria-label="下载 riscv64 DEB">DEB</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-riscv64.rpm" aria-label="下载 riscv64 RPM">RPM</a></td>
-                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-riscv64.tar.gz" aria-label="下载 riscv64 便携包">tar.gz</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-riscv64.deb" aria-label="下载 riscv64 DEB">DEB</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-riscv64.rpm" aria-label="下载 riscv64 RPM">RPM</a></td>
+                      <td><a href="https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-riscv64.tar.gz" aria-label="下载 riscv64 便携包">tar.gz</a></td>
                     </tr>
                   </tbody>
                 </table>
@@ -495,21 +495,21 @@
               <tbody>
                 <tr>
                   <th scope="row">Windows 10 / 11</th>
-                  <td><span class="status-cell status-ready">v1.0.0</span></td>
+                  <td><span class="status-cell status-ready">v1.0.1</span></td>
                   <td>原生客户端 · 4K60 多机快切</td>
                   <td>DXGI 零拷贝 · 无人值守与 VDD</td>
-                  <td>双向语音、远程麦、512 MiB 文件互传</td>
+                  <td>双向语音、远程麦、流式不限大小文件互传</td>
                 </tr>
                 <tr>
                   <th scope="row">macOS 12+</th>
-                  <td><span class="status-cell status-ready">v1.0.0</span></td>
+                  <td><span class="status-cell status-ready">v1.0.1</span></td>
                   <td>原生客户端 · Apple / Intel 通用</td>
                   <td>ScreenCaptureKit + VideoToolbox</td>
-                  <td>系统声（13+）、BlackHole 麦、512 MiB 文件</td>
+                  <td>系统声（13+）、BlackHole 麦、流式不限大小文件</td>
                 </tr>
                 <tr>
                   <th scope="row">Linux（5 架构）</th>
-                  <td><span class="status-cell status-ready">v1.0.0</span></td>
+                  <td><span class="status-cell status-ready">v1.0.1</span></td>
                   <td>本机浏览器直连（需 H.264）</td>
                   <td>X11 与 Wayland 门户 · 可记住授权设备</td>
                   <td>双向纯文本剪贴板、可选系统声音回传</td>
@@ -547,28 +547,28 @@
 
         <div class="capability-list">
           <article class="capability-item">
-            <h3>画面与键鼠不出局域网</h3>
-            <p>同一网段通过 UDP <code>48732</code> 自动发现附近设备，信令强制校验 TLS 证书指纹，音视频与输入走 WebRTC P2P 点对点直传。免注册、无时长限制；跨网段、禁用广播或搭配 Tailscale / ZeroTier 组网时，粘贴 <code>lanremote://</code> 配对链接同样直连。</p>
+            <h3>局域网与私有组网点对点直连</h3>
+            <p>支持「全部私有网络（含局域网、Tailscale / ZeroTier / EasyTier / VPN）」「仅当前局域网」与「自定义网段」三种范围，多网卡与 IPv4/IPv6 同端口监听，10 年期稳定设备身份。同物理局域网一键免弹窗直连；私有组网与跨网段支持自动发现、机主确认及全平台「允许并记住」，全程免账号不中转。</p>
           </article>
           <article class="capability-item">
-            <h3>最高 4K 60 帧零拷贝硬编串流</h3>
-            <p>Windows 优先启用 DXGI <code>ddagrab</code> 配合 NVENC / Quick Sync / AMF 硬件编码，macOS 12.3+ 原生采用 ScreenCaptureKit 与 VideoToolbox 直推 H.264。搭配零缓冲 playout-delay、Wi-Fi 突发流控、RTX 丢包重传与 2 秒短 GOP 快速恢复，v0.9.2 让 Mac 自动调码率不再打断画面。</p>
+            <h3>最高 4K 60 帧零拷贝硬编与闭环自适应</h3>
+            <p>Windows 优先启用 DXGI <code>ddagrab</code> 配合 NVENC / Quick Sync / AMF 硬件编码，macOS 12.3+ 原生采用 ScreenCaptureKit 与 VideoToolbox 直推 H.264。内置 2.5K60 独立档位、按 Mac 硬件性能分级选档、无重启 90kHz 实时帧率限流与主控解码帧率闭环自适应，兼顾高清晰度与持续流畅。</p>
           </article>
           <article class="capability-item">
             <h3>多机瞬切与跨系统键位映射</h3>
             <p>单窗口同时连接多台电脑，按 <code>Ctrl+Alt+←/→</code>（可自定义）瞬切目标，切入后台的被控端自动暂停视频采集释放 GPU 与带宽；<code>F11</code> 进入不抢占 <code>Esc</code> 的极简全屏。Windows、macOS 与 Ubuntu 间支持物理键位与快捷键习惯映射自由切换。</p>
           </article>
           <article class="capability-item">
-            <h3>双向语音驻留与 512 MiB 文件互传</h3>
-            <p>Windows 与 macOS 间自动回传系统声音，切机时智能保留正在发声的音轨并在右上角提示一键交接。按 <code>Ctrl+Alt+M</code> 将主控麦克风作为远端输入，自带防啸叫保护并支持一键安装 VB-Cable 或 BlackHole 2ch。远程画面内直接复制粘贴文本与最大 512 MiB 文件。</p>
+            <h3>双向语音驻留与流式大文件互传</h3>
+            <p>Windows 与 macOS 间自动回传系统声音，切机时智能保留正在发声的音轨并在右上角提示一键交接。按 <code>Ctrl+Alt+M</code> 将主控麦克风作为远端输入，自带防啸叫保护并支持一键安装 VB-Cable 或 BlackHole 2ch。远程画面内直接复制粘贴文本与多文件，流式批量互传不限总大小，实时展示进度并自动预留 512 MiB 磁盘剩余空间保护。</p>
           </article>
           <article class="capability-item">
             <h3>锁屏登录、无头虚拟屏与远程唤醒</h3>
             <p>Windows 启用 <code>LinzhuoService</code> 后，使用机主配对链接即可连接锁屏界面、发送 <code>Ctrl+Alt+Del</code>、操作 UAC 管理员窗口与退出 RDP 后直连控制台。无显示输出的主机可装 WHQL 签名 Parsec 虚拟屏（Win10 1903+ / Win11），连接自动建屏、断开卸载，并支持 Wake-on-LAN 唤醒。</p>
           </article>
           <article class="capability-item">
-            <h3>签名安全更新与全网诊断日志</h3>
-            <p>关闭窗口后在系统托盘或菜单栏静默待命。Windows 与 macOS 的应用内更新采用 Ed25519 签名与 SHA-256 校验，主控端可为已配对电脑一键同步升级并自动重连，也支持全网诊断日志汇总；Linux v0.9.2 新增顶栏「本机日志」查看与导出。</p>
+            <h3>全网签名同步更新与诊断日志</h3>
+            <p>关闭窗口后在系统托盘或菜单栏静默待命。Windows 与 macOS 的应用内更新强制校验 Ed25519 签名与 SHA-256，支持同一物理局域网内一键同步更新本机与附近设备（私有组网/跨网段支持已「允许并记住」或已持久化配对的电脑），更新重启后自动恢复远控连接；并支持全网诊断日志汇总与导出。</p>
           </article>
         </div>
 
@@ -607,7 +607,7 @@
                 <tr><th scope="row"><kbd>Ctrl+Alt+←</kbd> / <kbd>→</kbd></th><td>多台已连接电脑间瞬切（可在设置中自定义）</td></tr>
                 <tr><th scope="row"><kbd>Ctrl+Alt+M</kbd></th><td>开关主控端到被控端的远程麦克风语音输入</td></tr>
                 <tr><th scope="row"><kbd>Ctrl+Alt+End</kbd></th><td>向开启无人值守服务的 Windows 被控端发送 <code>Ctrl+Alt+Del</code></td></tr>
-                <tr><th scope="row">当前映射的复制 / 粘贴键</th><td>Win 与 Mac 跨设备双向复制粘贴文本与文件（单文件上限 512 MiB）</td></tr>
+                <tr><th scope="row">当前映射的复制 / 粘贴键</th><td>Win 与 Mac 跨设备双向复制粘贴文本与文件（流式批量互传，不限总大小）</td></tr>
               </tbody>
             </table>
           </div>
@@ -629,7 +629,7 @@
           <article class="ecosystem-row">
             <div class="ecosystem-lead">
               <h3>Linux 桌面与信创系统</h3>
-              <p>已发布 v1.0.0 · 支持 5 种 CPU 架构</p>
+              <p>已发布 v1.0.1 · 支持 5 种 CPU 架构</p>
               <a class="inline-link" href="#linux">选择 Linux 安装包 <span aria-hidden="true">↑</span></a>
             </div>
             <div class="ecosystem-detail">
@@ -697,7 +697,7 @@
           <div class="update-summary">
             <h3>各平台更新</h3>
             <p>Mac 版从 v0.9.3 起使用固定的项目自签证书，应用内更新不再主动清除「屏幕录制」和「辅助功能」授权。从旧版首次升级时，系统可能仍会要求重新授权。</p>
-            <p>v1.0.0 全面升级网络范围与组网发现能力：支持「全部私有网络（含 Tailscale / ZeroTier / EasyTier / VPN）」「仅当前局域网」与「自定义网段」，支持多网卡与 IPv4/IPv6 同端口监听以及 10 年期稳定设备身份；同一物理局域网保持一键免弹窗直连，私有组网或跨网段接入时由机主确认并支持全平台「允许并记住」。同时新增无重启实时帧率限流、主控解码帧率闭环自适应、不限总大小的流式剪贴板文件传输与剩余磁盘空间保护，重构四标签设置面板，并修复跨平台中文输入法及 Shift 标点（如 <code>?</code>）输入问题。</p>
+            <p>v1.0.1 恢复同一物理局域网一键全网同步更新（在「设置 → 更新与诊断」中可直接同步升级本机与局域网附近设备；私有组网/跨网段支持已「允许并记住」的设备与持久化保存的机主配对设备，所有升级包均经 Ed25519 签名与 SHA-256 校验）。同时完整包含 v1.0.0 的多网卡与私有组网范围设置、Tailscale / ZeroTier / EasyTier 自动发现与分层授权、无重启实时帧率限流与主控解码闭环、不限大小流式剪贴板文件互传、四标签设置面板及跨平台中文输入法/标点修复。</p>
             <p>Windows 10 / 11 与 macOS 可点击顶栏新版本提示升级。Windows 7 SP1 兼容版从 2026.12.10 版起会自动检查更新，默认询问是否下载并重启。在「帮助」中勾选「空闲时自动安装更新」后，远控结束且本机共享已暂停时会自动安装并重启。</p>
             <p>Mac 通过 Wi-Fi 控制 Windows 时，邻桌会根据接收缓冲调整发包节奏。AMD 硬件编码定期发送关键帧，帮助画面在丢包后恢复。</p><p>Ubuntu 可在首次接入时选择「允许并记住」。Wayland 被控端会在编码前限制帧率，减少旧笔记本处理多余帧的开销。Mac 与 Ubuntu 之间支持双向复制中文及多行纯文本。</p>
             <p>通过联网脚本安装的 Ubuntu 和 Debian 电脑默认通过签名 APT 仓库自动更新。手动安装的 Linux 版可退出后安装同架构、同格式的新包，便携版解压到新目录启动。Android 使用同签名新版 APK 覆盖安装即可。</p>
@@ -721,7 +721,7 @@
 
           <details>
             <summary>为什么不走云端中转？能跨公网远程连接吗？</summary>
-            <p>邻桌专注局域网高画质低延迟直连，没有账号体系也不部署中转服务器，从架构上保证你的屏幕画面、语音、剪贴板与文件不经过任何第三方服务器。如需跨公网使用，搭配自建组网（如 Tailscale、ZeroTier 或家庭 VPN）后，使用「配对链接」同样可以点对点直连。</p>
+            <p>邻桌专注局域网与私有网络高画质低延迟直连，没有账号体系也不部署中转服务器，从架构上保证你的屏幕画面、语音、剪贴板与文件不经过任何第三方服务器。如需跨公网使用，搭配自建组网（如 Tailscale、ZeroTier、EasyTier 或家庭 VPN）即可在「附近设备」自动发现并经机主确认后点对点直连（也支持「允许并记住」或粘贴配对链接）。</p>
           </details>
 
           <details>

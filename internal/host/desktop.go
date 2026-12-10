@@ -56,6 +56,7 @@ type ServiceStatusSnapshot struct {
 
 type DesktopStatus struct {
 	PairedPeerCount                int                      `json:"pairedPeerCount,omitempty"`
+	SyncUpdatePeerCount            int                      `json:"syncUpdatePeerCount,omitempty"`
 	Available                      bool                     `json:"available"`
 	State                          string                   `json:"state"`
 	AppVersion                     string                   `json:"appVersion,omitempty"`
@@ -107,9 +108,10 @@ type Desktop struct {
 	listenPort     uint16
 	network        DesktopNetworkSettings
 	remembered     rememberedDevices
-	overlayPeers   []netip.Addr
-	ownerInvites   map[[32]byte]pairing.Invite
-	micInstalling  bool
+	overlayPeers     []netip.Addr
+	ownerInvites     map[[32]byte]pairing.Invite
+	ownerInvitesPath string
+	micInstalling    bool
 	micRefreshing  bool
 	micChecked     time.Time
 	micDevice      string
@@ -148,6 +150,10 @@ func NewDesktop(ctx context.Context) *Desktop {
 	}
 	if path, err := desktopPreferencePath("remembered-controllers"); err == nil {
 		d.remembered = rememberedDevices(path)
+	}
+	if path, err := desktopPreferencePath("owner-invites.json"); err == nil {
+		d.ownerInvitesPath = path
+		d.ownerInvites = loadOwnerInvites(path)
 	}
 	if runtime.GOOS == "linux" {
 		d.listenPort = loadDesktopPort()
@@ -209,6 +215,8 @@ func (d *Desktop) SetServiceMode(enabled bool) {
 	d.mu.Lock()
 	d.serviceMode = enabled
 	if enabled {
+		d.ownerInvitesPath = ""
+		d.ownerInvites = nil
 		d.customName = loadCustomDeviceName(true)
 		d.name = effectiveDeviceName(d.customName, d.defaultName)
 		d.network = loadDesktopNetwork(true)
@@ -322,6 +330,7 @@ func (d *Desktop) Status() DesktopStatus {
 			status.Invite, status.Address = "", ""
 		}
 	}
+	status.SyncUpdatePeerCount = d.countSyncUpdatePeers(status.Devices)
 	return status
 }
 
@@ -333,15 +342,22 @@ func (d *Desktop) discoveredDevices() []discovery.Device {
 	} else {
 		search = d.passive
 	}
+	svcMode := d.serviceMode
 	d.mu.Unlock()
 	if search != nil {
 		return search.Devices()
 	}
-	if snap, ok := readServiceStatusSnapshot(); ok && len(snap.Devices) > 0 {
-		for i := range snap.Devices {
-			snap.Devices[i].Fingerprint = snap.Devices[i].ID
+	if !svcMode {
+		if _, running := d.serviceState(); running {
+			if snap, ok := readServiceStatusSnapshot(); ok && len(snap.Devices) > 0 {
+				for i := range snap.Devices {
+					if snap.Devices[i].Fingerprint == "" {
+						snap.Devices[i].Fingerprint = snap.Devices[i].ID
+					}
+				}
+				return snap.Devices
+			}
 		}
-		return snap.Devices
 	}
 	return nil
 }

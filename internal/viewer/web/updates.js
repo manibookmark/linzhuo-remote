@@ -28,7 +28,7 @@ const formatMB = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 1, maxi
 let state;
 let pendingAction = "";
 let actionError = "";
-let pairedPeerCount = 0;
+let syncPeerCount = 0;
 let syncInProgress = false;
 let syncSummary = "";
 let syncPeers = []; // [{ id, name, address, stateText, tone }]
@@ -193,12 +193,12 @@ function render() {
   actionButton.disabled = Boolean(pendingAction) || busyStates.has(phase) || syncInProgress;
 
   if (syncAllButton) {
-    const showSync = pairedPeerCount > 0 || syncInProgress || syncPeers.length > 0;
+    const showSync = syncPeerCount > 0 || syncInProgress || syncPeers.length > 0;
     syncAllButton.hidden = !showSync;
     syncAllButton.disabled = syncInProgress || phase === "installing";
     syncAllButton.textContent = syncInProgress
       ? "正在同步更新…"
-      : `同步更新本机与已配对设备（${pairedPeerCount} 台远端）`;
+      : `同步更新本机与局域网设备（含 ${syncPeerCount} 台远端）`;
   }
   renderPeers();
 
@@ -243,13 +243,15 @@ export function setUpdateBusy() {
   // cleanly pause during restart and auto-reconnect afterwards.
 }
 
-export function setPairedPeerCount(count) {
+export function setSyncPeerCount(count) {
   const next = Number(count) || 0;
-  if (pairedPeerCount !== next) {
-    pairedPeerCount = next;
+  if (syncPeerCount !== next) {
+    syncPeerCount = next;
     render();
   }
 }
+
+export const setPairedPeerCount = setSyncPeerCount;
 
 export function initializeUpdates(desktopKey, onOpenSettings, onBeforeLocalRestart = null) {
   if (!desktopKey || typeof window.linzhuoUpdate !== "function") {
@@ -306,10 +308,10 @@ export function initializeUpdates(desktopKey, onOpenSettings, onBeforeLocalResta
     }
     syncInProgress = true;
     actionError = "";
-    syncSummary = "正在通知已使用机主链接配对的设备同步下载并安装更新…";
+    syncSummary = "正在通知本机与局域网 / 已配对设备同步下载并安装更新…";
     syncPeers = [];
     render();
-    logClient("update", `start syncAllDevices paired=${pairedPeerCount}`);
+    logClient("update", `start syncAllDevices peers=${syncPeerCount}`);
 
     // Save active remote sessions before either remote hosts or this controller restarts.
     onBeforeLocalRestart?.();

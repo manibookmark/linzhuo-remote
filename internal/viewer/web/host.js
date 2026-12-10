@@ -2,7 +2,7 @@ import { hasOwn, timeoutSignal } from "./compat.js";
 import { displayDeviceName, getDeviceAlias, onAliasesChange, setDeviceAlias } from "./aliases.js";
 import { initializeWake, updateWake } from "./wake.js";
 import { updateTargetShare } from "./file-inbox.js";
-import { initializeUpdates, setPairedPeerCount, setUpdateBusy } from "./updates.js";
+import { initializeUpdates, setSyncPeerCount, setUpdateBusy } from "./updates.js";
 import { initializeLanLogs, logClient } from "./logs.js";
 import {
   formatShortcut, loadSwitchShortcuts, resetSwitchShortcuts,
@@ -720,7 +720,10 @@ function render() {
     renderNearby(title, "请在同一局域网的电脑上打开邻桌并开启被控。也可以粘贴配对链接连接。");
     return;
   }
-  setPairedPeerCount(status.pairedPeerCount);
+  const syncCount = Number.isFinite(Number(status.syncUpdatePeerCount)) && status.syncUpdatePeerCount > 0
+    ? Number(status.syncUpdatePeerCount)
+    : Math.max(Number(status.pairedPeerCount) || 0, Array.isArray(status.devices) ? status.devices.length : 0);
+  setSyncPeerCount(syncCount);
   const phase = hostAction === "start" ? "starting" : hostAction === "stop" ? "stopping" : status.state;
   const accepting = phase === "waiting" || phase === "connected";
   const name = status.name || "本机";
@@ -1032,7 +1035,8 @@ function render() {
 export async function rememberOwnerLink(invite) {
   if (desktopKey) {
     const { count } = await hostRequest("owner-link", { invite }, timeoutSignal(3000));
-    setPairedPeerCount(count);
+    const current = Number(status.syncUpdatePeerCount) || (Array.isArray(status.devices) ? status.devices.length : 0);
+    setSyncPeerCount(Math.max(Number(count) || 0, current));
   }
 }
 

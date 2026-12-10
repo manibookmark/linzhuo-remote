@@ -26,6 +26,7 @@ class SettingsAndOverlayUITest(unittest.TestCase):
             "accessibilityPermission": True,
             "micDevice": "BlackHole 2ch",
             "rememberedControllers": 2,
+            "syncUpdatePeerCount": 2,
             "invite": "lanremote://192.168.10.15:48731?t=abc#fp",
             "pairingAddresses": ["192.168.10.15:48731", "100.88.1.2:48731"],
             "network": {"scope": "private"},
@@ -74,6 +75,9 @@ class SettingsAndOverlayUITest(unittest.TestCase):
             browser = driver.chromium.launch(channel=os.getenv("LINZHUO_TEST_BROWSER"))
             try:
                 page = browser.new_page(viewport={"width": 960, "height": 720})
+                page.add_init_script(
+                    'window.linzhuoUpdate = async () => ({ state: "available", currentVersion: "1.0.0", version: "1.0.1" });'
+                )
                 page.route("**/*", respond)
                 page.goto(ORIGIN + "/#desktop=test-desktop-key")
 
@@ -127,6 +131,8 @@ class SettingsAndOverlayUITest(unittest.TestCase):
                 expect(page.locator('.settings-pane[data-settings-pane="host"]')).to_be_hidden()
                 page.locator('.settings-nav-item[data-settings-tab="about"]').click()
                 expect(page.locator("#software-update")).to_be_visible()
+                expect(page.locator("#update-sync-all")).to_be_visible()
+                expect(page.locator("#update-sync-all")).to_have_text("同步更新本机与局域网设备（含 2 台远端）")
                 expect(page.locator("#diagnostics-settings")).to_be_visible()
             finally:
                 browser.close()

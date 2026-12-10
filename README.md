@@ -22,7 +22,7 @@
   - 远程画面顶部会显示当前会话复制、粘贴文本与文件的组合键（单文件上限 `512 MiB`）。
 - **Windows 锁屏与无人值守**可在被控电脑的邻桌设置中开启 `LinzhuoService`。普通锁屏可点击远程画面进入 Windows 登录。若系统要求 `Ctrl+Alt+Del`，可点击远控顶部的同名按钮，随后按 Windows 提示验证身份。服务发送该组合键需要 Windows 策略允许。[微软策略说明](https://learn.microsoft.com/zh-cn/windows/client-management/mdm/policy-csp-admx-winlogon#softwaresasgeneration)
 - 无显示输出的 Windows 主机可另装微软 WHQL 签名的 Parsec 虚拟显示器（VDD，需 Windows 10 1903+ / Windows 11）。连接时按主控端分辨率创建虚拟屏，断开后卸载。无人值守服务也支持 UAC 管理员窗口及退出 RDP 后连接控制台。离线设备可通过 Wake-on-LAN 唤醒。
-- **Windows 与 macOS 同步升级及诊断**。主控端可通过机主配对链接管理受控电脑，使用「全网诊断日志」汇总日志，或一键分发经 Ed25519 签名和 SHA-256 校验的官方更新。
+- **Windows 与 macOS 全网同步升级及诊断**。主控端可在同一物理局域网内一键为本机及附近设备同步分发经 Ed25519 签名和 SHA-256 校验的官方更新（私有组网/跨网段支持已「允许并记住」或已配对的受控电脑，配对记录持久化保存）；通过机主配对链接还可汇总「全网诊断日志」。
 
 ## 快速上手
 
@@ -30,7 +30,7 @@
 
 Windows 10 / 11 x64 使用正式版，桌面界面依赖 Microsoft Edge WebView2。可选的 Parsec 虚拟显示器需 Windows 10 1903 及以上或 Windows 11。Windows 7 SP1 使用独立的 32 位或 64 位兼容预览版，自带桌面界面和视频组件，支持在已登录的桌面上远控。Windows 8 / 8.1 暂无对应版本。
 
-1. 在目标电脑上运行 [Windows 联网安装器](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-windows-online-setup.exe)，由安装器识别系统版本和位数。也可选 [Windows 10 / 11 x64 绿色单文件版](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-windows-x64.exe)或[各系统离线完整安装包](https://lz.zj-ai.cn/offline/)。
+1. 在目标电脑上运行 [Windows 联网安装器](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-windows-online-setup.exe)，由安装器识别系统版本和位数。也可选 [Windows 10 / 11 x64 绿色单文件版](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-windows-x64.exe)或[各系统离线完整安装包](https://lz.zj-ai.cn/offline/)。
 2. 两台电脑接入同一局域网并打开「邻桌」。Windows 10 / 11 正式版首次运行若缺少 FFmpeg，会联网下载并校验约 39 MB 视频组件。组件就绪后即可断网在局域网内使用。
 3. 在被控机上点击「开启被控」，然后在主控机的「附近设备」点选目标电脑。两端均升级到 v0.9.4 后，Ubuntu 机主第一次可点「允许并记住」，以后同一台电脑从「附近设备」点选即可直接连接。Windows 无人值守服务使用机主分享的配对链接。
 
@@ -75,7 +75,7 @@ sudo bash ./linzhuo-linux-install.sh
 
 从 `.tar.gz` 解压后直接运行的便携副本需要手动更新。要改用 APT 管理的版本，请运行联网安装脚本，以后从系统应用菜单启动「邻桌」。
 
-Ubuntu 用户可以直接下载 [x86-64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-amd64.deb) 或 [ARM64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-arm64.deb)。也可在[完整下载列表](https://yl.zj-ai.cn/linzhuo/)中选择对应架构和格式。
+Ubuntu 用户可以直接下载 [x86-64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-amd64.deb) 或 [ARM64 DEB](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-arm64.deb)。也可在[完整下载列表](https://yl.zj-ai.cn/linzhuo/)中选择对应架构和格式。
 
 **Ubuntu 26.04 LTS 桌面版**默认使用 GNOME 50 与 Wayland。在下载目录运行下面的命令即可安装邻桌。APT 默认会一并安装屏幕共享所需的 GStreamer、PipeWire 插件和 H.264 编码器。部分组件来自 Ubuntu 的 `universe` 软件源。只用主控功能时，可在安装命令中加入 `--no-install-recommends`。[Ubuntu 26.04 LTS 发行说明](https://documentation.ubuntu.com/release-notes/26.04/summary-for-lts-users/)
 
@@ -92,7 +92,7 @@ GNOME 高分屏可保留原有缩放。邻桌通过系统桌面门户将键鼠�
 | 系统或硬件 | 选包与安装方式 |
 | --- | --- |
 | Ubuntu、Debian、Linux Mint、deepin、使用 APT 的银河麒麟版本、openKylin | 使用与系统架构一致的 `.deb`。例如在下载目录运行 `sudo apt install ./Linzhuo-*-linux-amd64.deb`。 |
-| 统信 UOS V20 专业版 1070（x86-64） | 推荐下载 [amd64 便携包](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.0-linux-amd64.tar.gz)，解压后进入目录，以普通用户运行 `./linzhuo`。该系统的默认签名验证会拒绝安装邻桌 0.9.0 的 DEB。 |
+| 统信 UOS V20 专业版 1070（x86-64） | 推荐下载 [amd64 便携包](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-1.0.1-linux-amd64.tar.gz)，解压后进入目录，以普通用户运行 `./linzhuo`。该系统的默认签名验证会拒绝安装邻桌 0.9.0 的 DEB。 |
 | Fedora、RHEL、Rocky Linux、AlmaLinux、openEuler、使用 RPM 的麒麟版本 | 使用对应架构的 `.rpm`。例如 `sudo dnf install ./Linzhuo-*-linux-amd64.rpm`；openSUSE 可用 `zypper install`。 |
 | Arch、Manjaro、Alpine 及其他发行版；希望免安装的用户 | 解压对应架构的 `.tar.gz`，在解压目录运行 `./linzhuo`。 |
 
@@ -194,7 +194,7 @@ go build ./cmd/lanremote
   ```
 - **构建 macOS 通用版**。默认使用钥匙串中的 Developer ID Application 证书。将下面的团队 ID 替换为发布团队的实际值，后续版本沿用同一团队。
   ```bash
-  MACOS_TEAM_ID=YOURTEAMID VERSION=1.0.0 bash scripts/build-macos.sh
+  MACOS_TEAM_ID=YOURTEAMID VERSION=1.0.1 bash scripts/build-macos.sh
   ```
   GitHub Actions 读取仓库变量 `MACOS_TEAM_ID`。将含证书与私钥的加密 P12 文件编码为 Base64，存为仓库密钥 `MACOS_CERTIFICATE_P12_BASE64`，将 P12 密码存为 `MACOS_CERTIFICATE_PASSWORD`。
 
@@ -205,8 +205,8 @@ go build ./cmd/lanremote
   本机可用同一张证书测试两个版本。先将证书和私钥导入构建钥匙串，再运行
   ```bash
   export MACOS_SIGNING_MODE=project MACOS_PROJECT_CERT_SHA1=你的证书指纹
-  VERSION=1.0.0 bash scripts/build-macos.sh
-  VERSION=1.0.0 bash scripts/build-macos.sh
+  VERSION=1.0.1 bash scripts/build-macos.sh
+  VERSION=1.0.1 bash scripts/build-macos.sh
   ```
   未设置 `PUBLIC_KEY` 的本机试验包写入 `dist/trial-macos/`。把第一版安装到「应用程序」，授予屏幕录制和辅助功能权限，再用第二版覆盖同一路径。重新连接后分别检查能否看到画面和控制键鼠。构建时提供 `PUBLIC_KEY` 即可启用官网在线升级并输出到 `dist/`。独立试验更新源可通过 `MANIFEST_URL` 和对应的 `PUBLIC_KEY` 指定。
 - **构建 Linux 开发包**（Bash、Go、GNU tar 与 gzip）。在仓库根目录运行；默认构建宿主机架构的便携包。安装 nFPM 后加 `--native` 可同时生成带应用菜单入口的 DEB 和 RPM。产物写入 `dist/`，可用 `OUT_DIR` 指定目录。
