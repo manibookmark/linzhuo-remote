@@ -783,6 +783,7 @@ function activateSession(session) {
   sizePicture();
   syncSessionVisibility();
   renderSessionTabs();
+  fullscreen.syncExternalFullscreen();
   fullscreen.revealHud(3000);
   if (canCapture() && document.hasFocus()) {
     captureInput();
@@ -2079,6 +2080,18 @@ window.__linzhuoNativeKey = (code, down) => {
   } else {
     releasePhysicalKey(code);
   }
+};
+
+window.__linzhuoMacWindowFullscreenToggle = () => {
+  if (!canView() && !fullscreen.active) {
+    return false;
+  }
+  void (fullscreen.active ? fullscreen.leave() : fullscreen.enter());
+  return true;
+};
+
+window.__linzhuoNativeFullscreenChanged = (active) => {
+  fullscreen.setExternalNative(Boolean(active));
 };
 
 function isEditableTarget(target) {

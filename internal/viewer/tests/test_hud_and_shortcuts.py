@@ -229,3 +229,34 @@ class HudAndPlatformShortcutsTest(unittest.TestCase):
         expect(page.locator("#platform-shortcuts-os")).to_have_text("Linux")
         expect(page.locator("#shortcut-prev-btn")).to_have_text("Ctrl+Alt+[")
         expect(page.locator("#shortcut-next-btn")).to_have_text("Ctrl+Alt+]")
+
+    def test_macos_green_button_fullscreen_unifies_with_remote_fullscreen(self):
+        page = self.open_page("darwin")
+
+        # On the Home page (no remote session), green-button hook returns False so macOS handles it.
+        self.assertFalse(page.evaluate("window.__linzhuoMacWindowFullscreenToggle()"))
+
+        # Enter remote session: green-button hook returns True and enters our borderless fullscreen.
+        page.evaluate("window.enterMockRemote({ hostOS: 'windows' })")
+        self.assertTrue(page.evaluate("window.__linzhuoMacWindowFullscreenToggle()"))
+        page.wait_for_function("window.fullscreenCalls.length === 1 && window.fullscreenCalls[0] === true")
+        expect(page.locator("body")).to_have_attribute("data-fullscreen", "native")
+        expect(page.locator("#shortcut-fullscreen-label")).to_have_text("退出全屏")
+
+        # Calling green-button hook again cleanly leaves our fullscreen.
+        self.assertTrue(page.evaluate("window.__linzhuoMacWindowFullscreenToggle()"))
+        page.wait_for_function("window.fullscreenCalls.length === 2 && window.fullscreenCalls[1] === false")
+        self.assertIsNone(page.locator("body").get_attribute("data-fullscreen"))
+        expect(page.locator("#shortcut-fullscreen-label")).to_have_text("全屏")
+
+        # If macOS enters native Fullscreen Space before connecting, connecting syncs into remote fullscreen.
+        page2 = self.open_page("darwin")
+        page2.evaluate("window.__linzhuoNativeFullscreenChanged(true)")
+        expect(page2.locator("body")).to_have_attribute("data-macos-space", "true")
+        self.assertIsNone(page2.locator("body").get_attribute("data-fullscreen"))
+        page2.evaluate("window.enterMockRemote({ hostOS: 'windows' })")
+        expect(page2.locator("body")).to_have_attribute("data-fullscreen", "native")
+        expect(page2.locator("#shortcut-fullscreen-label")).to_have_text("退出全屏")
+        page2.evaluate("window.__linzhuoNativeFullscreenChanged(false)")
+        self.assertIsNone(page2.locator("body").get_attribute("data-fullscreen"))
+        self.assertIsNone(page2.locator("body").get_attribute("data-macos-space"))

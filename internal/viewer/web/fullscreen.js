@@ -35,6 +35,7 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
   let transitioning = false;
   let documentFullscreen = false;
   let nativeFullscreen = false;
+  let externalNativeFullscreen = false;
   let pinned = loadHudPinned();
   let pointerInsideHud = false;
   let hideTimer = 0;
@@ -362,6 +363,35 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
     revealHud(HUD_INITIAL_AUTOHIDE_MS);
   });
 
+  function setExternalNative(active) {
+    externalNativeFullscreen = Boolean(active);
+    if (externalNativeFullscreen) {
+      document.body.dataset.macosSpace = "true";
+      if (canCapture() && !requested) {
+        requested = true;
+        nativeFullscreen = true;
+        show("native");
+        capture();
+      }
+    } else {
+      delete document.body.dataset.macosSpace;
+      if (requested || nativeFullscreen) {
+        requested = false;
+        nativeFullscreen = false;
+        release();
+        show("");
+      }
+    }
+  }
+
+  function syncExternalFullscreen() {
+    if (externalNativeFullscreen && canCapture() && !requested) {
+      requested = true;
+      nativeFullscreen = true;
+      show("native");
+    }
+  }
+
   applyAutoHide(!pinned, HUD_INITIAL_AUTOHIDE_MS);
 
   return {
@@ -371,6 +401,8 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
     revealHud,
     collapseHud,
     notifyMenuClosed,
+    setExternalNative,
+    syncExternalFullscreen,
     available: () => typeof screen.requestFullscreen === "function"
       || typeof window.lanremoteFullscreen === "function",
   };

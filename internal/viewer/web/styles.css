@@ -161,7 +161,8 @@ body[data-platform="darwin"] .topbar {
   padding-left: 78px;
 }
 
-body[data-platform="darwin"][data-fullscreen="native"] .topbar {
+body[data-platform="darwin"][data-fullscreen="native"] .topbar,
+body[data-platform="darwin"][data-macos-space="true"] .topbar {
   padding-left: 0;
 }
 

@@ -14,6 +14,7 @@
 
 static _Atomic int g_kbHookActive = 0;
 static _Atomic int g_fullscreen = 0;
+static _Atomic int g_macosSpaceFullscreen = 0;
 static _Atomic int g_quitting = 0;
 static _Atomic uint32_t g_switchHeldVK = 0;
 
@@ -81,6 +82,7 @@ static const char* matchSwitchShortcut(uint32_t vk, int ctrl, int alt, int shift
 
 @interface LinzhuoWindow : NSWindow
 @property (nonatomic, weak) WKWebView *webView;
+- (void)superToggleFullScreen:(id)sender;
 @end
 
 @implementation LinzhuoWindow
@@ -91,6 +93,44 @@ static const char* matchSwitchShortcut(uint32_t vk, int ctrl, int alt, int shift
 
 - (BOOL)canBecomeMainWindow {
     return YES;
+}
+
+- (void)superToggleFullScreen:(id)sender {
+    [super toggleFullScreen:sender];
+}
+
+- (void)toggleFullScreen:(id)sender {
+    // If already in our borderless remote fullscreen, route back to JS fullscreen.leave().
+    if (atomic_load(&g_fullscreen)) {
+        if (self.webView) {
+            [self.webView evaluateJavaScript:@"window.__linzhuoMacWindowFullscreenToggle && window.__linzhuoMacWindowFullscreenToggle()"
+                           completionHandler:nil];
+        }
+        return;
+    }
+    // If currently in a macOS native Fullscreen Space, let macOS exit normally
+    // (windowDidExitFullScreen: syncs the web UI).
+    if ((self.styleMask & NSWindowStyleMaskFullScreen) != 0) {
+        [super toggleFullScreen:sender];
+        return;
+    }
+    // Windowed mode: when a remote desktop is active, treat macOS green-button
+    // window fullscreen identically to our borderless remote fullscreen (instant,
+    // no Space switch or menu-bar overlap over the HUD). On the Home screen,
+    // fall back to standard macOS fullscreen.
+    if (self.webView) {
+        __weak LinzhuoWindow *weakSelf = self;
+        [self.webView evaluateJavaScript:@"(function(){ return Boolean(window.__linzhuoMacWindowFullscreenToggle && window.__linzhuoMacWindowFullscreenToggle()); })()"
+                       completionHandler:^(id result, NSError *error) {
+            if (error || ![result respondsToSelector:@selector(boolValue)] || ![result boolValue]) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [weakSelf superToggleFullScreen:sender];
+                });
+            }
+        }];
+        return;
+    }
+    [super toggleFullScreen:sender];
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
@@ -321,7 +361,8 @@ static void teardownMacEventTap(void) {
 }
 
 - (void)layoutTrafficLights {
-    if (!self.window || atomic_load(&g_fullscreen)) {
+    if (!self.window || atomic_load(&g_fullscreen) || atomic_load(&g_macosSpaceFullscreen) ||
+        ((self.window.styleMask & NSWindowStyleMaskFullScreen) != 0)) {
         return;
     }
     NSButton *closeBtn = [self.window standardWindowButton:NSWindowCloseButton];
@@ -382,7 +423,7 @@ static void teardownMacEventTap(void) {
 }
 
 - (void)hideMainWindow {
-    if (atomic_load(&g_fullscreen)) {
+    if (atomic_load(&g_fullscreen) || atomic_load(&g_macosSpaceFullscreen)) {
         [self setNativeFullscreen:NO];
     }
     if (self.window) {
@@ -399,7 +440,7 @@ static void teardownMacEventTap(void) {
     if (atomic_exchange(&g_quitting, 1)) {
         return;
     }
-    if (atomic_load(&g_fullscreen)) {
+    if (atomic_load(&g_fullscreen) || atomic_load(&g_macosSpaceFullscreen)) {
         [self setNativeFullscreen:NO];
     }
     teardownMacEventTap();
@@ -431,11 +472,20 @@ static void teardownMacEventTap(void) {
     if (!self.window) {
         return NO;
     }
-    int cur = atomic_load(&g_fullscreen);
-    if ((active && cur) || (!active && !cur)) {
-        return YES;
-    }
+    BOOL inMacSpace = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
     if (active) {
+        if (inMacSpace) {
+            atomic_store(&g_macosSpaceFullscreen, 1);
+            atomic_store(&g_fullscreen, 1);
+            [self.window makeKeyAndOrderFront:nil];
+            if (self.webView) {
+                [self.window makeFirstResponder:self.webView];
+            }
+            return YES;
+        }
+        if (atomic_load(&g_fullscreen)) {
+            return YES;
+        }
         self.savedFrame = self.window.frame;
         self.savedStyle = self.window.styleMask;
         NSScreen *scr = self.window.screen ?: [NSScreen mainScreen];
@@ -451,18 +501,25 @@ static void teardownMacEventTap(void) {
         return YES;
     } else {
         atomic_store(&g_fullscreen, 0);
-        [NSApp setPresentationOptions:NSApplicationPresentationDefault];
-        NSWindowStyleMask restoreMask = self.savedStyle != 0 ? self.savedStyle :
-            (NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView);
-        [self.window setStyleMask:restoreMask];
-        self.window.titlebarAppearsTransparent = YES;
-        self.window.titleVisibility = NSWindowTitleHidden;
-        self.window.title = @"邻桌 Linzhuo";
-        if (!NSIsEmptyRect(self.savedFrame)) {
-            [self.window setFrame:self.savedFrame display:YES];
+        if (inMacSpace) {
+            [self.window superToggleFullScreen:nil];
+            return YES;
         }
-        [self.window makeKeyAndOrderFront:nil];
-        [self scheduleLayoutTrafficLights];
+        if (self.window.styleMask == NSWindowStyleMaskBorderless || !NSIsEmptyRect(self.savedFrame)) {
+            [NSApp setPresentationOptions:NSApplicationPresentationDefault];
+            NSWindowStyleMask restoreMask = self.savedStyle != 0 ? (self.savedStyle & ~NSWindowStyleMaskFullScreen) :
+                (NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView);
+            [self.window setStyleMask:restoreMask];
+            self.window.titlebarAppearsTransparent = YES;
+            self.window.titleVisibility = NSWindowTitleHidden;
+            self.window.title = @"邻桌 Linzhuo";
+            if (!NSIsEmptyRect(self.savedFrame)) {
+                [self.window setFrame:self.savedFrame display:YES];
+                self.savedFrame = NSZeroRect;
+            }
+            [self.window makeKeyAndOrderFront:nil];
+            [self scheduleLayoutTrafficLights];
+        }
         return YES;
     }
 }
@@ -506,6 +563,31 @@ static void teardownMacEventTap(void) {
 - (void)windowDidDeminiaturize:(NSNotification *)notification {
     (void)notification;
     [self scheduleLayoutTrafficLights];
+}
+
+- (void)windowWillEnterFullScreen:(NSNotification *)notification {
+    (void)notification;
+    atomic_store(&g_macosSpaceFullscreen, 1);
+}
+
+- (void)windowDidEnterFullScreen:(NSNotification *)notification {
+    (void)notification;
+    atomic_store(&g_macosSpaceFullscreen, 1);
+    if (self.webView) {
+        [self.webView evaluateJavaScript:@"window.__linzhuoNativeFullscreenChanged && window.__linzhuoNativeFullscreenChanged(true)"
+                       completionHandler:nil];
+    }
+}
+
+- (void)windowDidExitFullScreen:(NSNotification *)notification {
+    (void)notification;
+    atomic_store(&g_macosSpaceFullscreen, 0);
+    atomic_store(&g_fullscreen, 0);
+    [self scheduleLayoutTrafficLights];
+    if (self.webView) {
+        [self.webView evaluateJavaScript:@"window.__linzhuoNativeFullscreenChanged && window.__linzhuoNativeFullscreenChanged(false)"
+                       completionHandler:nil];
+    }
 }
 
 - (BOOL)windowShouldClose:(NSWindow *)sender {
