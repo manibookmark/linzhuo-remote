@@ -5,3 +5,6 @@ lanremote-desktop.exe
 lanremote.exe
 *.test.exe
 /cmd/lanremote-desktop/rsrc_windows_*.syso
+__pycache__/
+*.pyc
+.pytest_cache/
