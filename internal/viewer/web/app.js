@@ -821,6 +821,7 @@ function syncSessionVisibility() {
         s.bgPaused = false;
         applyLowLatencyReceiverHints(s.videoReceiver);
         send(s.control, { type: "visibility", hidden: false });
+        logClient("visibility", "resumed after background pause", s.name);
       }
       if (s.video?.paused && s.stream) {
         void s.video.play().catch(() => {});
@@ -835,6 +836,7 @@ function syncSessionVisibility() {
         if (stillHidden && !s.bgPaused && s.control?.readyState === "open") {
           s.bgPaused = true;
           send(s.control, { type: "visibility", hidden: true });
+          logClient("visibility", "paused capture while hidden/minimized", s.name);
         }
       }, BG_PAUSE_DELAY_MS);
     }
@@ -2246,6 +2248,14 @@ window.__linzhuoMacSpaceChanged = (inSpace) => {
     delete document.body.dataset.macosSpace;
   }
   sizePicture();
+};
+
+window.__linzhuoWindowRestored = () => {
+  sizePicture();
+  syncSessionVisibility();
+  if (active?.video && active.stream && active.video.paused) {
+    void active.video.play().catch(() => {});
+  }
 };
 
 window.__linzhuoNativePointerSync = (clientX, clientY) => {

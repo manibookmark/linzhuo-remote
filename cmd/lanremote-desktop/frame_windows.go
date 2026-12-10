@@ -154,7 +154,7 @@ func frameProc(hwnd, message, wParam, lParam, _, _ uintptr) uintptr {
 	case wmNCCalcSize:
 		// Let the WebView fill the original window. A maximized window's outer
 		// rectangle includes an invisible resize margin, so use the work area.
-		if lParam != 0 && !monitorFullscreen && maximized(hwnd) {
+		if wParam != 0 && lParam != 0 && !monitorFullscreen && maximized(hwnd) {
 			const nearestMonitor = 2
 			monitor, _, _ := monitorFromWindow.Call(hwnd, nearestMonitor)
 			info := monitorInfo{}

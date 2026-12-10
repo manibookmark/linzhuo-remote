@@ -127,13 +127,13 @@ func hideToTray(hwnd uintptr) {
 func restoreFromTray(hwnd uintptr) {
 	visible, _, _ := isWindowVisible.Call(hwnd)
 	minimized, _, _ := isIconic.Call(hwnd)
-	if visible == 0 {
-		_, _, _ = showNativeWindow.Call(hwnd, swShow)
-	}
 	if minimized != 0 {
 		_, _, _ = showNativeWindow.Call(hwnd, swRestore)
+	} else if visible == 0 {
+		_, _, _ = showNativeWindow.Call(hwnd, swShow)
 	}
 	_, _, _ = setForegroundWindow.Call(hwnd)
+	notifyWindowRestored(hwnd)
 }
 
 func handleTrayMessage(hwnd, lParam uintptr) {

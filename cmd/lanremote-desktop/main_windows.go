@@ -55,7 +55,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("无法打开本机应用目录：%w", err)
 	}
-	closeLog := initDesktopLog(cache)
+	closeLog := initDesktopLog(cache, version)
 	defer closeLog()
 	guard, err := acquireInstance()
 	if errors.Is(err, errAlreadyRunning) {
@@ -70,7 +70,7 @@ func run() error {
 	if err := os.MkdirAll(profile, 0700); err != nil {
 		return fmt.Errorf("无法准备本机应用目录：%w", err)
 	}
-	ensureWebViewMediaArg()
+	ensureWebViewBrowserArgs()
 	capture.BoostAppPriority()
 	if dpi := user32.NewProc("SetProcessDpiAwarenessContext"); dpi.Find() == nil {
 		const perMonitorV2 = ^uintptr(3)
@@ -90,7 +90,7 @@ func run() error {
 	defer stop()
 
 	width, height, minWidth, minHeight := windowSizes()
-	window := webview.NewWithOptions(webview.WebViewOptions{
+	window := newWinWebView(webview.WebViewOptions{
 		DataPath:  profile,
 		AutoFocus: true,
 		WindowOptions: webview.WindowOptions{
@@ -199,22 +199,30 @@ func desktopLogPath(cache string) string {
 	return filepath.Join(cache, "Linzhuo", "logs", "linzhuo.log")
 }
 
-// ensureWebViewMediaArg auto-grants WebView2 media stream requests to the real
-// system microphone so remote voice input activates seamlessly without a popup.
-func ensureWebViewMediaArg() {
-	const flag = "--use-fake-ui-for-media-stream"
-	current := os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
-	if strings.Contains(current, flag) {
-		return
+// ensureWebViewBrowserArgs configures WebView2 startup flags:
+// - --use-fake-ui-for-media-stream: auto-grant local mic stream without popup.
+// - --disable-features=CalculateNativeWinOcclusion: prevent Win11 frameless
+//   (WM_NCCALCSIZE) windows from staying stuck occluded/black after minimize -> restore.
+func ensureWebViewBrowserArgs() {
+	flags := []string{
+		"--use-fake-ui-for-media-stream",
+		"--disable-features=CalculateNativeWinOcclusion",
 	}
-	if strings.TrimSpace(current) == "" {
-		_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", flag)
-		return
+	current := strings.TrimSpace(os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"))
+	for _, flag := range flags {
+		if strings.Contains(current, flag) {
+			continue
+		}
+		if current == "" {
+			current = flag
+		} else {
+			current += " " + flag
+		}
 	}
-	_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", current+" "+flag)
+	_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", current)
 }
 
-func initDesktopLog(cache string) func() {
+func initDesktopLog(cache, webviewVersion string) func() {
 	logPath := desktopLogPath(cache)
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
 		return func() {}
@@ -232,7 +240,7 @@ func initDesktopLog(cache string) func() {
 	log.SetOutput(sink)
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	slog.SetDefault(slog.New(slog.NewTextHandler(sink, &slog.HandlerOptions{Level: slog.LevelInfo})))
-	log.Printf("=== Linzhuo %s 启动 (pid=%d) ===", update.BuildVersion, os.Getpid())
+	log.Printf("=== Linzhuo %s 启动 (pid=%d webview2=%s) ===", update.BuildVersion, os.Getpid(), webviewVersion)
 	return func() {
 		log.Printf("=== Linzhuo 退出 (pid=%d) ===", os.Getpid())
 		_ = file.Close()
