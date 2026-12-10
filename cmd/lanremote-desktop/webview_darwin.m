@@ -15,6 +15,7 @@
 static _Atomic int g_kbHookActive = 0;
 static _Atomic int g_fullscreen = 0;
 static _Atomic int g_macosSpaceFullscreen = 0;
+static _Atomic int g_fullscreenTransitioning = 0;
 static _Atomic int g_quitting = 0;
 static _Atomic uint32_t g_switchHeldVK = 0;
 
@@ -82,7 +83,6 @@ static const char* matchSwitchShortcut(uint32_t vk, int ctrl, int alt, int shift
 
 @interface LinzhuoWindow : NSWindow
 @property (nonatomic, weak) WKWebView *webView;
-- (void)superToggleFullScreen:(id)sender;
 @end
 
 @implementation LinzhuoWindow
@@ -95,39 +95,11 @@ static const char* matchSwitchShortcut(uint32_t vk, int ctrl, int alt, int shift
     return YES;
 }
 
-- (void)superToggleFullScreen:(id)sender {
-    [super toggleFullScreen:sender];
-}
-
 - (void)toggleFullScreen:(id)sender {
-    // If already in our borderless remote fullscreen, route back to JS fullscreen.leave().
-    if (atomic_load(&g_fullscreen)) {
-        if (self.webView) {
-            [self.webView evaluateJavaScript:@"window.__linzhuoMacWindowFullscreenToggle && window.__linzhuoMacWindowFullscreenToggle()"
-                           completionHandler:nil];
-        }
-        return;
-    }
-    // If currently in a macOS native Fullscreen Space, let macOS exit normally
-    // (windowDidExitFullScreen: syncs the web UI).
-    if ((self.styleMask & NSWindowStyleMaskFullScreen) != 0) {
-        [super toggleFullScreen:sender];
-        return;
-    }
-    // Windowed mode: when a remote desktop is active, treat macOS green-button
-    // window fullscreen identically to our borderless remote fullscreen (instant,
-    // no Space switch or menu-bar overlap over the HUD). On the Home screen,
-    // fall back to standard macOS fullscreen.
-    if (self.webView) {
-        __weak LinzhuoWindow *weakSelf = self;
-        [self.webView evaluateJavaScript:@"(function(){ return Boolean(window.__linzhuoMacWindowFullscreenToggle && window.__linzhuoMacWindowFullscreenToggle()); })()"
-                       completionHandler:^(id result, NSError *error) {
-            if (error || ![result respondsToSelector:@selector(boolValue)] || ![result boolValue]) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [weakSelf superToggleFullScreen:sender];
-                });
-            }
-        }];
+    // Keep macOS native green-button Fullscreen Space completely independent
+    // from Linzhuo's borderless remote fullscreen. Only guard against AppKit
+    // attempting a Space transition while currently borderless.
+    if ((self.styleMask & NSWindowStyleMaskTitled) == 0) {
         return;
     }
     [super toggleFullScreen:sender];
@@ -423,7 +395,7 @@ static void teardownMacEventTap(void) {
 }
 
 - (void)hideMainWindow {
-    if (atomic_load(&g_fullscreen) || atomic_load(&g_macosSpaceFullscreen)) {
+    if (atomic_load(&g_fullscreen)) {
         [self setNativeFullscreen:NO];
     }
     if (self.window) {
@@ -440,7 +412,7 @@ static void teardownMacEventTap(void) {
     if (atomic_exchange(&g_quitting, 1)) {
         return;
     }
-    if (atomic_load(&g_fullscreen) || atomic_load(&g_macosSpaceFullscreen)) {
+    if (atomic_load(&g_fullscreen)) {
         [self setNativeFullscreen:NO];
     }
     teardownMacEventTap();
@@ -468,6 +440,28 @@ static void teardownMacEventTap(void) {
     }
 }
 
+- (void)syncPointerToWebView {
+    if (!self.window || !self.webView) {
+        return;
+    }
+    NSPoint screenPt = [NSEvent mouseLocation];
+    NSPoint winPt = [self.window convertPointFromScreen:screenPt];
+    NSPoint viewPt = [self.webView convertPoint:winPt fromView:nil];
+    NSRect bounds = self.webView.bounds;
+    if (bounds.size.width <= 0 || bounds.size.height <= 0) {
+        return;
+    }
+    CGFloat cssX = viewPt.x;
+    CGFloat cssY = self.webView.isFlipped ? viewPt.y : (bounds.size.height - viewPt.y);
+    if (cssX < 0 || cssX > bounds.size.width || cssY < 0 || cssY > bounds.size.height) {
+        return;
+    }
+    NSString *js = [NSString stringWithFormat:
+        @"window.__linzhuoNativePointerSync && window.__linzhuoNativePointerSync(%.2f, %.2f)",
+        (double)cssX, (double)cssY];
+    [self.webView evaluateJavaScript:js completionHandler:nil];
+}
+
 - (BOOL)setNativeFullscreen:(BOOL)active {
     if (!self.window) {
         return NO;
@@ -475,50 +469,119 @@ static void teardownMacEventTap(void) {
     BOOL inMacSpace = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
     if (active) {
         if (inMacSpace) {
-            atomic_store(&g_macosSpaceFullscreen, 1);
+            // Already inside a native macOS Fullscreen Space: keep AppKit's Space
+            // intact (never strip NSWindowStyleMaskFullScreen) and let CSS hide
+            // the topbar cleanly.
             atomic_store(&g_fullscreen, 1);
+            self.window.acceptsMouseMovedEvents = YES;
             [self.window makeKeyAndOrderFront:nil];
             if (self.webView) {
                 [self.window makeFirstResponder:self.webView];
+                [self.window invalidateCursorRectsForView:self.webView];
+                __weak LinzhuoAppController *weakSelf = self;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(80 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                    LinzhuoAppController *strong = weakSelf;
+                    if (!strong || !strong.window || !atomic_load(&g_fullscreen)) {
+                        return;
+                    }
+                    [strong syncPointerToWebView];
+                });
             }
             return YES;
         }
         if (atomic_load(&g_fullscreen)) {
             return YES;
         }
+        atomic_fetch_add(&g_fullscreenTransitioning, 1);
         self.savedFrame = self.window.frame;
         self.savedStyle = self.window.styleMask;
         NSScreen *scr = self.window.screen ?: [NSScreen mainScreen];
         NSRect fullFrame = scr ? scr.frame : self.window.frame;
         atomic_store(&g_fullscreen, 1);
+        [NSAnimationContext beginGrouping];
+        [[NSAnimationContext currentContext] setDuration:0.0];
+        [[NSAnimationContext currentContext] setAllowsImplicitAnimation:NO];
         [NSApp setPresentationOptions:NSApplicationPresentationAutoHideMenuBar | NSApplicationPresentationAutoHideDock];
+        self.window.hasShadow = NO;
         [self.window setStyleMask:NSWindowStyleMaskBorderless];
-        [self.window setFrame:fullFrame display:YES];
+        [self.window setFrame:fullFrame display:YES animate:NO];
+        [NSAnimationContext endGrouping];
+        self.window.acceptsMouseMovedEvents = YES;
         [self.window makeKeyAndOrderFront:nil];
         if (self.webView) {
             [self.window makeFirstResponder:self.webView];
+            [self.window invalidateCursorRectsForView:self.webView];
         }
+        // Re-assert mouse tracking, focus, and cursor rects on the next RunLoop
+        // turn after AppKit finishes replacing NSThemeFrame, then sync the live
+        // cursor position once JS has applied fullscreen layout & capture.
+        __weak LinzhuoAppController *weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            atomic_fetch_sub(&g_fullscreenTransitioning, 1);
+            LinzhuoAppController *strong = weakSelf;
+            if (!strong || !strong.window || !atomic_load(&g_fullscreen)) {
+                return;
+            }
+            strong.window.acceptsMouseMovedEvents = YES;
+            if (!strong.window.isKeyWindow) {
+                [strong.window makeKeyAndOrderFront:nil];
+            }
+            if (strong.webView) {
+                if (strong.window.firstResponder != strong.webView) {
+                    [strong.window makeFirstResponder:strong.webView];
+                }
+                [strong.window invalidateCursorRectsForView:strong.webView];
+            }
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(80 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            LinzhuoAppController *strong = weakSelf;
+            if (!strong || !strong.window || !atomic_load(&g_fullscreen)) {
+                return;
+            }
+            [strong syncPointerToWebView];
+        });
         return YES;
     } else {
         atomic_store(&g_fullscreen, 0);
         if (inMacSpace) {
-            [self.window superToggleFullScreen:nil];
+            // Leaving Linzhuo's borderless/topbar-hidden state inside a macOS Space
+            // must NOT kick the user out of their native macOS Fullscreen Space.
+            self.window.acceptsMouseMovedEvents = YES;
+            if (self.webView) {
+                [self.window invalidateCursorRectsForView:self.webView];
+            }
+            [[NSCursor arrowCursor] set];
             return YES;
         }
         if (self.window.styleMask == NSWindowStyleMaskBorderless || !NSIsEmptyRect(self.savedFrame)) {
+            atomic_fetch_add(&g_fullscreenTransitioning, 1);
+            [NSAnimationContext beginGrouping];
+            [[NSAnimationContext currentContext] setDuration:0.0];
+            [[NSAnimationContext currentContext] setAllowsImplicitAnimation:NO];
             [NSApp setPresentationOptions:NSApplicationPresentationDefault];
             NSWindowStyleMask restoreMask = self.savedStyle != 0 ? (self.savedStyle & ~NSWindowStyleMaskFullScreen) :
                 (NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView);
             [self.window setStyleMask:restoreMask];
+            self.window.hasShadow = YES;
             self.window.titlebarAppearsTransparent = YES;
             self.window.titleVisibility = NSWindowTitleHidden;
             self.window.title = @"邻桌 Linzhuo";
             if (!NSIsEmptyRect(self.savedFrame)) {
-                [self.window setFrame:self.savedFrame display:YES];
+                [self.window setFrame:self.savedFrame display:YES animate:NO];
                 self.savedFrame = NSZeroRect;
             }
+            [NSAnimationContext endGrouping];
+            self.window.acceptsMouseMovedEvents = YES;
             [self.window makeKeyAndOrderFront:nil];
+            if (self.webView) {
+                [self.window makeFirstResponder:self.webView];
+                [self.window invalidateCursorRectsForView:self.webView];
+            }
+            [[NSCursor arrowCursor] set];
             [self scheduleLayoutTrafficLights];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                atomic_fetch_sub(&g_fullscreenTransitioning, 1);
+            });
         }
         return YES;
     }
@@ -557,7 +620,23 @@ static void teardownMacEventTap(void) {
 - (void)windowDidBecomeKey:(NSNotification *)notification {
     (void)notification;
     [self layoutTrafficLights];
-    linzhuoGoWebEvent((char *)"windowFocus", (char *)"");
+    if (self.window) {
+        self.window.acceptsMouseMovedEvents = YES;
+        if (self.webView) {
+            [self.window invalidateCursorRectsForView:self.webView];
+        }
+    }
+    if (!atomic_load(&g_fullscreen) && atomic_load(&g_fullscreenTransitioning) <= 0) {
+        linzhuoGoWebEvent((char *)"windowFocus", (char *)"");
+    }
+}
+
+- (void)windowDidResignKey:(NSNotification *)notification {
+    (void)notification;
+    if (atomic_load(&g_fullscreenTransitioning) <= 0 && self.window && self.webView) {
+        [self.window invalidateCursorRectsForView:self.webView];
+        [[NSCursor arrowCursor] set];
+    }
 }
 
 - (void)windowDidDeminiaturize:(NSNotification *)notification {
@@ -573,8 +652,14 @@ static void teardownMacEventTap(void) {
 - (void)windowDidEnterFullScreen:(NSNotification *)notification {
     (void)notification;
     atomic_store(&g_macosSpaceFullscreen, 1);
+    if (self.window) {
+        self.window.acceptsMouseMovedEvents = YES;
+        if (self.webView) {
+            [self.window invalidateCursorRectsForView:self.webView];
+        }
+    }
     if (self.webView) {
-        [self.webView evaluateJavaScript:@"window.__linzhuoNativeFullscreenChanged && window.__linzhuoNativeFullscreenChanged(true)"
+        [self.webView evaluateJavaScript:@"window.__linzhuoMacSpaceChanged && window.__linzhuoMacSpaceChanged(true)"
                        completionHandler:nil];
     }
 }
@@ -582,10 +667,16 @@ static void teardownMacEventTap(void) {
 - (void)windowDidExitFullScreen:(NSNotification *)notification {
     (void)notification;
     atomic_store(&g_macosSpaceFullscreen, 0);
-    atomic_store(&g_fullscreen, 0);
     [self scheduleLayoutTrafficLights];
+    if (self.window) {
+        self.window.acceptsMouseMovedEvents = YES;
+        if (self.webView) {
+            [self.window invalidateCursorRectsForView:self.webView];
+        }
+    }
+    [[NSCursor arrowCursor] set];
     if (self.webView) {
-        [self.webView evaluateJavaScript:@"window.__linzhuoNativeFullscreenChanged && window.__linzhuoNativeFullscreenChanged(false)"
+        [self.webView evaluateJavaScript:@"window.__linzhuoMacSpaceChanged && window.__linzhuoMacSpaceChanged(false)"
                        completionHandler:nil];
     }
 }
@@ -703,8 +794,15 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
 }
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
-    (void)webView;
     (void)navigation;
+    // Restore opaque WebView backing once HTML/CSS has painted so macOS
+    // WindowServer can composite fullscreen WebRTC <video> without full-screen
+    // alpha blending on every frame.
+    @try {
+        [webView setValue:@YES forKey:@"drawsBackground"];
+    } @catch (NSException *e) {
+        (void)e;
+    }
     linzhuoGoWebEvent((char *)"didFinishNavigation", (char *)"");
 }
 
@@ -875,6 +973,7 @@ void linzhuoMacRun(const char *launchURL, const uint8_t *iconPNG, size_t iconLen
             win.backgroundColor = [NSColor windowBackgroundColor];
         }
         win.releasedWhenClosed = NO;
+        win.acceptsMouseMovedEvents = YES;
         win.minSize = NSMakeSize(560, 440);
         win.delegate = ctrl;
 

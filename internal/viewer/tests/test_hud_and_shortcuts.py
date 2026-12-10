@@ -25,32 +25,37 @@ window.enterMockRemote = (opts = {}) => {
     send(data) { window.sentMessages.push(JSON.parse(data)); },
     close() {},
   };
-  const picture = document.createElement("div");
-  picture.className = "picture";
-  const video = document.createElement("video");
-  picture.append(video);
-  screenStage.replaceChildren(picture);
-  const session = {
-    key: "mock-win",
-    name: "Studio-PC",
-    invite: "lanremote://192.168.10.39:48731?t=abc#fp",
-    hostOS: opts.hostOS || "windows",
-    serviceMode: Boolean(opts.serviceMode),
-    inputSupported: true,
-    clipboardSupported: true,
-    clipboardFilesSupported: true,
-    micSupported: true,
-    liveQualitySupported: true,
-    hasFrame: true,
-    preset: "auto",
-    statusLabel: "已连接",
-    statusLive: true,
-    statsText: "1080p · 60fps",
-    control: channel,
-    peer: { connectionState: "connected" },
-    picture,
-    video,
-  };
+    const picture = document.createElement("div");
+    picture.className = "picture";
+    picture.style.width = "960px";
+    picture.style.height = "540px";
+    const video = document.createElement("video");
+    picture.append(video);
+    screenStage.replaceChildren(picture);
+    const session = {
+      key: "mock-win",
+      name: "Studio-PC",
+      invite: "lanremote://192.168.10.39:48731?t=abc#fp",
+      hostOS: opts.hostOS || "windows",
+      serviceMode: Boolean(opts.serviceMode),
+      inputSupported: true,
+      clipboardSupported: true,
+      clipboardFilesSupported: true,
+      micSupported: true,
+      liveQualitySupported: true,
+      hasFrame: true,
+      preset: "auto",
+      statusLabel: "已连接",
+      statusLive: true,
+      statsText: "1080p · 60fps",
+      control: channel,
+      pointer: channel,
+      sequence: 0,
+      lastControlSequence: 0,
+      peer: { connectionState: "connected" },
+      picture,
+      video,
+    };
   sessions.clear();
   sessions.set(session.key, session);
   active = null;
@@ -111,7 +116,7 @@ class HudAndPlatformShortcutsTest(unittest.TestCase):
         # Shortcuts cheat sheet is collapsed by default, and Ctrl+Alt+Del is hidden without serviceMode.
         self.assertTrue(page.locator("#hud-shortcuts-panel").is_hidden())
         self.assertTrue(page.locator("#hud-send-sas").is_hidden())
-        self.assertTrue(page.locator("#hud-fullscreen-hint").is_hidden())
+        self.assertEqual(page.locator("#hud-fullscreen-hint").count(), 0)
 
         screen_box = page.locator("#screen").bounding_box()
         mid_x = screen_box["x"] + screen_box["width"] / 2
@@ -163,10 +168,11 @@ class HudAndPlatformShortcutsTest(unittest.TestCase):
         page = self.open_page("darwin")
         page.evaluate("window.enterMockRemote({ hostOS: 'windows', serviceMode: true })")
 
-        # macOS windowed mode shows the macOS-specific green-button fullscreen hint & Windows service Ctrl+Alt+Del.
+        # macOS windowed mode shows device header & Windows service Ctrl+Alt+Del,
+        # without green-button fullscreen coupling hint.
         expect(page.locator("#hud-device-name")).to_have_text("Studio-PC")
         expect(page.locator("#hud-host-os")).to_have_text("Windows")
-        expect(page.locator("#hud-fullscreen-hint")).to_be_visible()
+        self.assertEqual(page.locator("#hud-fullscreen-hint").count(), 0)
         expect(page.locator("#hud-send-sas")).to_be_visible()
         expect(page.locator("#shortcut-fullscreen-keys")).to_have_text("Ctrl+Cmd+F")
         self.assertIn("Ctrl+Option+Delete", page.locator("#hud-send-sas").get_attribute("title"))
@@ -180,22 +186,47 @@ class HudAndPlatformShortcutsTest(unittest.TestCase):
         page.locator("#hud-shortcuts-toggle").click()
         expect(page.locator("#hud-shortcuts-panel")).to_be_hidden()
 
-        # Ctrl+Cmd+F toggles native fullscreen on macOS, and left-edge hover works in fullscreen!
+        # Ctrl+Cmd+F toggles native fullscreen on macOS:
+        # 1) sidebar collapses immediately to avoid obstructing/blurring live video,
+        # 2) input capture is active while local cursor remains visible until first live move,
+        # 3) native pointer sync forwards current position, and transient blur doesn't drop capture.
         page.evaluate("""() => {
+            window.sentMessages = [];
             window.dispatchEvent(new KeyboardEvent('keydown', {
                 code: 'KeyF', key: 'f', ctrlKey: true, metaKey: true, bubbles: true, cancelable: true
             }));
         }""")
         page.wait_for_function("window.fullscreenCalls.length === 1 && window.fullscreenCalls[0] === true")
-        self.assertTrue(page.locator("#hud-fullscreen-hint").is_hidden())
+        self.assertIsNone(page.locator("#remote-hud").get_attribute("data-peek"))
+        expect(page.locator("#hud-hotzone")).to_have_attribute("data-collapsed", "true")
+        expect(page.locator("#screen")).to_have_attribute("data-captured", "true")
+        expect(page.locator("#screen")).to_have_attribute("data-hide-cursor", "false")
 
-        # Ctrl+Cmd+Esc exits fullscreen / releases input on macOS.
+        # Transient blur during fullscreen styleMask swap must not drop capture when window stays focused.
+        page.evaluate("window.dispatchEvent(new Event('blur'))")
+        page.wait_for_timeout(220)
+        expect(page.locator("#screen")).to_have_attribute("data-captured", "true")
+
+        # Native pointer sync immediately updates remote cursor position while keeping local cursor visible.
+        pic_box = page.locator(".picture").bounding_box()
+        cx = pic_box["x"] + pic_box["width"] * 0.5
+        cy = pic_box["y"] + pic_box["height"] * 0.5
+        page.evaluate(f"window.__linzhuoNativePointerSync({cx}, {cy})")
+        self.assertTrue(any(m.get("type") == "move" for m in page.evaluate("window.sentMessages")))
+        expect(page.locator("#screen")).to_have_attribute("data-hide-cursor", "false")
+
+        # First real pointermove inside the remote canvas hands off to cursor:none cleanly.
+        page.mouse.move(cx + 12, cy + 8)
+        expect(page.locator("#screen")).to_have_attribute("data-hide-cursor", "true")
+
+        # Ctrl+Cmd+Esc exits fullscreen / releases input on macOS and restores local cursor.
         page.evaluate("""() => {
             window.dispatchEvent(new KeyboardEvent('keydown', {
                 code: 'Escape', key: 'Escape', ctrlKey: true, metaKey: true, bubbles: true, cancelable: true
             }));
         }""")
         page.wait_for_function("window.fullscreenCalls.length === 2 && window.fullscreenCalls[1] === false")
+        expect(page.locator("#screen")).to_have_attribute("data-hide-cursor", "false")
 
         # Re-capture and test Ctrl+Cmd+Esc releases input in windowed mode.
         page.evaluate("window.enterMockRemote({ hostOS: 'windows', serviceMode: true })")
@@ -301,33 +332,34 @@ class HudAndPlatformShortcutsTest(unittest.TestCase):
         expect(page.locator("#shortcut-prev-btn")).to_have_text("Ctrl+Alt+[")
         expect(page.locator("#shortcut-next-btn")).to_have_text("Ctrl+Alt+]")
 
-    def test_macos_green_button_fullscreen_unifies_with_remote_fullscreen(self):
+    def test_macos_native_space_is_independent_from_remote_fullscreen(self):
         page = self.open_page("darwin")
 
-        # On the Home page (no remote session), green-button hook returns False so macOS handles it.
-        self.assertFalse(page.evaluate("window.__linzhuoMacWindowFullscreenToggle()"))
+        # macOS green-button native fullscreen is no longer intercepted by JS.
+        self.assertEqual(page.evaluate("typeof window.__linzhuoMacWindowFullscreenToggle"), "undefined")
+        self.assertEqual(page.evaluate("typeof window.__linzhuoNativeFullscreenChanged"), "undefined")
 
-        # Enter remote session: green-button hook returns True and enters our borderless fullscreen.
+        # Entering macOS native Fullscreen Space only toggles topbar padding attribute;
+        # it does NOT auto-trigger Linzhuo's borderless remote fullscreen.
+        page.evaluate("window.__linzhuoMacSpaceChanged(true)")
+        expect(page.locator("body")).to_have_attribute("data-macos-space", "true")
+        self.assertIsNone(page.locator("body").get_attribute("data-fullscreen"))
+
         page.evaluate("window.enterMockRemote({ hostOS: 'windows' })")
-        self.assertTrue(page.evaluate("window.__linzhuoMacWindowFullscreenToggle()"))
+        self.assertIsNone(page.locator("body").get_attribute("data-fullscreen"))
+        expect(page.locator("#shortcut-fullscreen-label")).to_have_text("进入全屏")
+
+        # Software borderless fullscreen remains independently toggleable via Ctrl+Cmd+F.
+        page.evaluate("""() => {
+            window.dispatchEvent(new KeyboardEvent('keydown', {
+                code: 'KeyF', key: 'f', ctrlKey: true, metaKey: true, bubbles: true, cancelable: true
+            }));
+        }""")
         page.wait_for_function("window.fullscreenCalls.length === 1 && window.fullscreenCalls[0] === true")
         expect(page.locator("body")).to_have_attribute("data-fullscreen", "native")
         expect(page.locator("#shortcut-fullscreen-label")).to_have_text("退出全屏")
 
-        # Calling green-button hook again cleanly leaves our fullscreen.
-        self.assertTrue(page.evaluate("window.__linzhuoMacWindowFullscreenToggle()"))
-        page.wait_for_function("window.fullscreenCalls.length === 2 && window.fullscreenCalls[1] === false")
-        self.assertIsNone(page.locator("body").get_attribute("data-fullscreen"))
-        expect(page.locator("#shortcut-fullscreen-label")).to_have_text("进入全屏")
-
-        # If macOS enters native Fullscreen Space before connecting, connecting syncs into remote fullscreen.
-        page2 = self.open_page("darwin")
-        page2.evaluate("window.__linzhuoNativeFullscreenChanged(true)")
-        expect(page2.locator("body")).to_have_attribute("data-macos-space", "true")
-        self.assertIsNone(page2.locator("body").get_attribute("data-fullscreen"))
-        page2.evaluate("window.enterMockRemote({ hostOS: 'windows' })")
-        expect(page2.locator("body")).to_have_attribute("data-fullscreen", "native")
-        expect(page2.locator("#shortcut-fullscreen-label")).to_have_text("退出全屏")
-        page2.evaluate("window.__linzhuoNativeFullscreenChanged(false)")
-        self.assertIsNone(page2.locator("body").get_attribute("data-fullscreen"))
-        self.assertIsNone(page2.locator("body").get_attribute("data-macos-space"))
+        # Leaving macOS native Space clears data-macos-space without interfering with software state.
+        page.evaluate("window.__linzhuoMacSpaceChanged(false)")
+        self.assertIsNone(page.locator("body").get_attribute("data-macos-space"))
+        expect(page.locator("body")).to_have_attribute("data-fullscreen", "native")

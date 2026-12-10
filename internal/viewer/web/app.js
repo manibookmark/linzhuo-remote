@@ -105,6 +105,9 @@ let pendingReconnects = loadSavedReconnects();
 let viewerShortcuts = loadShortcuts();
 let switchToastTimer = 0;
 let captured = false;
+let cursorHidden = false;
+let fullscreenFocusGuardUntil = 0;
+let focusGuardTimer = 0;
 let telemetryVisible = false;
 let moveTimer = 0;
 let lastMoveSent = 0;
@@ -215,6 +218,7 @@ const fullscreen = makeFullscreen({
   capture: captureInput,
   release: releaseInput,
   onError: (message) => showStatus(message, Boolean(active?.hasFrame)),
+  onLog: (message) => logClient("fullscreen", message, active?.name || ""),
 });
 
 function loadSavedReconnects() {
@@ -478,11 +482,20 @@ function setNativeKeyboardHook(enabled) {
   }
 }
 
+function setCursorHidden(hidden) {
+  cursorHidden = Boolean(hidden && captured && !active?.telemetryWarn);
+  screen.dataset.hideCursor = String(cursorHidden);
+  if (active?.picture) {
+    active.picture.dataset.hideCursor = String(cursorHidden);
+  }
+}
+
 function updateInputHint() {
   screen.dataset.captured = String(captured);
   if (active?.picture) {
     active.picture.dataset.captured = String(captured);
   }
+  setCursorHidden(cursorHidden);
   if (!inputHint) {
     return;
   }
@@ -502,11 +515,17 @@ function syncTelemetry(session) {
   streamTelemetry.hidden = !telemetryVisible || !session?.telemetryText;
 }
 
-function captureInput() {
+function captureInput({ deferCursorHide = false } = {}) {
   if (canCapture()) {
     const wasCaptured = captured;
+    clearTimeout(focusGuardTimer);
+    focusGuardTimer = 0;
     screen.focus({ preventScroll: true });
     captured = true;
+    if (deferCursorHide) {
+      fullscreenFocusGuardUntil = performance.now() + 450;
+    }
+    cursorHidden = !deferCursorHide;
     if (!wasCaptured) {
       clipboardFocusGained();
     }
@@ -870,11 +889,9 @@ function activateSession(session) {
   sizePicture();
   syncSessionVisibility();
   renderSessionTabs();
-  if (wasRemoteHidden) {
-    fullscreen.revealHud();
+  if (wasRemoteHidden && !fullscreen.active) {
+    fullscreen.revealHud(3000);
   }
-  fullscreen.syncExternalFullscreen();
-  fullscreen.revealHud(3000);
   if (canCapture() && document.hasFocus()) {
     captureInput();
   }
@@ -1126,6 +1143,9 @@ async function updateStats(session) {
     stats.textContent = session.statsText;
     stats.hidden = !session.statsText;
     syncTelemetry(session);
+    if (stalled && cursorHidden) {
+      setCursorHidden(false);
+    }
   }
 
   // Report viewer-side WebRTC stats back to the host log every ~2.5s (or immediately when stalled).
@@ -1627,9 +1647,12 @@ function releaseChannelInput(channel, heldInput) {
 }
 
 function clearInputCapture() {
+  clearTimeout(focusGuardTimer);
+  focusGuardTimer = 0;
   discardMove();
   releasePointer();
   captured = false;
+  cursorHidden = false;
   clipboardFocusLost();
   setNativeKeyboardHook(false);
   pressedKeys.clear();
@@ -2050,6 +2073,9 @@ window.addEventListener("pointermove", (event) => {
     return;
   }
   pendingMove = getPosition(event, dragging);
+  if (pendingMove && !cursorHidden && !active?.telemetryWarn && event.pointerType === "mouse") {
+    setCursorHidden(true);
+  }
   if (dragging && pendingMove) {
     const position = pendingMove;
     synchronizeButtons(event.pointerType === "touch" ? touchButtons : event.buttons, position);
@@ -2213,16 +2239,23 @@ window.__linzhuoNativeKey = (code, down) => {
   }
 };
 
-window.__linzhuoMacWindowFullscreenToggle = () => {
-  if (!canView() && !fullscreen.active) {
-    return false;
+window.__linzhuoMacSpaceChanged = (inSpace) => {
+  if (inSpace) {
+    document.body.dataset.macosSpace = "true";
+  } else {
+    delete document.body.dataset.macosSpace;
   }
-  void (fullscreen.active ? fullscreen.leave() : fullscreen.enter());
-  return true;
+  sizePicture();
 };
 
-window.__linzhuoNativeFullscreenChanged = (active) => {
-  fullscreen.setExternalNative(Boolean(active));
+window.__linzhuoNativePointerSync = (clientX, clientY) => {
+  if (!captured || !canCapture() || !active?.picture || !Number.isFinite(clientX) || !Number.isFinite(clientY)) {
+    return;
+  }
+  const pos = getPosition({ clientX, clientY }, false);
+  if (pos) {
+    sendPosition("move", pos, {}, false);
+  }
 };
 
 function isEditableTarget(target) {
@@ -2378,8 +2411,24 @@ window.addEventListener("keyup", (event) => {
   }
 });
 
-screen.addEventListener("blur", releaseInput);
-window.addEventListener("blur", releaseInput);
+function handleFocusLoss() {
+  if (performance.now() < fullscreenFocusGuardUntil && !document.hidden) {
+    clearTimeout(focusGuardTimer);
+    focusGuardTimer = setTimeout(() => {
+      focusGuardTimer = 0;
+      if (!document.hasFocus() || document.hidden) {
+        releaseInput();
+      } else if (captured) {
+        screen.focus({ preventScroll: true });
+      }
+    }, 160);
+    return;
+  }
+  releaseInput();
+}
+
+screen.addEventListener("blur", handleFocusLoss);
+window.addEventListener("blur", handleFocusLoss);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     releaseInput();

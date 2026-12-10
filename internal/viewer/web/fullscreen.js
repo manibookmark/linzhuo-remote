@@ -1,4 +1,3 @@
-import { viewerPlatform } from "./keymap.js";
 import { platformShortcuts } from "./shortcuts.js";
 
 const screen = document.querySelector("#screen");
@@ -7,7 +6,6 @@ const hudHotzone = document.querySelector("#hud-hotzone");
 const hudPinBtn = document.querySelector("#hud-pin-btn");
 const shortcutFullscreen = document.querySelector("#shortcut-fullscreen");
 const shortcutFullscreenLabel = document.querySelector("#shortcut-fullscreen-label");
-const hudFullscreenHint = document.querySelector("#hud-fullscreen-hint");
 const targetFileFeedback = document.querySelector("#target-file-feedback");
 
 const HUD_PIN_STORAGE_KEY = "linzhuo.hudPinned.v1";
@@ -31,12 +29,11 @@ function saveHudPinned(pinned) {
   }
 }
 
-export function makeFullscreen({ canCapture, capture, release, onError }) {
+export function makeFullscreen({ canCapture, capture, release, onError, onLog }) {
   let requested = false;
   let transitioning = false;
   let documentFullscreen = false;
   let nativeFullscreen = false;
-  let externalNativeFullscreen = false;
   let pinned = loadHudPinned();
   let pointerInsideHud = false;
   let hideTimer = 0;
@@ -54,13 +51,6 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
     hudPinBtn.title = pinned
       ? "取消固定侧边栏（恢复移开鼠标后自动收起）"
       : "固定侧边栏（默认移开鼠标后自动收起）";
-  }
-
-  function renderFullscreenHint() {
-    if (!hudFullscreenHint) {
-      return;
-    }
-    hudFullscreenHint.hidden = Boolean(requested || viewerPlatform() !== "darwin");
   }
 
   function setCollapsedVisual(collapsed) {
@@ -175,15 +165,15 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
       if (shortcutFullscreenLabel) {
         shortcutFullscreenLabel.textContent = "退出全屏";
       }
-      renderFullscreenHint();
-      applyAutoHide(true, HUD_INITIAL_AUTOHIDE_MS);
+      // Collapse immediately to the slim left-edge pill on fullscreen entry so
+      // no overlay card obscures or forces extra compositing over the video.
+      applyAutoHide(false);
       screen.append(targetFileFeedback);
     } else {
       delete document.body.dataset.fullscreen;
       if (shortcutFullscreenLabel) {
         shortcutFullscreenLabel.textContent = "进入全屏";
       }
-      renderFullscreenHint();
       applyAutoHide(!pinned, HUD_INITIAL_AUTOHIDE_MS);
       document.body.append(targetFileFeedback);
     }
@@ -236,12 +226,14 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
     if (!requested && !nativeFullscreen && document.fullscreenElement !== screen) {
       return;
     }
+    const startedAt = performance.now();
     requested = false;
     release();
     if (!transitioning) {
       transitioning = true;
       try {
         await finishLeaving();
+        onLog?.(`leave ms=${Math.round(performance.now() - startedAt)}`);
       } finally {
         transitioning = false;
       }
@@ -252,6 +244,7 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
     if (requested || transitioning || !canCapture()) {
       return;
     }
+    const startedAt = performance.now();
     requested = true;
     transitioning = true;
     release();
@@ -280,11 +273,14 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
           throw new Error("当前环境无法进入全屏");
         }
         show(mode);
-        capture();
+        capture({ deferCursorHide: true });
+        onLog?.(`enter mode=${mode} ms=${Math.round(performance.now() - startedAt)}`);
       }
     } catch (error) {
       requested = false;
-      onError(error instanceof Error && error.message ? error.message : "无法进入全屏");
+      const msg = error instanceof Error && error.message ? error.message : "无法进入全屏";
+      onLog?.(`enter failed: ${msg}`);
+      onError(msg);
     } finally {
       if (!requested) {
         await finishLeaving();
@@ -372,36 +368,6 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
     revealHud(HUD_INITIAL_AUTOHIDE_MS);
   });
 
-  function setExternalNative(active) {
-    externalNativeFullscreen = Boolean(active);
-    if (externalNativeFullscreen) {
-      document.body.dataset.macosSpace = "true";
-      if (canCapture() && !requested) {
-        requested = true;
-        nativeFullscreen = true;
-        show("native");
-        capture();
-      }
-    } else {
-      delete document.body.dataset.macosSpace;
-      if (requested || nativeFullscreen) {
-        requested = false;
-        nativeFullscreen = false;
-        release();
-        show("");
-      }
-    }
-  }
-
-  function syncExternalFullscreen() {
-    if (externalNativeFullscreen && canCapture() && !requested) {
-      requested = true;
-      nativeFullscreen = true;
-      show("native");
-    }
-  }
-
-  renderFullscreenHint();
   applyAutoHide(!pinned, HUD_INITIAL_AUTOHIDE_MS);
 
   return {
@@ -411,8 +377,6 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
     revealHud,
     collapseHud,
     notifyMenuClosed,
-    setExternalNative,
-    syncExternalFullscreen,
     available: () => typeof screen.requestFullscreen === "function"
       || typeof window.lanremoteFullscreen === "function",
   };

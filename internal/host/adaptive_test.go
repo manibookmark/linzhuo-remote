@@ -461,3 +461,30 @@ func TestBitrateControllerFastReliefOnWiFiCollapse(t *testing.T) {
 		t.Fatalf("expected floor tier %d on sustained Wi-Fi collapse, got lvl=%d changed=%v", len(bitrateLevels)-1, lvl, changed)
 	}
 }
+
+func TestHasSignificantViewerDrops(t *testing.T) {
+	base := &viewerVideoStats{decoded: 100, dropped: 10}
+	cases := []struct {
+		name string
+		prev *viewerVideoStats
+		cur  *viewerVideoStats
+		want bool
+	}{
+		{"nil prev", nil, base, false},
+		{"no drop increase", base, &viewerVideoStats{decoded: 220, dropped: 10}, false},
+		{"single vsync drop at 60fps", base, &viewerVideoStats{decoded: 220, dropped: 11}, false},
+		{"three resize drops at 60fps", base, &viewerVideoStats{decoded: 220, dropped: 13}, false},
+		{"five drops below 6 percent", base, &viewerVideoStats{decoded: 220, dropped: 15}, false},
+		{"sustained 60fps drops above 6 percent", base, &viewerVideoStats{decoded: 212, dropped: 18}, true},
+		{"sustained 30fps drops above 6 percent", base, &viewerVideoStats{decoded: 155, dropped: 15}, true},
+		{"stalled decoder dropping frames", base, &viewerVideoStats{decoded: 100, dropped: 14}, true},
+		{"hidden viewer ignored", base, &viewerVideoStats{decoded: 120, dropped: 30, hidden: true}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasSignificantViewerDrops(tc.prev, tc.cur); got != tc.want {
+				t.Fatalf("hasSignificantViewerDrops = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

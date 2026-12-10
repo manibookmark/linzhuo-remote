@@ -97,9 +97,28 @@ type viewerVideoStats struct {
 	fps     int
 	rttMs   int
 	decMs   int
+	decoded uint64
 	freezes uint64
 	dropped uint64
 	hidden  bool
+}
+
+// hasSignificantViewerDrops filters out isolated 1-3 frame display VSync or
+// fullscreen/resize drops so healthy Apple Silicon / 60Hz viewers are not
+// falsely downgraded from 1080p60 to 30fps or 720p.
+func hasSignificantViewerDrops(prev, cur *viewerVideoStats) bool {
+	if prev == nil || cur == nil || prev.hidden || cur.hidden || cur.dropped <= prev.dropped {
+		return false
+	}
+	droppedDelta := cur.dropped - prev.dropped
+	if droppedDelta < 4 {
+		return false
+	}
+	if cur.decoded > prev.decoded {
+		decodedDelta := cur.decoded - prev.decoded
+		return droppedDelta*100 >= (decodedDelta+droppedDelta)*6
+	}
+	return true
 }
 
 type videoRTCPStats struct {
@@ -507,7 +526,7 @@ func (s *session) handleTelemetry(msgType string, data []byte) bool {
 	}
 	s.viewerStats.Store(&viewerVideoStats{
 		at: now, fps: min(max(t.FPS, 0), 240), rttMs: t.RTTMs, decMs: t.DecMs,
-		freezes: t.Freezes, dropped: t.Dropped, hidden: t.Hidden || t.Paused,
+		decoded: t.Decoded, freezes: t.Freezes, dropped: t.Dropped, hidden: t.Hidden || t.Paused,
 	})
 	if t.Link != "" && len(t.Link) <= 16 {
 		s.viewerLink.Store(t.Link)
@@ -1030,7 +1049,7 @@ func (s *session) run(config capture.Config) {
 					rttMs, decMs, viewerFPS = viewer.rttMs, viewer.decMs, viewer.fps
 					if prevViewer != nil && !prevViewer.hidden {
 						stalled = viewer.freezes > prevViewer.freezes
-						viewerDropped = viewer.dropped > prevViewer.dropped
+						viewerDropped = hasSignificantViewerDrops(prevViewer, viewer)
 					}
 				}
 				prevViewer = viewer
