@@ -1,17 +1,18 @@
+import { viewerPlatform } from "./keymap.js";
 import { platformShortcuts } from "./shortcuts.js";
 
 const screen = document.querySelector("#screen");
 const hud = document.querySelector("#remote-hud");
 const hudHotzone = document.querySelector("#hud-hotzone");
 const hudPinBtn = document.querySelector("#hud-pin-btn");
-const hudCollapseBtn = document.querySelector("#hud-collapse-btn");
 const shortcutFullscreen = document.querySelector("#shortcut-fullscreen");
 const shortcutFullscreenLabel = document.querySelector("#shortcut-fullscreen-label");
+const hudFullscreenHint = document.querySelector("#hud-fullscreen-hint");
 const targetFileFeedback = document.querySelector("#target-file-feedback");
 
 const HUD_PIN_STORAGE_KEY = "linzhuo.hudPinned.v1";
-const HUD_INITIAL_AUTOHIDE_MS = 3000;
-const HUD_LEAVE_HIDE_MS = 450;
+const HUD_INITIAL_AUTOHIDE_MS = 2600;
+const HUD_LEAVE_HIDE_MS = 380;
 const HUD_PEEK_IDLE_MS = 2200;
 
 function loadHudPinned() {
@@ -51,8 +52,15 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
     }
     hudPinBtn.setAttribute("aria-pressed", String(pinned));
     hudPinBtn.title = pinned
-      ? "取消固定顶部工具栏（恢复 3 秒自动隐藏）"
-      : "固定顶部工具栏（当前 3 秒后自动隐藏）";
+      ? "取消固定侧边栏（恢复移开鼠标后自动收起）"
+      : "固定侧边栏（默认移开鼠标后自动收起）";
+  }
+
+  function renderFullscreenHint() {
+    if (!hudFullscreenHint) {
+      return;
+    }
+    hudFullscreenHint.hidden = Boolean(requested || viewerPlatform() !== "darwin");
   }
 
   function setCollapsedVisual(collapsed) {
@@ -167,13 +175,15 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
       if (shortcutFullscreenLabel) {
         shortcutFullscreenLabel.textContent = "退出全屏";
       }
+      renderFullscreenHint();
       applyAutoHide(true, HUD_INITIAL_AUTOHIDE_MS);
       screen.append(targetFileFeedback);
     } else {
       delete document.body.dataset.fullscreen;
       if (shortcutFullscreenLabel) {
-        shortcutFullscreenLabel.textContent = "全屏";
+        shortcutFullscreenLabel.textContent = "进入全屏";
       }
+      renderFullscreenHint();
       applyAutoHide(!pinned, HUD_INITIAL_AUTOHIDE_MS);
       document.body.append(targetFileFeedback);
     }
@@ -301,13 +311,13 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
     stickyUntil = 0;
     scheduleHideHud(HUD_LEAVE_HIDE_MS);
   });
-  // Prevent HUD icon buttons from stealing focus from #screen on mousedown
-  // (which would otherwise blur #screen, release input, and shift pill width mid-click).
-  for (const btn of [hudPinBtn, hudCollapseBtn]) {
-    btn?.addEventListener("mousedown", (event) => {
+  // Keep #screen keyboard focus intact when clicking sidebar controls so
+  // remote input does not flicker/blur mid-click.
+  hud?.addEventListener("mousedown", (event) => {
+    if (event.target?.closest?.("button") && !event.target.closest("#hud-open-shortcut-settings, #hud-home-btn, #hud-disconnect-btn")) {
       event.preventDefault();
-    });
-  }
+    }
+  });
   hudPinBtn?.addEventListener("click", (event) => {
     event.stopPropagation();
     if (requested) {
@@ -322,17 +332,16 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
       collapseHud();
     }
   });
-  hudCollapseBtn?.addEventListener("click", (event) => {
-    event.stopPropagation();
-    collapseHud();
-  });
   screen.addEventListener("pointermove", (event) => {
     if (!shouldAutoHide()) {
       return;
     }
     const rect = screen.getBoundingClientRect();
-    const edgeHeight = requested ? 6 : 10;
-    if (event.clientY - rect.top <= edgeHeight) {
+    const edgeWidth = requested ? 10 : 12;
+    const relX = event.clientX - rect.left;
+    const relY = event.clientY - rect.top;
+    const inVerticalBand = rect.height <= 0 || (relY >= rect.height * 0.16 && relY <= rect.height * 0.84);
+    if (relX >= 0 && relX <= edgeWidth && inVerticalBand) {
       peekHud();
     } else if (
       hud?.dataset.peek === "true"
@@ -392,6 +401,7 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
     }
   }
 
+  renderFullscreenHint();
   applyAutoHide(!pinned, HUD_INITIAL_AUTOHIDE_MS);
 
   return {

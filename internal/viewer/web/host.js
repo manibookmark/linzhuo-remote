@@ -1316,6 +1316,7 @@ function initializeViewerSettings() {
   }
   openSettingsBtn.hidden = false;
   openSettingsBtn.addEventListener("click", () => setSettingsOpen(true));
+  window.addEventListener("linzhuo:open-shortcuts-settings", () => setSettingsOpen(true, "input"));
   closeSettingsBtn.addEventListener("click", () => setSettingsOpen(false));
   settingsBackdrop.addEventListener("click", (event) => {
     if (event.target === settingsBackdrop) {

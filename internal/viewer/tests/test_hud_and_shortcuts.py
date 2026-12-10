@@ -96,51 +96,64 @@ class HudAndPlatformShortcutsTest(unittest.TestCase):
         page.wait_for_function("typeof window.enterMockRemote === 'function'")
         return page
 
-    def test_windowed_hud_autohides_after_3s_reveals_on_hover_and_pins(self):
+    def test_left_sidebar_autohides_reveals_on_left_hover_and_pins(self):
         page = self.open_page("windows")
-        page.evaluate("window.enterMockRemote()")
+        page.evaluate("window.enterMockRemote({ hostOS: 'windows', serviceMode: false })")
 
         hud = page.locator("#remote-hud")
         hotzone = page.locator("#hud-hotzone")
         pin_btn = page.locator("#hud-pin-btn")
-        collapse_btn = page.locator("#hud-collapse-btn")
 
-        # 1. On entering remote session in windowed mode, HUD peeks immediately in autohide mode.
+        # 1. On entering remote session, left sidebar briefly peeks in autohide mode.
         expect(hud).to_have_attribute("data-autohide", "true")
         expect(hud).to_have_attribute("data-peek", "true")
         expect(hotzone).to_have_attribute("data-collapsed", "false")
+        # Shortcuts cheat sheet is collapsed by default, and Ctrl+Alt+Del is hidden without serviceMode.
+        self.assertTrue(page.locator("#hud-shortcuts-panel").is_hidden())
+        self.assertTrue(page.locator("#hud-send-sas").is_hidden())
+        self.assertTrue(page.locator("#hud-fullscreen-hint").is_hidden())
 
         screen_box = page.locator("#screen").bounding_box()
-        top_x = screen_box["x"] + screen_box["width"] / 2
-        top_y = screen_box["y"] + 2
+        mid_x = screen_box["x"] + screen_box["width"] / 2
+        mid_y = screen_box["y"] + screen_box["height"] / 2
+        left_x = screen_box["x"] + 2
 
-        # 2. Moving cursor on canvas stays visible during the initial 3s window, then auto-hides.
-        page.mouse.move(top_x, screen_box["y"] + 240)
-        page.wait_for_timeout(1200)
+        # 2. Stays visible briefly on initial connect, then smoothly auto-hides to left edge pill.
+        page.mouse.move(mid_x, mid_y)
+        page.wait_for_timeout(1000)
         expect(hud).to_have_attribute("data-peek", "true")
-        page.wait_for_timeout(2200)
+        page.wait_for_timeout(2000)
         self.assertIsNone(hud.get_attribute("data-peek"))
         expect(hotzone).to_have_attribute("data-collapsed", "true")
 
-        # 3. Moving mouse to top edge of remote screen reveals HUD again.
-        page.mouse.move(top_x, top_y)
+        # 3. Sweeping top-left or bottom-left corners does NOT accidentally open the sidebar.
+        page.mouse.move(left_x, screen_box["y"] + 4)
+        page.wait_for_timeout(100)
+        self.assertIsNone(hud.get_attribute("data-peek"))
+        page.mouse.move(left_x, screen_box["y"] + screen_box["height"] - 4)
+        page.wait_for_timeout(100)
+        self.assertIsNone(hud.get_attribute("data-peek"))
+
+        # 4. Hovering the left-edge middle zone reveals the sidebar smoothly without clicking!
+        page.mouse.move(left_x, mid_y)
         expect(hud).to_have_attribute("data-peek", "true")
         expect(hotzone).to_have_attribute("data-collapsed", "false")
 
-        # 4. Clicking collapse folds immediately without waiting 3s.
-        collapse_btn.click()
+        # 5. Moving cursor away from sidebar automatically hides it after the grace delay.
+        page.mouse.move(mid_x, mid_y)
+        page.wait_for_timeout(600)
         self.assertIsNone(hud.get_attribute("data-peek"))
         expect(hotzone).to_have_attribute("data-collapsed", "true")
 
-        # 5. Reveal via top edge and pin HUD permanently in windowed mode.
-        page.mouse.move(top_x, top_y)
+        # 6. Reveal via left edge and pin sidebar in windowed mode.
+        page.mouse.move(left_x, mid_y)
         expect(hud).to_have_attribute("data-peek", "true")
         pin_btn.click()
         expect(pin_btn).to_have_attribute("aria-pressed", "true")
         self.assertIsNone(hud.get_attribute("data-autohide"))
         self.assertEqual(page.evaluate("localStorage.getItem('linzhuo.hudPinned.v1')"), "1")
 
-        # 6. Unpinning immediately collapses back to auto-hide mode.
+        # 7. Unpinning immediately collapses back to auto-hide mode.
         pin_btn.click()
         expect(pin_btn).to_have_attribute("aria-pressed", "false")
         expect(hud).to_have_attribute("data-autohide", "true")
@@ -150,19 +163,31 @@ class HudAndPlatformShortcutsTest(unittest.TestCase):
         page = self.open_page("darwin")
         page.evaluate("window.enterMockRemote({ hostOS: 'windows', serviceMode: true })")
 
-        # HUD reflects macOS native shortcuts (no F11 / F8 / Alt / End).
+        # macOS windowed mode shows the macOS-specific green-button fullscreen hint & Windows service Ctrl+Alt+Del.
+        expect(page.locator("#hud-device-name")).to_have_text("Studio-PC")
+        expect(page.locator("#hud-host-os")).to_have_text("Windows")
+        expect(page.locator("#hud-fullscreen-hint")).to_be_visible()
+        expect(page.locator("#hud-send-sas")).to_be_visible()
         expect(page.locator("#shortcut-fullscreen-keys")).to_have_text("Ctrl+Cmd+F")
-        expect(page.locator("#input-hint kbd")).to_have_text("Ctrl+Cmd+Esc")
-        expect(page.locator("#shortcut-mic-keys")).to_have_text("Ctrl+Option+M")
         self.assertIn("Ctrl+Option+Delete", page.locator("#hud-send-sas").get_attribute("title"))
 
-        # Ctrl+Cmd+F toggles native fullscreen on macOS.
+        # Expand collapsible shortcuts cheat sheet to inspect OS-native keys.
+        page.locator("#hud-shortcuts-toggle").click()
+        expect(page.locator("#hud-shortcuts-panel")).to_be_visible()
+        expect(page.locator("#shortcut-release-keys")).to_have_text("Ctrl+Cmd+Esc")
+        expect(page.locator("#shortcut-mic-keys")).to_have_text("Ctrl+Option+M")
+        expect(page.locator("#shortcut-sas-keys")).to_have_text("Ctrl+Option+Delete")
+        page.locator("#hud-shortcuts-toggle").click()
+        expect(page.locator("#hud-shortcuts-panel")).to_be_hidden()
+
+        # Ctrl+Cmd+F toggles native fullscreen on macOS, and left-edge hover works in fullscreen!
         page.evaluate("""() => {
             window.dispatchEvent(new KeyboardEvent('keydown', {
                 code: 'KeyF', key: 'f', ctrlKey: true, metaKey: true, bubbles: true, cancelable: true
             }));
         }""")
         page.wait_for_function("window.fullscreenCalls.length === 1 && window.fullscreenCalls[0] === true")
+        self.assertTrue(page.locator("#hud-fullscreen-hint").is_hidden())
 
         # Ctrl+Cmd+Esc exits fullscreen / releases input on macOS.
         page.evaluate("""() => {
@@ -190,9 +215,9 @@ class HudAndPlatformShortcutsTest(unittest.TestCase):
         }""")
         self.assertTrue(any(m.get("type") == "sas" for m in page.evaluate("window.sentMessages")))
 
-        # Settings modal shows all 6 customizable macOS shortcuts with native defaults.
-        page.evaluate("document.querySelector('#open-settings').click()")
-        page.locator('.settings-nav-item[data-settings-tab="input"]').click()
+        # Clicking "自定义快捷键…" inside sidebar opens Settings directly on「键鼠与快捷」tab.
+        page.locator("#hud-shortcuts-toggle").click()
+        page.locator("#hud-open-shortcut-settings").click()
         expect(page.locator("#platform-shortcuts-os")).to_have_text("macOS")
         expect(page.locator("#shortcut-fullscreen-btn")).to_have_text("Ctrl+Cmd+F")
         expect(page.locator("#shortcut-release-btn")).to_have_text("Ctrl+Cmd+Esc")
@@ -201,7 +226,7 @@ class HudAndPlatformShortcutsTest(unittest.TestCase):
         expect(page.locator("#shortcut-prev-btn")).to_have_text("Ctrl+Cmd+←")
         expect(page.locator("#shortcut-next-btn")).to_have_text("Ctrl+Cmd+→")
 
-        # Customizing fullscreen to F12 updates button + HUD live and triggers fullscreen on F12.
+        # Customizing fullscreen to F12 updates button + sidebar live and triggers fullscreen on F12.
         page.locator("#shortcut-fullscreen-btn").click()
         expect(page.locator("#shortcut-fullscreen-btn")).to_have_text("请按下快捷键…")
         page.keyboard.press("F12")
@@ -241,13 +266,19 @@ class HudAndPlatformShortcutsTest(unittest.TestCase):
         expect(page.locator("#shortcut-release-btn")).to_have_text("Ctrl+Cmd+Esc")
         expect(page.locator("#shortcut-fullscreen-keys")).to_have_text("Ctrl+Cmd+F")
 
-    def test_linux_native_shortcuts_avoid_workspace_conflicts(self):
+    def test_linux_native_shortcuts_and_os_specific_target_filtering(self):
         page = self.open_page("linux")
-        page.evaluate("window.enterMockRemote({ hostOS: 'windows' })")
+        page.evaluate("window.enterMockRemote({ hostOS: 'darwin', serviceMode: false })")
 
+        # Target is macOS -> Ctrl+Alt+Del is hidden, host OS chip shows macOS.
+        expect(page.locator("#hud-host-os")).to_have_text("macOS")
+        self.assertTrue(page.locator("#hud-send-sas").is_hidden())
         expect(page.locator("#shortcut-fullscreen-keys")).to_have_text("F11")
-        expect(page.locator("#input-hint kbd")).to_have_text("F8")
+
+        page.locator("#hud-shortcuts-toggle").click()
+        expect(page.locator("#shortcut-release-keys")).to_have_text("F8")
         expect(page.locator("#shortcut-mic-keys")).to_have_text("Ctrl+Alt+M")
+        self.assertTrue(page.locator("#hud-sc-row-sas").is_hidden())
 
         # Linux fallback Ctrl+Alt+F enters fullscreen, Ctrl+Alt+G exits/releases.
         page.evaluate("""() => {
@@ -287,7 +318,7 @@ class HudAndPlatformShortcutsTest(unittest.TestCase):
         self.assertTrue(page.evaluate("window.__linzhuoMacWindowFullscreenToggle()"))
         page.wait_for_function("window.fullscreenCalls.length === 2 && window.fullscreenCalls[1] === false")
         self.assertIsNone(page.locator("body").get_attribute("data-fullscreen"))
-        expect(page.locator("#shortcut-fullscreen-label")).to_have_text("全屏")
+        expect(page.locator("#shortcut-fullscreen-label")).to_have_text("进入全屏")
 
         # If macOS enters native Fullscreen Space before connecting, connecting syncs into remote fullscreen.
         page2 = self.open_page("darwin")

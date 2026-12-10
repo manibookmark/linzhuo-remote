@@ -29,26 +29,81 @@ body { --header-height: 48px; }
   background: #10151f;
 }
 #screen { grid-area: screen; }
-#remote-hud {
+#remote-hud,
+#remote-hud[data-autohide="true"] {
   grid-area: status;
   position: relative;
   inset: auto;
   transform: none;
+  flex-direction: row;
+  align-items: center;
+  width: auto;
   max-width: none;
+  max-height: none;
   min-width: 0;
   padding: 2px 8px;
-  gap: 4px;
+  gap: 6px;
   background: #10151f;
   border: 0;
   border-radius: 0;
   box-shadow: none;
+  opacity: 1;
+  pointer-events: auto;
+  -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-#remote-hud .hud-shortcuts, #remote-hud .hud-sep, #stats, #hud-switcher,
-#hud-send-sas, #file-download { display: none; }
+#remote-hud::before,
+#hud-hotzone,
+#hud-pin-btn,
+#hud-device-name,
+#hud-host-os,
+#hud-status-dot,
+#hud-switcher-section,
+#shortcut-fullscreen,
+#audio-toggle,
+#shortcut-mic,
+#hud-send-sas,
+#file-download,
+.hud-shortcuts-drawer,
+.hud-footer,
+#stats { display: none; }
+.hud-header {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  align-items: center;
+}
+.hud-meta-row { padding-left: 0; }
+.hud-actions {
+  flex-direction: row;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+}
+.hud-quality-slot { position: relative; width: auto; }
+#hud-quality-btn {
+  width: auto;
+  gap: 4px;
+  border: 1px solid rgba(154, 178, 218, 0.24);
+  background: rgba(255, 255, 255, 0.08);
+}
+#hud-quality-btn .hud-row-icon,
+#hud-quality-btn .hud-row-copy { display: none; }
 #session-bar { flex: 1; min-width: 0; }
 #status { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.hud-quality-popover { right: 0; left: auto; transform: none; max-height: 70vh; overflow-y: auto; }
+.hud-quality-popover {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 6px);
+  right: 0;
+  left: auto;
+  min-width: 190px;
+  transform: none;
+  max-height: 70vh;
+  overflow-y: auto;
+  background: rgba(16, 23, 35, 0.96);
+}
 .hud-quality-opt { min-height: 42px; }
 .phone-tools {
   grid-area: tools;

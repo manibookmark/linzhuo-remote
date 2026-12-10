@@ -1,7 +1,9 @@
+import { viewerPlatform } from "./keymap.js";
 import { logClient } from "./logs.js";
 import { platformShortcuts } from "./shortcuts.js";
 
 const button = document.querySelector("#audio-toggle");
+const buttonState = document.querySelector("#audio-toggle-state");
 const feedback = document.querySelector("#audio-feedback");
 const handoffButton = document.querySelector("#audio-handoff");
 const handoffText = document.querySelector("#audio-handoff-text");
@@ -26,8 +28,13 @@ let stateListener = null;
 // Remote voice input is on by default like dedicated remote desktop tools; the
 // controller microphone only feeds the visible session and is released when
 // the user turns it off (Ctrl+Alt+M) or no session is shown.
+const MIC_PROMPT_HINT_DELAY_MS = 2200;
+const MIC_OPEN_TIMEOUT_MS = 30000;
 let voiceEnabled = loadVoicePreference();
+let micUserDisabled = !voiceEnabled;
+let micTimedOut = false;
 let sourceMicTrack = null;
+let pendingMicRequest = null;
 let micOwner = null;
 let micQueue = Promise.resolve();
 
@@ -192,7 +199,11 @@ function render() {
   const enabled = Boolean(target?.enabled);
   button.hidden = !target?.ready || !target.supported;
   button.setAttribute("aria-pressed", String(enabled));
-  button.textContent = enabled ? "声音已开" : "声音已关";
+  if (buttonState) {
+    buttonState.textContent = enabled ? "已开" : "静音";
+  } else {
+    button.textContent = enabled ? "声音已开" : "声音已关";
+  }
   renderHandoff();
 }
 
@@ -300,12 +311,76 @@ function micErrorText(error) {
     return "未检测到本机麦克风，无法向对方输入语音";
   }
   if (name === "NotAllowedError" || name === "PermissionDeniedError") {
-    return "本机未允许麦克风权限，请在 Windows 隐私设置中允许后重试";
+    const os = viewerPlatform();
+    if (os === "darwin") {
+      return "本机未允许麦克风权限，请在「系统设置 → 隐私与安全性 → 麦克风」允许邻桌后重试";
+    }
+    if (os === "linux") {
+      return "本机未允许麦克风权限，请在浏览器或系统隐私设置中允许后重试";
+    }
+    return "本机未允许麦克风权限，请在 Windows「设置 → 隐私和安全性 → 麦克风」允许后重试";
   }
   if (name === "NotReadableError" || name === "TrackStartError") {
     return "本机麦克风正被其他程序独占，暂无法输入语音";
   }
   return "无法打开本机麦克风，暂无法向对方输入语音";
+}
+
+const recoveryRequests = new WeakSet();
+
+function stopMediaStream(stream, exceptTrack = null) {
+  if (!stream?.getTracks) {
+    return;
+  }
+  for (const track of stream.getTracks()) {
+    if (track === exceptTrack || track === sourceMicTrack) {
+      continue;
+    }
+    try {
+      track.stop();
+    } catch {
+      // Ignore already-stopped tracks.
+    }
+  }
+}
+
+function adoptSourceMicTrack(track) {
+  if (!track || track.readyState !== "live") {
+    return null;
+  }
+  track.addEventListener("ended", () => {
+    if (sourceMicTrack === track) {
+      sourceMicTrack = null;
+      void requestMicSync();
+    }
+  }, { once: true });
+  sourceMicTrack = track;
+  return track;
+}
+
+function canAutoRecoverMic() {
+  const ctx = activeAudio;
+  return Boolean(
+    micTimedOut &&
+    !micUserDisabled &&
+    ctx &&
+    !document.hidden &&
+    ctx.ready &&
+    ctx.micSupported &&
+    !ctx.micPausedError &&
+    ctx.micSender &&
+    contexts.has(ctx.session)
+  );
+}
+
+function micTimeoutConfig() {
+  const overrides = typeof window !== "undefined" ? window.__linzhuoMicTimeouts : null;
+  const openMs = Number(overrides?.openMs);
+  const hintMs = Number(overrides?.hintMs);
+  return {
+    openMs: Number.isFinite(openMs) && openMs > 0 ? openMs : MIC_OPEN_TIMEOUT_MS,
+    hintMs: Number.isFinite(hintMs) && hintMs > 0 ? hintMs : MIC_PROMPT_HINT_DELAY_MS,
+  };
 }
 
 async function openSourceMic() {
@@ -316,47 +391,96 @@ async function openSourceMic() {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error("当前环境不支持麦克风采集");
   }
-  let timer = 0;
-  const request = navigator.mediaDevices.getUserMedia({
-    audio: {
-      // Echo cancellation and noise suppression stay on; automatic gain is
-      // off because it amplifies speaker leakage into a howling loop when
-      // the two computers sit next to each other.
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: false,
-      channelCount: 1,
-    },
-    video: false,
-  });
+  const { openMs, hintMs } = micTimeoutConfig();
+  let request = pendingMicRequest;
+  if (!request) {
+    request = navigator.mediaDevices.getUserMedia({
+      audio: {
+        // Echo cancellation and noise suppression stay on; automatic gain is
+        // off because it amplifies speaker leakage into a howling loop when
+        // the two computers sit next to each other.
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: false,
+        channelCount: 1,
+      },
+      video: false,
+    });
+    pendingMicRequest = request;
+    void request.finally(() => {
+      if (pendingMicRequest === request) {
+        pendingMicRequest = null;
+      }
+    }).catch(() => {});
+  }
+  let settled = false;
+  let shownPromptHint = false;
+  let hintTimer = 0;
+  let timeoutTimer = 0;
+  if (hintMs < openMs) {
+    hintTimer = setTimeout(() => {
+      if (!settled && activeAudio && voiceEnabled) {
+        shownPromptHint = true;
+        show("正在等待系统麦克风授权…");
+      }
+    }, hintMs);
+  }
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      const error = new Error("获取本机麦克风超时，暂无法输入语音");
+    timeoutTimer = setTimeout(() => {
+      const error = new Error("获取本机麦克风超时，授权完成后将自动开启，或按快捷键重试");
       error.linzhuo = true;
+      error.timedOut = true;
       reject(error);
-    }, 4000);
+    }, openMs);
   });
   let stream;
   try {
     stream = await Promise.race([request, timeout]);
+    settled = true;
   } catch (error) {
-    void request.then((late) => late.getTracks().forEach((t) => t.stop())).catch(() => {});
+    settled = true;
+    if (error?.timedOut) {
+      // macOS TCC or browser permission dialogs can stay open longer than our
+      // wait window; if the user clicks Allow afterwards, adopt the live track
+      // automatically instead of immediately killing it.
+      if (!recoveryRequests.has(request)) {
+        recoveryRequests.add(request);
+        void request.then((late) => {
+          const [lateTrack, ...extras] = late?.getAudioTracks?.() || [];
+          for (const extra of extras) {
+            try { extra.stop(); } catch { /* ignore */ }
+          }
+          if (lateTrack && lateTrack.readyState === "live" && !sourceMicTrack && canAutoRecoverMic()) {
+            adoptSourceMicTrack(lateTrack);
+            micTimedOut = false;
+            voiceEnabled = true;
+            logClient("mic", "recovered microphone after delayed OS permission grant", activeAudio?.session?.name || "");
+            show("麦克风已授权并自动开启");
+            void requestMicSync();
+            return;
+          }
+          stopMediaStream(late);
+        }).catch(() => {});
+      }
+      throw error;
+    }
+    void request.then(stopMediaStream).catch(() => {});
     throw new Error(error?.linzhuo ? error.message : micErrorText(error));
   } finally {
-    clearTimeout(timer);
+    clearTimeout(hintTimer);
+    clearTimeout(timeoutTimer);
   }
-  const [track] = stream.getAudioTracks();
+  if (shownPromptHint && feedback?.textContent === "正在等待系统麦克风授权…") {
+    show();
+  }
+  const [track, ...extras] = stream.getAudioTracks();
+  for (const extra of extras) {
+    try { extra.stop(); } catch { /* ignore */ }
+  }
   if (!track) {
     throw new Error("未检测到本机麦克风，无法向对方输入语音");
   }
-  track.addEventListener("ended", () => {
-    if (sourceMicTrack === track) {
-      sourceMicTrack = null;
-      requestMicSync();
-    }
-  }, { once: true });
-  sourceMicTrack = track;
-  return track;
+  return adoptSourceMicTrack(track);
 }
 
 function releaseSourceMic() {
@@ -406,6 +530,7 @@ async function syncMicOnce() {
   try {
     track = await openSourceMic();
   } catch (error) {
+    micTimedOut = Boolean(error?.timedOut);
     voiceEnabled = false;
     const msg = error instanceof Error && error.message ? error.message : "无法打开本机麦克风";
     logClient("mic", `openSourceMic failed: ${msg}`, target.session?.name || "", "error");
@@ -413,6 +538,7 @@ async function syncMicOnce() {
     notify();
     return;
   }
+  micTimedOut = false;
   if (micTarget() !== target) {
     // The user switched sessions or turned voice off while the mic opened.
     requestMicSync();
@@ -443,6 +569,8 @@ export function voiceInputEnabled() {
 
 export function setVoiceInput(enabled) {
   voiceEnabled = Boolean(enabled);
+  micUserDisabled = !voiceEnabled;
+  micTimedOut = false;
   saveVoicePreference(voiceEnabled);
   if (voiceEnabled && activeAudio) {
     activeAudio.micPausedError = false;

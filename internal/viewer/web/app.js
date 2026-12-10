@@ -37,8 +37,12 @@ const presetOptions = [...document.querySelectorAll(".quality-opt[data-value]")]
 const connectButton = document.querySelector("#connect");
 const sessionBar = document.querySelector("#session-bar");
 const sessionTabs = document.querySelector("#session-tabs");
+const hudSwitcherSection = document.querySelector("#hud-switcher-section");
 const hudSwitcher = document.querySelector("#hud-switcher");
-const hudSwitcherSep = document.querySelector("#hud-switcher-sep");
+const hudDeviceName = document.querySelector("#hud-device-name");
+const hudHostOs = document.querySelector("#hud-host-os");
+const hudStatusDot = document.querySelector("#hud-status-dot");
+const hudHotzone = document.querySelector("#hud-hotzone");
 const errorMessage = document.querySelector("#error");
 const status = document.querySelector("#status");
 const remote = document.querySelector("#remote");
@@ -46,16 +50,28 @@ const screen = document.querySelector("#screen");
 const screenStage = document.querySelector("#screen-stage");
 const loading = document.querySelector("#loading");
 const inputHint = document.querySelector("#input-hint");
-const shortcutSwitchDot = document.querySelector("#shortcut-switch-dot");
 const shortcutSwitch = document.querySelector("#shortcut-switch");
 const shortcutSwitchKeys = document.querySelector("#shortcut-switch-keys");
+const shortcutSwitchKeysPanel = document.querySelector("#shortcut-switch-keys-panel");
 const switchFeedback = document.querySelector("#switch-feedback");
 const shortcutMic = document.querySelector("#shortcut-mic");
+const shortcutMicRow = document.querySelector("#hud-sc-row-mic");
 const shortcutMicKeys = document.querySelector("#shortcut-mic-keys");
 const shortcutMicLabel = document.querySelector("#shortcut-mic-label");
+const shortcutReleaseRow = document.querySelector("#hud-sc-row-release");
+const shortcutReleaseKeys = document.querySelector("#shortcut-release-keys");
+const shortcutSasRow = document.querySelector("#hud-sc-row-sas");
+const shortcutSasKeys = document.querySelector("#shortcut-sas-keys");
+const shortcutClipRow = document.querySelector("#shortcut-clip");
 const shortcutClipKeys = document.querySelector("#shortcut-clip-keys");
+const shortcutClipLabel = document.querySelector("#shortcut-clip-label");
 const shortcutFullscreen = document.querySelector("#shortcut-fullscreen");
 const shortcutFullscreenKeys = document.querySelector("#shortcut-fullscreen-keys");
+const hudShortcutsToggle = document.querySelector("#hud-shortcuts-toggle");
+const hudShortcutsPanel = document.querySelector("#hud-shortcuts-panel");
+const hudOpenShortcutSettings = document.querySelector("#hud-open-shortcut-settings");
+const hudHomeBtn = document.querySelector("#hud-home-btn");
+const hudDisconnectBtn = document.querySelector("#hud-disconnect-btn");
 const stats = document.querySelector("#stats");
 const streamTelemetry = document.querySelector("#stream-telemetry");
 const remoteHud = document.querySelector("#remote-hud");
@@ -329,9 +345,23 @@ function processPendingReconnects(discovered) {
   }
 }
 
+function hostOSLabel(os) {
+  switch ((os || "").toLowerCase()) {
+    case "windows": return "Windows";
+    case "darwin": return "macOS";
+    case "linux": return "Linux";
+    case "android": return "Android";
+    case "harmonyos": return "鸿蒙";
+    default: return "";
+  }
+}
+
 function showStatus(label, live = false) {
   status.textContent = label;
-  status.dataset.live = String(live);
+  status.dataset.live = String(Boolean(live));
+  if (hudStatusDot) {
+    hudStatusDot.dataset.live = String(Boolean(live));
+  }
 }
 
 function renderMicHint() {
@@ -340,9 +370,16 @@ function renderMicHint() {
   }
   const on = voiceInputEnabled();
   const live = Boolean(active && isMicActive(active));
-  shortcutMicLabel.textContent = on ? (live ? "麦克风 开" : "麦克风 开·未就绪") : "麦克风 关";
+  shortcutMicLabel.textContent = on ? (live ? "通话中" : "待命") : "已关";
   shortcutMic.dataset.on = String(on);
   shortcutMic.dataset.live = String(live);
+  if (hudHotzone) {
+    if (live) {
+      hudHotzone.dataset.micLive = "true";
+    } else {
+      delete hudHotzone.dataset.micLive;
+    }
+  }
 }
 
 function syncPlatformShortcutHints() {
@@ -353,11 +390,21 @@ function syncPlatformShortcutHints() {
   if (shortcutFullscreen) {
     shortcutFullscreen.title = keys.fullscreenTitle;
   }
+  if (shortcutReleaseKeys) {
+    shortcutReleaseKeys.textContent = keys.release;
+  }
   if (shortcutMicKeys) {
     shortcutMicKeys.textContent = keys.mic;
   }
+  if (shortcutSasKeys) {
+    shortcutSasKeys.textContent = keys.sas;
+  }
+  const switchPair = formatShortcutPair(viewerShortcuts.prev, viewerShortcuts.next, localOS);
   if (shortcutSwitchKeys) {
-    shortcutSwitchKeys.textContent = formatShortcutPair(viewerShortcuts.prev, viewerShortcuts.next, localOS);
+    shortcutSwitchKeys.textContent = switchPair;
+  }
+  if (shortcutSwitchKeysPanel) {
+    shortcutSwitchKeysPanel.textContent = switchPair;
   }
 }
 
@@ -366,21 +413,41 @@ function renderCapabilityHints(session) {
   syncPlatformShortcutHints();
   const viewOnly = session.inputSupported === false;
   remote.dataset.viewOnly = String(viewOnly);
-  hudSendSas.hidden = viewOnly || (!session.serviceMode && session.hostOS !== "windows");
-  hudSendSas.title = session.serviceMode
-    ? keys.sasTitle
-    : "查看如何在被控 Windows 上开启锁屏登录";
+  if (hudDeviceName) {
+    hudDeviceName.textContent = session.name || "远程设备";
+  }
+  if (hudHostOs) {
+    const osTag = hostOSLabel(session.hostOS);
+    hudHostOs.textContent = osTag;
+    hudHostOs.hidden = !osTag;
+  }
+  const showSas = !viewOnly && Boolean(session.serviceMode);
+  hudSendSas.hidden = !showSas;
+  hudSendSas.title = keys.sasTitle;
+  if (shortcutSasRow) {
+    shortcutSasRow.hidden = !showSas;
+  }
+  if (shortcutReleaseRow) {
+    shortcutReleaseRow.hidden = viewOnly;
+  }
   const clipboard = !viewOnly && session.clipboardSupported === true;
   remote.dataset.textInput = String(clipboard);
   const copyModifier = clipboardModifier(localOS, session.hostOS, crossOSKeymap);
-  shortcutClipKeys.textContent = (copyModifier === "ctrlKey" ? "Ctrl" : metaKeyLabel(localOS)) + "+C/V";
-  document.querySelector("#shortcut-clip").hidden = !clipboard;
-  document.querySelector("#shortcut-clip-dot").hidden = !clipboard;
-  document.querySelector("#shortcut-clip-label").textContent =
-    session.clipboardFilesSupported && desktopKey ? "剪贴板与文件" : "文本剪贴板";
+  if (shortcutClipKeys) {
+    shortcutClipKeys.textContent = (copyModifier === "ctrlKey" ? "Ctrl" : metaKeyLabel(localOS)) + "+C/V";
+  }
+  if (shortcutClipRow) {
+    shortcutClipRow.hidden = !clipboard;
+  }
+  if (shortcutClipLabel) {
+    shortcutClipLabel.textContent =
+      session.clipboardFilesSupported && desktopKey ? "剪贴板与文件" : "文本剪贴板";
+  }
   const micUnavailable = phoneViewer() || ((viewOnly || session.hostOS === "linux") && !session.micSupported);
   shortcutMic.hidden = micUnavailable;
-  document.querySelector("#shortcut-mic-dot").hidden = micUnavailable;
+  if (shortcutMicRow) {
+    shortcutMicRow.hidden = micUnavailable;
+  }
   updateInputHint();
 }
 
@@ -419,14 +486,10 @@ function updateInputHint() {
   if (!inputHint) {
     return;
   }
-  if (active?.inputSupported === false) {
+  const viewOnly = active?.inputSupported === false;
+  inputHint.hidden = !viewOnly;
+  if (viewOnly) {
     inputHint.textContent = "仅观看";
-  } else if (captured) {
-    const key = document.createElement("kbd");
-    key.textContent = platformShortcuts(localOS, viewerShortcuts).release;
-    inputHint.replaceChildren(key, " 释放键鼠");
-  } else {
-    inputHint.textContent = "点击画面操作键鼠";
   }
 }
 
@@ -545,18 +608,20 @@ function renderSessionTabs() {
   }
   sessionTabs.replaceChildren(tabFrag);
 
-  // Fullscreen / HUD quick switcher when 2+ PCs are connected
+  // Sidebar quick switcher when 2+ PCs are connected
   const showSwitcher = list.length >= 2;
-  hudSwitcher.hidden = !showSwitcher;
-  hudSwitcherSep.hidden = !showSwitcher;
-  if (shortcutSwitchDot) {
-    shortcutSwitchDot.hidden = !showSwitcher;
+  if (hudSwitcherSection) {
+    hudSwitcherSection.hidden = !showSwitcher;
   }
   if (shortcutSwitch) {
     shortcutSwitch.hidden = !showSwitcher;
   }
+  const switchPair = formatShortcutPair(viewerShortcuts.prev, viewerShortcuts.next, localOS);
   if (shortcutSwitchKeys) {
-    shortcutSwitchKeys.textContent = formatShortcutPair(viewerShortcuts.prev, viewerShortcuts.next, localOS);
+    shortcutSwitchKeys.textContent = switchPair;
+  }
+  if (shortcutSwitchKeysPanel) {
+    shortcutSwitchKeysPanel.textContent = switchPair;
   }
   if (showSwitcher) {
     const hudFrag = new DocumentFragment();
@@ -576,6 +641,29 @@ function renderSessionTabs() {
   }
 }
 
+function syncHudMenuOpenState() {
+  if (!remoteHud) {
+    return;
+  }
+  const qualityOpen = Boolean(hudQualityPopover && !hudQualityPopover.hidden);
+  const shortcutsOpen = Boolean(hudShortcutsPanel && !hudShortcutsPanel.hidden);
+  if (qualityOpen || shortcutsOpen) {
+    remoteHud.dataset.menuOpen = "true";
+  } else {
+    delete remoteHud.dataset.menuOpen;
+    fullscreen.notifyMenuClosed();
+  }
+}
+
+function setShortcutsPanelOpen(open) {
+  if (!hudShortcutsPanel || !hudShortcutsToggle) {
+    return;
+  }
+  hudShortcutsPanel.hidden = !open;
+  hudShortcutsToggle.setAttribute("aria-expanded", String(open));
+  syncHudMenuOpenState();
+}
+
 function normalizePresetKey(preset) {
   if (preset === "auto-wifi") {
     return "auto";
@@ -589,14 +677,7 @@ function setQualityMenuOpen(open) {
   }
   hudQualityPopover.hidden = !open;
   hudQualityBtn.setAttribute("aria-expanded", String(open));
-  if (remoteHud) {
-    if (open) {
-      remoteHud.dataset.menuOpen = "true";
-    } else {
-      delete remoteHud.dataset.menuOpen;
-      fullscreen.notifyMenuClosed();
-    }
-  }
+  syncHudMenuOpenState();
 }
 
 function renderQualityHud(session) {
@@ -667,6 +748,7 @@ function applyLiveQuality(preset) {
 
 function showHome(message = "") {
   setQualityMenuOpen(false);
+  setShortcutsPanelOpen(false);
   if (fullscreen.active) {
     void fullscreen.leave();
   }
@@ -741,7 +823,9 @@ function syncSessionVisibility() {
 }
 
 function activateSession(session) {
+  const wasRemoteHidden = remote.hidden;
   setQualityMenuOpen(false);
+  setShortcutsPanelOpen(false);
   if (!session || !sessions.has(session.key)) {
     return;
   }
@@ -786,6 +870,9 @@ function activateSession(session) {
   sizePicture();
   syncSessionVisibility();
   renderSessionTabs();
+  if (wasRemoteHidden) {
+    fullscreen.revealHud();
+  }
   fullscreen.syncExternalFullscreen();
   fullscreen.revealHud(3000);
   if (canCapture() && document.hasFocus()) {
@@ -1857,8 +1944,11 @@ shortcutMic?.addEventListener("click", () => {
 hudQualityBtn?.addEventListener("click", (event) => {
   event.stopPropagation();
   const nextOpen = Boolean(hudQualityPopover?.hidden);
-  if (nextOpen && captured) {
-    releaseInput();
+  if (nextOpen) {
+    setShortcutsPanelOpen(false);
+    if (captured) {
+      releaseInput();
+    }
   }
   renderQualityHud(active);
   setQualityMenuOpen(nextOpen);
@@ -1873,9 +1963,42 @@ hudSendSas?.addEventListener("click", (event) => {
   event.stopPropagation();
   sendSas(active);
 });
-document.addEventListener("pointerdown", (event) => {
-  if (hudQualityPopover && !hudQualityPopover.hidden && !event.target?.closest?.(".hud-quality-slot")) {
+hudShortcutsToggle?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  const nextOpen = Boolean(hudShortcutsPanel?.hidden);
+  if (nextOpen) {
     setQualityMenuOpen(false);
+  }
+  setShortcutsPanelOpen(nextOpen);
+});
+hudOpenShortcutSettings?.addEventListener("click", async (event) => {
+  event.stopPropagation();
+  setShortcutsPanelOpen(false);
+  setQualityMenuOpen(false);
+  if (fullscreen.active) {
+    await fullscreen.leave();
+  }
+  window.dispatchEvent(new CustomEvent("linzhuo:open-shortcuts-settings"));
+});
+hudHomeBtn?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  showHome();
+});
+hudDisconnectBtn?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  disconnectActiveSession();
+});
+document.addEventListener("pointerdown", (event) => {
+  // Only auto-dismiss open inline panels when clicking outside the sidebar itself;
+  // closing on pointerdown inside #remote-hud would shift layout before mouseup/click.
+  if (event.target?.closest?.("#remote-hud")) {
+    return;
+  }
+  if (hudQualityPopover && !hudQualityPopover.hidden) {
+    setQualityMenuOpen(false);
+  }
+  if (hudShortcutsPanel && !hudShortcutsPanel.hidden) {
+    setShortcutsPanelOpen(false);
   }
 }, true);
 syncPlatformShortcutHints();
@@ -2063,6 +2186,9 @@ onAliasesChange(() => {
     }
   }
   if (changed) {
+    if (active && hudDeviceName) {
+      hudDeviceName.textContent = active.name;
+    }
     renderSessionTabs();
     refreshAudioLabels();
   }
@@ -2105,9 +2231,10 @@ function isEditableTarget(target) {
 
 window.addEventListener("keydown", (event) => {
   const code = resolveEventCode(event);
-  if (code === "Escape" && hudQualityPopover && !hudQualityPopover.hidden) {
+  if (code === "Escape" && ((hudQualityPopover && !hudQualityPopover.hidden) || (hudShortcutsPanel && !hudShortcutsPanel.hidden))) {
     event.preventDefault();
     setQualityMenuOpen(false);
+    setShortcutsPanelOpen(false);
     return;
   }
   if (!isShortcutRecording()) {

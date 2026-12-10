@@ -26,6 +26,14 @@ function renderInbox() {
   downloadName.textContent = file ? file.name : "";
   download.title = file ? "下载 " + file.name : "";
   download.disabled = Boolean(file && inbox.downloading === file.id);
+  const hotzone = document.querySelector("#hud-hotzone");
+  if (hotzone) {
+    if (file) {
+      hotzone.dataset.hasFile = "true";
+    } else {
+      delete hotzone.dataset.hasFile;
+    }
+  }
   if (wasHidden && file) {
     window.dispatchEvent(new CustomEvent("linzhuo:hud-reveal"));
   }
