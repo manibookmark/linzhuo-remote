@@ -16,8 +16,9 @@ import {
 } from "./audio.js";
 import { makeFullscreen } from "./fullscreen.js";
 import {
-  formatShortcutPair, isShortcutRecording, loadSwitchShortcuts,
-  matchesShortcut, onSwitchShortcutsChange, syncNativeSwitchShortcuts,
+  formatShortcutPair, isFullscreenToggleEvent, isMicToggleEvent, isReleaseInputEvent,
+  isSendSasEvent, isShortcutRecording, loadSwitchShortcuts, matchesShortcut,
+  onSwitchShortcutsChange, platformShortcuts, syncNativeSwitchShortcuts,
 } from "./shortcuts.js";
 import {
   clipboardModifier, isMacPCPair, loadCrossOSKeymap, loadCrossOSWheelInvert,
@@ -53,6 +54,8 @@ const shortcutMic = document.querySelector("#shortcut-mic");
 const shortcutMicKeys = document.querySelector("#shortcut-mic-keys");
 const shortcutMicLabel = document.querySelector("#shortcut-mic-label");
 const shortcutClipKeys = document.querySelector("#shortcut-clip-keys");
+const shortcutFullscreen = document.querySelector("#shortcut-fullscreen");
+const shortcutFullscreenKeys = document.querySelector("#shortcut-fullscreen-keys");
 const stats = document.querySelector("#stats");
 const streamTelemetry = document.querySelector("#stream-telemetry");
 const remoteHud = document.querySelector("#remote-hud");
@@ -190,9 +193,6 @@ window.addEventListener("unhandledrejection", (ev) => {
   const detail = reason instanceof Error ? (reason.stack || reason.message) : String(reason || "unhandled rejection");
   logClient("js-error", String(detail).slice(0, 400), "", "error");
 });
-if (localOS === "darwin" && shortcutMicKeys) {
-  shortcutMicKeys.textContent = "Ctrl+Option+M";
-}
 
 const fullscreen = makeFullscreen({
   canCapture: canView,
@@ -345,12 +345,27 @@ function renderMicHint() {
   shortcutMic.dataset.live = String(live);
 }
 
+function syncPlatformShortcutHints() {
+  const keys = platformShortcuts(localOS);
+  if (shortcutFullscreenKeys) {
+    shortcutFullscreenKeys.textContent = keys.fullscreen;
+  }
+  if (shortcutFullscreen) {
+    shortcutFullscreen.title = keys.fullscreenTitle;
+  }
+  if (shortcutMicKeys) {
+    shortcutMicKeys.textContent = keys.mic;
+  }
+}
+
 function renderCapabilityHints(session) {
+  const keys = platformShortcuts(localOS);
+  syncPlatformShortcutHints();
   const viewOnly = session.inputSupported === false;
   remote.dataset.viewOnly = String(viewOnly);
   hudSendSas.hidden = viewOnly || (!session.serviceMode && session.hostOS !== "windows");
   hudSendSas.title = session.serviceMode
-    ? "向 Windows 发送 Ctrl+Alt+Del（Ctrl+Alt+End）"
+    ? keys.sasTitle
     : "查看如何在被控 Windows 上开启锁屏登录";
   const clipboard = !viewOnly && session.clipboardSupported === true;
   remote.dataset.textInput = String(clipboard);
@@ -405,7 +420,7 @@ function updateInputHint() {
     inputHint.textContent = "仅观看";
   } else if (captured) {
     const key = document.createElement("kbd");
-    key.textContent = "F8";
+    key.textContent = platformShortcuts(localOS).release;
     inputHint.replaceChildren(key, " 释放键鼠");
   } else {
     inputHint.textContent = "点击画面操作键鼠";
@@ -576,6 +591,7 @@ function setQualityMenuOpen(open) {
       remoteHud.dataset.menuOpen = "true";
     } else {
       delete remoteHud.dataset.menuOpen;
+      fullscreen.notifyMenuClosed();
     }
   }
 }
@@ -767,6 +783,7 @@ function activateSession(session) {
   sizePicture();
   syncSessionVisibility();
   renderSessionTabs();
+  fullscreen.revealHud(3000);
   if (canCapture() && document.hasFocus()) {
     captureInput();
   }
@@ -1857,6 +1874,7 @@ document.addEventListener("pointerdown", (event) => {
     setQualityMenuOpen(false);
   }
 }, true);
+syncPlatformShortcutHints();
 renderMicHint();
 
 screen.addEventListener("pointerdown", (event) => {
@@ -2074,15 +2092,14 @@ window.addEventListener("keydown", (event) => {
     setQualityMenuOpen(false);
     return;
   }
-  const isMacFullToggle = localOS === "darwin" && code === "KeyF" && event.ctrlKey && event.metaKey && !event.altKey && !event.shiftKey;
-  if ((code === "F11" || isMacFullToggle) && (canView() || fullscreen.active)) {
+  if (isFullscreenToggleEvent(event, code, localOS) && (canView() || fullscreen.active)) {
     event.preventDefault();
     if (!event.repeat) {
       void (fullscreen.active ? fullscreen.leave() : fullscreen.enter());
     }
     return;
   }
-  if (code === "F8" && (captured || fullscreen.active)) {
+  if (isReleaseInputEvent(event, code, localOS) && (captured || fullscreen.active)) {
     event.preventDefault();
     if (fullscreen.active) {
       void fullscreen.leave();
@@ -2092,7 +2109,7 @@ window.addEventListener("keydown", (event) => {
     return;
   }
   if (!isShortcutRecording() && sessions.size > 0 && !isEditableTarget(event.target)) {
-    if (!shortcutMic.hidden && code === "KeyM" && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey) {
+    if (!shortcutMic.hidden && isMicToggleEvent(event, code)) {
       event.preventDefault();
       if (!event.repeat) {
         toggleVoiceInput();
@@ -2100,7 +2117,7 @@ window.addEventListener("keydown", (event) => {
       }
       return;
     }
-    if (code === "End" && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey
+    if (isSendSasEvent(event, code, localOS)
         && active?.inputSupported !== false && (active?.serviceMode || active?.hostOS === "windows")) {
       event.preventDefault();
       if (!event.repeat) {

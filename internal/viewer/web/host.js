@@ -5,7 +5,7 @@ import { updateTargetShare } from "./file-inbox.js";
 import { initializeUpdates, setSyncPeerCount, setUpdateBusy } from "./updates.js";
 import { initializeLanLogs, logClient } from "./logs.js";
 import {
-  formatShortcut, loadSwitchShortcuts, resetSwitchShortcuts,
+  formatShortcut, loadSwitchShortcuts, platformShortcuts, resetSwitchShortcuts,
   sameShortcut, saveSwitchShortcuts, setShortcutRecording, shortcutFromEvent,
   syncNativeSwitchShortcuts,
 } from "./shortcuts.js";
@@ -159,6 +159,11 @@ const shortcutPrevBtn = document.querySelector("#shortcut-prev-btn");
 const shortcutNextBtn = document.querySelector("#shortcut-next-btn");
 const shortcutResetBtn = document.querySelector("#shortcut-reset");
 const shortcutError = document.querySelector("#shortcut-error");
+const platformShortcutsOs = document.querySelector("#platform-shortcuts-os");
+const platformShortcutFullscreen = document.querySelector("#platform-shortcut-fullscreen");
+const platformShortcutRelease = document.querySelector("#platform-shortcut-release");
+const platformShortcutMic = document.querySelector("#platform-shortcut-mic");
+const platformShortcutSas = document.querySelector("#platform-shortcut-sas");
 const keymapModeTag = document.querySelector("#keymap-mode-tag");
 const keymapModeButtons = [...document.querySelectorAll(".keymap-opt[data-keymap-mode]")];
 const keymapWheelInvertToggle = document.querySelector("#keymap-wheel-invert");
@@ -248,6 +253,22 @@ function renderShortcutControls() {
   if (shortcutNextBtn) {
     shortcutNextBtn.dataset.recording = String(recordingSlot === "next");
     shortcutNextBtn.textContent = recordingSlot === "next" ? "请按下快捷键…" : formatShortcut(switchShortcuts.next);
+  }
+  const keys = platformShortcuts();
+  if (platformShortcutsOs) {
+    platformShortcutsOs.textContent = keys.os === "darwin" ? "macOS" : (keys.os === "linux" ? "Linux" : "Windows");
+  }
+  if (platformShortcutFullscreen) {
+    platformShortcutFullscreen.textContent = keys.fullscreen;
+  }
+  if (platformShortcutRelease) {
+    platformShortcutRelease.textContent = keys.release;
+  }
+  if (platformShortcutMic) {
+    platformShortcutMic.textContent = keys.mic;
+  }
+  if (platformShortcutSas) {
+    platformShortcutSas.textContent = keys.sas;
   }
 }
 

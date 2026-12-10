@@ -1,54 +1,163 @@
+import { platformShortcuts } from "./shortcuts.js";
+
 const screen = document.querySelector("#screen");
 const hud = document.querySelector("#remote-hud");
 const hudHotzone = document.querySelector("#hud-hotzone");
+const hudPinBtn = document.querySelector("#hud-pin-btn");
+const hudCollapseBtn = document.querySelector("#hud-collapse-btn");
 const shortcutFullscreen = document.querySelector("#shortcut-fullscreen");
 const shortcutFullscreenLabel = document.querySelector("#shortcut-fullscreen-label");
 const targetFileFeedback = document.querySelector("#target-file-feedback");
+
+const HUD_PIN_STORAGE_KEY = "linzhuo.hudPinned.v1";
+const HUD_INITIAL_AUTOHIDE_MS = 3000;
+const HUD_LEAVE_HIDE_MS = 450;
+const HUD_PEEK_IDLE_MS = 2200;
+
+function loadHudPinned() {
+  try {
+    return localStorage.getItem(HUD_PIN_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveHudPinned(pinned) {
+  try {
+    localStorage.setItem(HUD_PIN_STORAGE_KEY, pinned ? "1" : "0");
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 export function makeFullscreen({ canCapture, capture, release, onError }) {
   let requested = false;
   let transitioning = false;
   let documentFullscreen = false;
   let nativeFullscreen = false;
-  let autoHide = false;
+  let pinned = loadHudPinned();
+  let pointerInsideHud = false;
   let hideTimer = 0;
+  let stickyUntil = 0;
 
-  function setAutoHide(enabled) {
-    autoHide = enabled;
-    clearTimeout(hideTimer);
-    if (enabled) {
-      hud.dataset.autohide = "true";
+  function shouldAutoHide() {
+    return Boolean(requested || !pinned);
+  }
+
+  function renderPinButton() {
+    if (!hudPinBtn) {
+      return;
+    }
+    hudPinBtn.setAttribute("aria-pressed", String(pinned));
+    hudPinBtn.title = pinned
+      ? "取消固定顶部工具栏（恢复 3 秒自动隐藏）"
+      : "固定顶部工具栏（当前 3 秒后自动隐藏）";
+  }
+
+  function setCollapsedVisual(collapsed) {
+    if (!hud) {
+      return;
+    }
+    if (collapsed) {
       delete hud.dataset.peek;
+    } else {
+      hud.dataset.peek = "true";
+    }
+    if (hudHotzone) {
+      hudHotzone.dataset.collapsed = String(collapsed);
+    }
+  }
+
+  function scheduleHideHud(delayMs = HUD_LEAVE_HIDE_MS) {
+    if (!shouldAutoHide() || pointerInsideHud || hud?.dataset.menuOpen === "true") {
+      return;
+    }
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      if (shouldAutoHide() && !pointerInsideHud && hud?.dataset.menuOpen !== "true") {
+        setCollapsedVisual(true);
+      }
+    }, delayMs);
+  }
+
+  function revealHud(delayMs = HUD_INITIAL_AUTOHIDE_MS) {
+    if (!hud) {
+      return;
+    }
+    if (!shouldAutoHide()) {
+      clearTimeout(hideTimer);
+      stickyUntil = 0;
+      return;
+    }
+    clearTimeout(hideTimer);
+    stickyUntil = Date.now() + delayMs;
+    setCollapsedVisual(false);
+    if (!pointerInsideHud && hud.dataset.menuOpen !== "true") {
+      scheduleHideHud(delayMs);
+    }
+  }
+
+  function peekHud() {
+    if (!shouldAutoHide()) {
+      return;
+    }
+    clearTimeout(hideTimer);
+    stickyUntil = 0;
+    setCollapsedVisual(false);
+    if (!pointerInsideHud && hud?.dataset.menuOpen !== "true") {
+      scheduleHideHud(HUD_PEEK_IDLE_MS);
+    }
+  }
+
+  function collapseHud() {
+    if (!hud) {
+      return;
+    }
+    if (pinned && !requested) {
+      pinned = false;
+      saveHudPinned(false);
+    }
+    renderPinButton();
+    pointerInsideHud = false;
+    stickyUntil = 0;
+    clearTimeout(hideTimer);
+    hud.dataset.autohide = "true";
+    if (hudHotzone) {
+      hudHotzone.hidden = false;
+    }
+    setCollapsedVisual(true);
+  }
+
+  function applyAutoHide(peekNow = true, delayMs = HUD_INITIAL_AUTOHIDE_MS) {
+    if (!hud) {
+      return;
+    }
+    renderPinButton();
+    clearTimeout(hideTimer);
+    if (shouldAutoHide()) {
+      hud.dataset.autohide = "true";
       if (hudHotzone) {
         hudHotzone.hidden = false;
+      }
+      if (peekNow) {
+        revealHud(delayMs);
+      } else {
+        setCollapsedVisual(true);
       }
     } else {
       delete hud.dataset.autohide;
       delete hud.dataset.peek;
       if (hudHotzone) {
         hudHotzone.hidden = true;
+        delete hudHotzone.dataset.collapsed;
       }
     }
   }
 
-  function peekHud() {
-    if (!autoHide) {
-      return;
+  function notifyMenuClosed() {
+    if (shouldAutoHide() && !pointerInsideHud && hud?.dataset.menuOpen !== "true") {
+      scheduleHideHud(HUD_LEAVE_HIDE_MS);
     }
-    clearTimeout(hideTimer);
-    hud.dataset.peek = "true";
-  }
-
-  function scheduleHideHud() {
-    if (!autoHide || hud.dataset.menuOpen === "true") {
-      return;
-    }
-    clearTimeout(hideTimer);
-    hideTimer = setTimeout(() => {
-      if (autoHide && hud.dataset.menuOpen !== "true") {
-        delete hud.dataset.peek;
-      }
-    }, 350);
   }
 
   function show(mode) {
@@ -57,14 +166,14 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
       if (shortcutFullscreenLabel) {
         shortcutFullscreenLabel.textContent = "退出全屏";
       }
-      setAutoHide(true);
+      applyAutoHide(true, HUD_INITIAL_AUTOHIDE_MS);
       screen.append(targetFileFeedback);
     } else {
       delete document.body.dataset.fullscreen;
       if (shortcutFullscreenLabel) {
         shortcutFullscreenLabel.textContent = "全屏";
       }
-      setAutoHide(false);
+      applyAutoHide(!pinned, HUD_INITIAL_AUTOHIDE_MS);
       document.body.append(targetFileFeedback);
     }
   }
@@ -85,7 +194,7 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
       try {
         await document.exitFullscreen();
       } catch {
-        onError("无法退出浏览器全屏，请按 F11 重试");
+        onError(`无法退出浏览器全屏，请按 ${platformShortcuts().fullscreen} 重试`);
         return false;
       }
     }
@@ -139,7 +248,6 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
       // Prefer native borderless monitor fullscreen in the desktop app without
       // invoking the HTML5 Fullscreen API, because Chromium/WebView2 hardcodes
       // Esc to exit HTML5 fullscreen — breaking Esc inside remote sessions.
-      // Only F11 (or the HUD button / F8) exits native fullscreen.
       if (typeof window.lanremoteFullscreen === "function") {
         nativeFullscreen = await window.lanremoteFullscreen(true) === true;
         if (!nativeFullscreen) {
@@ -175,17 +283,64 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
   }
 
   hudHotzone?.addEventListener("pointerenter", peekHud);
-  hud?.addEventListener("pointerenter", peekHud);
-  hud?.addEventListener("pointerleave", scheduleHideHud);
+  hudHotzone?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    revealHud(HUD_INITIAL_AUTOHIDE_MS);
+  });
+  hud?.addEventListener("pointerenter", () => {
+    pointerInsideHud = true;
+    stickyUntil = 0;
+    if (shouldAutoHide()) {
+      clearTimeout(hideTimer);
+      setCollapsedVisual(false);
+    }
+  });
+  hud?.addEventListener("pointerleave", () => {
+    pointerInsideHud = false;
+    stickyUntil = 0;
+    scheduleHideHud(HUD_LEAVE_HIDE_MS);
+  });
+  // Prevent HUD icon buttons from stealing focus from #screen on mousedown
+  // (which would otherwise blur #screen, release input, and shift pill width mid-click).
+  for (const btn of [hudPinBtn, hudCollapseBtn]) {
+    btn?.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+    });
+  }
+  hudPinBtn?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (requested) {
+      return;
+    }
+    pinned = !pinned;
+    saveHudPinned(pinned);
+    renderPinButton();
+    if (pinned) {
+      applyAutoHide(false);
+    } else {
+      collapseHud();
+    }
+  });
+  hudCollapseBtn?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    collapseHud();
+  });
   screen.addEventListener("pointermove", (event) => {
-    if (!autoHide) {
+    if (!shouldAutoHide()) {
       return;
     }
     const rect = screen.getBoundingClientRect();
-    if (event.clientY - rect.top <= 4) {
+    const edgeHeight = requested ? 6 : 10;
+    if (event.clientY - rect.top <= edgeHeight) {
       peekHud();
-    } else if (hud.dataset.peek === "true" && hud.dataset.menuOpen !== "true" && !event.target.closest("#remote-hud")) {
-      scheduleHideHud();
+    } else if (
+      hud?.dataset.peek === "true"
+      && !pointerInsideHud
+      && Date.now() >= stickyUntil
+      && hud.dataset.menuOpen !== "true"
+      && !event.target.closest?.("#remote-hud")
+    ) {
+      scheduleHideHud(HUD_LEAVE_HIDE_MS);
     }
   });
   shortcutFullscreen?.addEventListener("click", () => {
@@ -202,10 +357,20 @@ export function makeFullscreen({ canCapture, capture, release, onError }) {
       documentFullscreen = fullscreen;
     }
   });
+
+  window.addEventListener("linzhuo:hud-reveal", () => {
+    revealHud(HUD_INITIAL_AUTOHIDE_MS);
+  });
+
+  applyAutoHide(!pinned, HUD_INITIAL_AUTOHIDE_MS);
+
   return {
     get active() { return requested; },
     enter,
     leave,
+    revealHud,
+    collapseHud,
+    notifyMenuClosed,
     available: () => typeof screen.requestFullscreen === "function"
       || typeof window.lanremoteFullscreen === "function",
   };

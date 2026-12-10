@@ -8,6 +8,105 @@ export const DEFAULT_SWITCH_SHORTCUTS = Object.freeze({
   next: Object.freeze({ code: "ArrowRight", ctrl: true, alt: true, shift: false, meta: false }),
 });
 
+export function defaultSwitchShortcuts(os = viewerPlatform()) {
+  if (os === "darwin") {
+    return {
+      prev: { code: "ArrowLeft", ctrl: true, alt: false, shift: false, meta: true },
+      next: { code: "ArrowRight", ctrl: true, alt: false, shift: false, meta: true },
+    };
+  }
+  if (os === "linux") {
+    return {
+      prev: { code: "BracketLeft", ctrl: true, alt: true, shift: false, meta: false },
+      next: { code: "BracketRight", ctrl: true, alt: true, shift: false, meta: false },
+    };
+  }
+  return {
+    prev: cloneSpec(DEFAULT_SWITCH_SHORTCUTS.prev),
+    next: cloneSpec(DEFAULT_SWITCH_SHORTCUTS.next),
+  };
+}
+
+export function platformShortcuts(os = viewerPlatform()) {
+  if (os === "darwin") {
+    return {
+      os,
+      fullscreen: "Ctrl+Cmd+F",
+      fullscreenTitle: "按 Ctrl+Cmd+F 或点击切换全屏",
+      release: "Ctrl+Cmd+Esc",
+      mic: "Ctrl+Option+M",
+      sas: "Ctrl+Option+Delete",
+      sasTitle: "向 Windows 发送 Ctrl+Alt+Del（Ctrl+Option+Delete）",
+    };
+  }
+  if (os === "linux") {
+    return {
+      os,
+      fullscreen: "F11",
+      fullscreenTitle: "按 F11（或 Ctrl+Alt+F）或点击切换全屏",
+      release: "F8",
+      mic: "Ctrl+Alt+M",
+      sas: "Ctrl+Alt+End",
+      sasTitle: "向 Windows 发送 Ctrl+Alt+Del（Ctrl+Alt+End）",
+    };
+  }
+  return {
+    os: os || "windows",
+    fullscreen: "F11",
+    fullscreenTitle: "按 F11 或点击切换全屏",
+    release: "F8",
+    mic: "Ctrl+Alt+M",
+    sas: "Ctrl+Alt+End",
+    sasTitle: "向 Windows 发送 Ctrl+Alt+Del（Ctrl+Alt+End）",
+  };
+}
+
+export function isFullscreenToggleEvent(event, code, os = viewerPlatform()) {
+  if (!event || !code) {
+    return false;
+  }
+  if (code === "F11") {
+    return true;
+  }
+  if (os === "darwin") {
+    return code === "KeyF" && event.ctrlKey && event.metaKey && !event.altKey && !event.shiftKey;
+  }
+  if (os === "linux") {
+    return code === "KeyF" && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey;
+  }
+  return false;
+}
+
+export function isReleaseInputEvent(event, code, os = viewerPlatform()) {
+  if (!event || !code) {
+    return false;
+  }
+  if (code === "F8") {
+    return true;
+  }
+  if (os === "darwin") {
+    return code === "Escape" && event.ctrlKey && event.metaKey && !event.altKey && !event.shiftKey;
+  }
+  if (os === "linux") {
+    return code === "KeyG" && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey;
+  }
+  return false;
+}
+
+export function isMicToggleEvent(event, code) {
+  return Boolean(event && code === "KeyM" && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey);
+}
+
+export function isSendSasEvent(event, code, os = viewerPlatform()) {
+  if (!event || !event.ctrlKey || !event.altKey || event.shiftKey || event.metaKey) {
+    return false;
+  }
+  if (code === "End") {
+    return true;
+  }
+  return os === "darwin" && (code === "Backspace" || code === "Delete");
+}
+
 const MODIFIER_CODES = new Set([
   "ControlLeft", "ControlRight",
   "AltLeft", "AltRight",
@@ -109,10 +208,7 @@ export function codeToVK(code) {
 }
 
 export function loadSwitchShortcuts() {
-  const fallback = {
-    prev: cloneSpec(DEFAULT_SWITCH_SHORTCUTS.prev),
-    next: cloneSpec(DEFAULT_SWITCH_SHORTCUTS.next),
-  };
+  const fallback = defaultSwitchShortcuts();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) {
@@ -129,9 +225,10 @@ export function loadSwitchShortcuts() {
 }
 
 export function saveSwitchShortcuts(shortcuts) {
+  const fallback = defaultSwitchShortcuts();
   const normalized = {
-    prev: validSpec(shortcuts?.prev) ? cloneSpec(shortcuts.prev) : cloneSpec(DEFAULT_SWITCH_SHORTCUTS.prev),
-    next: validSpec(shortcuts?.next) ? cloneSpec(shortcuts.next) : cloneSpec(DEFAULT_SWITCH_SHORTCUTS.next),
+    prev: validSpec(shortcuts?.prev) ? cloneSpec(shortcuts.prev) : fallback.prev,
+    next: validSpec(shortcuts?.next) ? cloneSpec(shortcuts.next) : fallback.next,
   };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
@@ -146,7 +243,7 @@ export function saveSwitchShortcuts(shortcuts) {
 }
 
 export function resetSwitchShortcuts() {
-  return saveSwitchShortcuts(DEFAULT_SWITCH_SHORTCUTS);
+  return saveSwitchShortcuts(defaultSwitchShortcuts());
 }
 
 export function onSwitchShortcutsChange(listener) {
@@ -187,8 +284,13 @@ export function shortcutFromEvent(event) {
   if (!code || MODIFIER_CODES.has(code)) {
     return { ignore: true };
   }
-  if (RESERVED_CODES.has(code)) {
-    return { error: "F8、F11 和 Esc 为保留按键，请换用其他组合键" };
+  const os = viewerPlatform();
+  if (RESERVED_CODES.has(code) || isFullscreenToggleEvent(event, code, os) || isReleaseInputEvent(event, code, os)) {
+    const keys = platformShortcuts(os);
+    const reserved = os === "darwin"
+      ? `${keys.fullscreen}、${keys.release}、F8、F11 和 Esc`
+      : "F8、F11 和 Esc";
+    return { error: `${reserved} 为保留按键，请换用其他组合键` };
   }
   const spec = {
     code,
@@ -198,7 +300,6 @@ export function shortcutFromEvent(event) {
     meta: Boolean(event.metaKey),
   };
   if (!validSpec(spec)) {
-    const os = viewerPlatform();
     return {
       error: `请配合 Ctrl、${os === "darwin" ? "Option" : "Alt"} 或 ${metaKeyLabel(os)} 键使用（或使用 F1–F12 功能键）`,
     };

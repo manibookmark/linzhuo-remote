@@ -285,7 +285,7 @@
           </div>
           <span class="hud-sep" aria-hidden="true"></span>
           <div class="hud-group hud-shortcuts" aria-label="快捷键说明">
-            <span id="shortcut-fullscreen" class="hud-shortcut hud-shortcut-action" title="按 F11 或点击切换全屏"><kbd>F11</kbd> <span id="shortcut-fullscreen-label">全屏</span></span>
+            <span id="shortcut-fullscreen" class="hud-shortcut hud-shortcut-action" title="按 F11 或点击切换全屏"><kbd id="shortcut-fullscreen-keys">F11</kbd> <span id="shortcut-fullscreen-label">全屏</span></span>
             <span class="hud-dot" aria-hidden="true">·</span>
             <span id="input-hint" class="hud-shortcut"><kbd>F8</kbd> 释放键鼠</span>
             <span id="shortcut-clip-dot" class="hud-dot" aria-hidden="true" hidden>·</span>
@@ -298,8 +298,19 @@
           <button id="file-download" class="hud-btn file-download" type="button" hidden>
             <span id="file-download-name"></span><span>下载</span>
           </button>
+          <span class="hud-sep hud-controls-sep" aria-hidden="true"></span>
+          <div class="hud-group hud-controls">
+            <button id="hud-pin-btn" class="hud-icon-btn" type="button" aria-pressed="false" title="固定顶部工具栏（当前 3 秒后自动隐藏）" aria-label="固定顶部工具栏">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 2.5h5l-.8 3.6 2.1 2.1v1.3H4.2V8.2l2.1-2.1L5.5 2.5Z"/><path d="M8 9.5V14"/></svg>
+            </button>
+            <button id="hud-collapse-btn" class="hud-icon-btn" type="button" title="收起工具栏（鼠标移至画面顶部重新显示）" aria-label="收起顶部工具栏">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 10.5 8 6l4.5 4.5"/></svg>
+            </button>
+          </div>
         </div>
-        <div id="hud-hotzone" class="hud-hotzone" data-viewer-ui aria-hidden="true" hidden></div>
+        <div id="hud-hotzone" class="hud-hotzone" data-viewer-ui title="移至此处或点击显示顶部工具栏" aria-hidden="true" hidden>
+          <span class="hud-hotzone-pill" aria-hidden="true"></span>
+        </div>
 
         <div id="clipboard-feedback" class="toast-feedback" role="status" hidden></div>
         <div id="clipboard-file-feedback" class="toast-feedback toast-top-right" role="status" hidden></div>
@@ -635,6 +646,32 @@
                 </div>
               </div>
               <p id="shortcut-error" class="alert-banner alert-error" role="alert" hidden></p>
+            </section>
+
+            <section id="platform-shortcuts-settings" class="settings-block" aria-labelledby="platform-shortcuts-title" data-viewer-setting>
+              <div class="settings-block-head">
+                <h3 id="platform-shortcuts-title">常用远控快捷键</h3>
+                <span id="platform-shortcuts-os" class="version-tag">当前系统</span>
+              </div>
+              <p class="section-desc">已根据当前主控端系统自动适配为顺手的系统快捷键。</p>
+              <div class="shortcut-list shortcut-readonly-list">
+                <div class="shortcut-row">
+                  <span class="shortcut-row-label">全屏 / 退出全屏</span>
+                  <kbd id="platform-shortcut-fullscreen" class="shortcut-kbd-tag">F11</kbd>
+                </div>
+                <div class="shortcut-row">
+                  <span class="shortcut-row-label">释放远程键鼠</span>
+                  <kbd id="platform-shortcut-release" class="shortcut-kbd-tag">F8</kbd>
+                </div>
+                <div class="shortcut-row">
+                  <span class="shortcut-row-label">开关远程麦克风</span>
+                  <kbd id="platform-shortcut-mic" class="shortcut-kbd-tag">Ctrl+Alt+M</kbd>
+                </div>
+                <div class="shortcut-row">
+                  <span class="shortcut-row-label">发送 Ctrl+Alt+Del（Win）</span>
+                  <kbd id="platform-shortcut-sas" class="shortcut-kbd-tag">Ctrl+Alt+End</kbd>
+                </div>
+              </div>
             </section>
           </div>
 

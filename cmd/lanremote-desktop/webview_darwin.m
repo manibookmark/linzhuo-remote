@@ -17,8 +17,8 @@ static _Atomic int g_fullscreen = 0;
 static _Atomic int g_quitting = 0;
 static _Atomic uint32_t g_switchHeldVK = 0;
 
-static LinzhuoShortcutSpec g_switchPrev = { 0x25, 1, 1, 0, 0 }; // Ctrl+Alt+Left
-static LinzhuoShortcutSpec g_switchNext = { 0x27, 1, 1, 0, 0 }; // Ctrl+Alt+Right
+static LinzhuoShortcutSpec g_switchPrev = { 0x25, 1, 0, 0, 1 }; // Ctrl+Cmd+Left (macOS default)
+static LinzhuoShortcutSpec g_switchNext = { 0x27, 1, 0, 0, 1 }; // Ctrl+Cmd+Right (macOS default)
 
 static CFMachPortRef g_eventTap = NULL;
 static CFRunLoopSourceRef g_eventTapSource = NULL;
@@ -94,15 +94,26 @@ static const char* matchSwitchShortcut(uint32_t vk, int ctrl, int alt, int shift
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
+    NSEventModifierFlags flags = [event modifierFlags];
+    int ctrl = (flags & NSEventModifierFlagControl) != 0;
+    int alt = (flags & NSEventModifierFlagOption) != 0;
+    int shift = (flags & NSEventModifierFlagShift) != 0;
+    int meta = (flags & NSEventModifierFlagCommand) != 0;
+    uint16_t kc = [event keyCode];
+
+    // Always forward macOS native viewer shortcuts (Ctrl+Cmd+F fullscreen toggle,
+    // Ctrl+Cmd+Esc release input) directly to WKWebView without AppKit beep, even
+    // when keyboard capture is not currently active.
+    if ((kc == 0x03 || kc == 0x35) && ctrl && meta && !alt && !shift) {
+        if (self.webView) {
+            [self.webView keyDown:event];
+            return YES;
+        }
+    }
+
     // When actively controlling a remote desktop, do not let AppKit's Edit/Window/App
     // menu steal Cmd+C/V/Q/W/H/M/A/Z — deliver directly to WKWebView JS handlers instead.
     if (atomic_load(&g_kbHookActive)) {
-        NSEventModifierFlags flags = [event modifierFlags];
-        int ctrl = (flags & NSEventModifierFlagControl) != 0;
-        int alt = (flags & NSEventModifierFlagOption) != 0;
-        int shift = (flags & NSEventModifierFlagShift) != 0;
-        int meta = (flags & NSEventModifierFlagCommand) != 0;
-        uint16_t kc = [event keyCode];
         // Never swallow F8 or F11 escape hatches.
         if (kc == 0x64 || kc == 0x67) {
             return [super performKeyEquivalent:event];
@@ -153,16 +164,16 @@ static CGEventRef linzhuoEventTapCallback(CGEventTapProxy proxy, CGEventType typ
         return event;
     }
     uint16_t kc = (uint16_t)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
-    // Never intercept F8 or F11 escape hatches.
-    if (kc == 0x64 || kc == 0x67) {
-        return event;
-    }
-    int down = (type == kCGEventKeyDown);
     CGEventFlags flags = CGEventGetFlags(event);
     int ctrl = (flags & kCGEventFlagMaskControl) != 0;
     int alt = (flags & kCGEventFlagMaskAlternate) != 0;
     int shift = (flags & kCGEventFlagMaskShift) != 0;
     int meta = (flags & kCGEventFlagMaskCommand) != 0;
+    // Never intercept F8, F11, or macOS Ctrl+Cmd+F / Ctrl+Cmd+Esc escape hatches.
+    if (kc == 0x64 || kc == 0x67 || ((kc == 0x03 || kc == 0x35) && ctrl && meta && !alt && !shift)) {
+        return event;
+    }
+    int down = (type == kCGEventKeyDown);
 
     uint32_t vk = macKeyCodeToVK(kc);
     if (!down && vk != 0 && atomic_load(&g_switchHeldVK) == vk) {
@@ -818,14 +829,14 @@ void linzhuoMacRun(const char *launchURL, const uint8_t *iconPNG, size_t iconLen
                 return ev;
             }
             uint16_t kc = ev.keyCode;
-            if (kc == 0x64 || kc == 0x67) {
-                return ev;
-            }
             NSEventModifierFlags flags = ev.modifierFlags;
             int ctrlKey = (flags & NSEventModifierFlagControl) != 0;
             int altKey = (flags & NSEventModifierFlagOption) != 0;
             int shiftKey = (flags & NSEventModifierFlagShift) != 0;
             int metaKey = (flags & NSEventModifierFlagCommand) != 0;
+            if (kc == 0x64 || kc == 0x67 || ((kc == 0x03 || kc == 0x35) && ctrlKey && metaKey && !altKey && !shiftKey)) {
+                return ev;
+            }
             uint32_t vk = macKeyCodeToVK(kc);
             const char *dir = matchSwitchShortcut(vk, ctrlKey, altKey, shiftKey, metaKey);
             if (dir) {

@@ -1,4 +1,5 @@
 import { logClient } from "./logs.js";
+import { platformShortcuts } from "./shortcuts.js";
 
 const button = document.querySelector("#audio-toggle");
 const feedback = document.querySelector("#audio-feedback");
@@ -449,7 +450,8 @@ export function setVoiceInput(enabled) {
   if (voiceEnabled && activeAudio?.ready && !activeAudio.micSupported) {
     show(activeAudio.micProblem || "对方电脑暂未安装虚拟麦克风：请在对方电脑的「设置与更新」点「一键安装虚拟麦克风」（主控电脑无需安装）");
   } else if (activeAudio?.ready) {
-    show(voiceEnabled ? "麦克风语音输入已开启" : "麦克风语音输入已关闭（Ctrl+Alt+M 可重新开启）");
+    const micKey = platformShortcuts().mic;
+    show(voiceEnabled ? "麦克风语音输入已开启" : `麦克风语音输入已关闭（${micKey} 可重新开启）`);
   } else {
     show();
   }

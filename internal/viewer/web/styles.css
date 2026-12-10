@@ -1231,9 +1231,77 @@ body[data-fullscreen="native"] .incoming { z-index: 30; }
   top: 0;
   left: 0;
   right: 0;
-  height: 4px;
+  height: 10px;
   background: transparent;
   cursor: default;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  pointer-events: auto;
+}
+body[data-fullscreen] .hud-hotzone {
+  height: 6px;
+}
+.hud-hotzone-pill {
+  margin-top: 2px;
+  width: 44px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(206, 222, 246, 0.34);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity 0.18s ease, transform 0.18s ease, background-color 0.16s ease, width 0.16s ease;
+  pointer-events: none;
+}
+.hud-hotzone[data-collapsed="true"] .hud-hotzone-pill {
+  opacity: 1;
+  transform: translateY(0);
+}
+.hud-hotzone[data-collapsed="true"]:hover .hud-hotzone-pill {
+  width: 60px;
+  background: rgba(235, 243, 255, 0.72);
+}
+.hud-controls { gap: 3px; }
+.hud-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: #a9bdd9;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.hud-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+.hud-icon-btn[aria-pressed="true"] {
+  background: rgba(65, 132, 245, 0.24);
+  border-color: rgba(114, 168, 255, 0.55);
+  color: #8fc0ff;
+}
+body[data-fullscreen] #hud-pin-btn {
+  display: none;
+}
+.shortcut-kbd-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 .hud-group { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .hud-status { gap: 8px; font-size: 12px; }

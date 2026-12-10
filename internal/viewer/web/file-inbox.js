@@ -21,10 +21,14 @@ function inboxReady(context) {
 
 function renderInbox() {
   const file = inboxReady(inbox) && inbox.file;
+  const wasHidden = download.hidden;
   download.hidden = !file;
   downloadName.textContent = file ? file.name : "";
   download.title = file ? "下载 " + file.name : "";
   download.disabled = Boolean(file && inbox.downloading === file.id);
+  if (wasHidden && file) {
+    window.dispatchEvent(new CustomEvent("linzhuo:hud-reveal"));
+  }
 }
 
 function haltPolling(context) {
