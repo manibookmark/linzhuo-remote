@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -23,6 +24,7 @@ const (
 	wmMove            = 0x0003
 	wmSize            = 0x0005
 	wmActivate        = 0x0006
+	wmEraseBkgnd      = 0x0014
 	wmShowWindow      = 0x0018
 	wmGetMinMaxInfo   = 0x0024
 	wmDisplayChange   = 0x007E
@@ -49,6 +51,8 @@ const (
 
 	wsThickFrame   = 0x00040000
 	wsMaximizeBox  = 0x00010000
+	wsClipChildren = 0x02000000
+	wsClipSiblings = 0x04000000
 	cwUseDefault   = 0x80000000
 	smCxScreen     = 0
 	smCyScreen     = 1
@@ -214,6 +218,7 @@ type winWebView struct {
 	autofocus            bool
 	visible              bool
 	minimized            bool
+	restoreSeq           atomic.Uint64
 	lastURL              string
 	lastRecoverAt        time.Time
 	minsz                winPoint
@@ -335,7 +340,7 @@ func (w *winWebView) createWindow(opts webview.WindowOptions) bool {
 		0,
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(windowName)),
-		styleOverlappedWindow,
+		styleOverlappedWindow|wsClipChildren|wsClipSiblings,
 		posX,
 		posY,
 		uintptr(windowWidth),
@@ -559,44 +564,90 @@ func (w *winWebView) restoreWebViewSurface(scheduleFollowUp bool) {
 	if w.controller == nil || w.hwnd == 0 {
 		return
 	}
-	if ico, _, _ := isIconic.Call(w.hwnd); ico != 0 {
-		return
-	}
-	var rect windowRect
-	if ok, _, _ := getClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&rect))); ok == 0 {
-		return
-	}
-	width, height := rect.right-rect.left, rect.bottom-rect.top
-	if width <= 0 || height <= 0 {
-		return
+	if ico, _, _ := isIconic.Call(w.hwnd); ico == 0 {
+		var rect windowRect
+		if ok, _, _ := getClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&rect))); ok != 0 &&
+			rect.right-rect.left > 0 && rect.bottom-rect.top > 0 {
+			_ = w.controller.PutIsVisible(true)
+			w.visible = true
+			putControllerBounds(w.controller, rect)
+			_ = w.controller.NotifyParentWindowPositionChanged()
+			_, _, _ = redrawWindow.Call(w.hwnd, 0, 0, rdwInvalidate|rdwAllChildren|rdwUpdateNow|rdwFrame)
+		}
 	}
 
-	_ = w.controller.PutIsVisible(true)
-	w.visible = true
-
-	// A 1px transient bounds nudge forces WebView2/DirectComposition to commit
-	// a fresh frame even when restoring straight back to the exact same
-	// maximized client rectangle it had before minimizing.
-	if width > 2 {
-		nudged := rect
-		nudged.right = rect.right - 1
-		putControllerBounds(w.controller, nudged)
+	if !scheduleFollowUp {
+		return
 	}
-	putControllerBounds(w.controller, rect)
-	_ = w.controller.NotifyParentWindowPositionChanged()
-	_, _, _ = redrawWindow.Call(w.hwnd, 0, 0, rdwInvalidate|rdwErase|rdwAllChildren|rdwUpdateNow|rdwFrame)
+	seq := w.restoreSeq.Add(1)
+	go func() {
+		// Pass 1 (20ms): let Win32 finish ShowWindow/WM_WINDOWPOSCHANGED, then
+		// force a non-reentrant SWP_FRAMECHANGED so WM_NCCALCSIZE & DWM frame
+		// settle cleanly on the restored monitor.
+		time.Sleep(20 * time.Millisecond)
+		if w.restoreSeq.Load() != seq {
+			return
+		}
+		w.Dispatch(func() {
+			if w.restoreSeq.Load() != seq || w.minimized || !w.isWindowShown() || w.controller == nil {
+				return
+			}
+			_, _, _ = setWindowPos.Call(w.hwnd, 0, 0, 0, 0, 0,
+				swpFrameChanged|swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate)
+			_ = w.controller.PutIsVisible(true)
+			w.visible = true
+			w.applyWebViewBounds()
+		})
 
-	if scheduleFollowUp {
-		go func() {
-			time.Sleep(90 * time.Millisecond)
-			w.Dispatch(func() {
-				if !w.minimized && w.isWindowShown() {
-					w.restoreWebViewSurface(false)
-					w.Eval("window.__linzhuoWindowRestored && window.__linzhuoWindowRestored()")
-				}
-			})
-		}()
-	}
+		// Pass 2 (260ms): after Win11's ~220ms un-minimize animation completes,
+		// shrink controller bounds by 1px and hold for ~48ms (3 VSyncs) so
+		// Chromium's GPU compositor cannot coalesce the resize into a no-op and
+		// must allocate/present a fresh DirectComposition swapchain frame.
+		time.Sleep(240 * time.Millisecond)
+		if w.restoreSeq.Load() != seq {
+			return
+		}
+		w.Dispatch(func() {
+			if w.restoreSeq.Load() != seq || w.minimized || !w.isWindowShown() || w.controller == nil {
+				return
+			}
+			_, _, _ = setWindowPos.Call(w.hwnd, 0, 0, 0, 0, 0,
+				swpFrameChanged|swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate)
+			_ = w.controller.PutIsVisible(true)
+			w.visible = true
+			var rect windowRect
+			if ok, _, _ := getClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&rect))); ok != 0 &&
+				rect.right-rect.left > 2 && rect.bottom-rect.top > 0 {
+				nudged := rect
+				nudged.right = rect.right - 1
+				putControllerBounds(w.controller, nudged)
+				_ = w.controller.NotifyParentWindowPositionChanged()
+			}
+			w.Eval("window.__linzhuoWindowRestored && window.__linzhuoWindowRestored()")
+		})
+
+		// Pass 3 (308ms): restore exact full client bounds and finalize redraw.
+		time.Sleep(48 * time.Millisecond)
+		if w.restoreSeq.Load() != seq {
+			return
+		}
+		w.Dispatch(func() {
+			if w.restoreSeq.Load() != seq || w.minimized || !w.isWindowShown() || w.controller == nil {
+				return
+			}
+			var rect, wr windowRect
+			if ok, _, _ := getClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&rect))); ok != 0 &&
+				rect.right-rect.left > 0 && rect.bottom-rect.top > 0 {
+				putControllerBounds(w.controller, rect)
+				_ = w.controller.NotifyParentWindowPositionChanged()
+				_, _, _ = redrawWindow.Call(w.hwnd, 0, 0, rdwInvalidate|rdwAllChildren|rdwUpdateNow|rdwFrame)
+				_, _, _ = getWindowRect.Call(w.hwnd, uintptr(unsafe.Pointer(&wr)))
+				log.Printf("[window] post-restore surface commit size=%dx%d zoomed=%v winRect=(%d,%d,%d,%d)",
+					rect.right-rect.left, rect.bottom-rect.top, maximized(w.hwnd),
+					wr.left, wr.top, wr.right, wr.bottom)
+			}
+		})
+	}()
 }
 
 func (w *winWebView) forceToggleSurface() {
@@ -637,6 +688,14 @@ func winWebViewWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		_, _, _ = setFocus.Call(w.hwnd)
 		r, _, _ := defWindowProcW.Call(hwnd, msg, wp, lp)
 		return r
+	case wmEraseBkgnd:
+		// WebView2 fills the entire client area; suppressing parent GDI erase
+		// avoids painting blank/black pixels over DirectComposition children.
+		if w.controller != nil && w.visible && !w.minimized {
+			return 1
+		}
+		r, _, _ := defWindowProcW.Call(hwnd, msg, wp, lp)
+		return r
 	case wmSize:
 		if w.controller == nil {
 			return 0
@@ -646,6 +705,7 @@ func winWebViewWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			// Never shrink WebView2 bounds to 0x0 on minimize; hide controller
 			// cleanly so DirectComposition does not lose its swapchain.
 			w.minimized = true
+			w.restoreSeq.Add(1)
 			w.setWebViewVisible(false)
 			log.Printf("[window] WM_SIZE minimized")
 			return 0
@@ -667,6 +727,7 @@ func winWebViewWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	case wmShowWindow:
 		if w.controller != nil {
 			if wp == 0 {
+				w.restoreSeq.Add(1)
 				w.setWebViewVisible(false)
 				log.Printf("[window] WM_SHOWWINDOW hidden")
 			} else if ico, _, _ := isIconic.Call(hwnd); ico == 0 {

@@ -2256,6 +2256,14 @@ window.__linzhuoWindowRestored = () => {
   if (active?.video && active.stream && active.video.paused) {
     void active.video.play().catch(() => {});
   }
+  // Nudge Blink/Viz to submit a fresh compositor frame even on static screens.
+  const root = document.documentElement;
+  if (root) {
+    root.style.transform = "translateZ(0)";
+    requestAnimationFrame(() => {
+      root.style.transform = "";
+    });
+  }
 };
 
 window.__linzhuoNativePointerSync = (clientX, clientY) => {

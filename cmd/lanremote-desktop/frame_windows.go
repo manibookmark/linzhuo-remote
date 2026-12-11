@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"unsafe"
@@ -16,6 +17,15 @@ const (
 	wmNCCalcSize    = 0x0083
 	wmNCHitTest     = 0x0084
 	wmNCLButtonDown = 0x00a1
+	wmSysCommand    = 0x0112
+	scMinimize      = 0xF020
+	abmGetState     = 0x00000004
+	abmGetTaskbar   = 0x00000005
+	absAutoHide     = 0x00000001
+	abeLeft         = 0
+	abeTop          = 1
+	abeRight        = 2
+	abeBottom       = 3
 	htCaption       = 2
 	htLeft          = 10
 	htRight         = 11
@@ -46,7 +56,9 @@ var (
 	setWindowPos      = user32.NewProc("SetWindowPos")
 	getWindowRect     = user32.NewProc("GetWindowRect")
 	monitorFromWindow = user32.NewProc("MonitorFromWindow")
+	monitorFromRect   = user32.NewProc("MonitorFromRect")
 	getMonitorInfo    = user32.NewProc("GetMonitorInfoW")
+	shAppBarMessage   = shell32.NewProc("SHAppBarMessage")
 	getDPIForWindow   = user32.NewProc("GetDpiForWindow")
 	showNativeWindow  = user32.NewProc("ShowWindow")
 	postWindowMessage = user32.NewProc("PostMessageW")
@@ -63,6 +75,15 @@ type monitorInfo struct {
 	monitor windowRect
 	work    windowRect
 	flags   uint32
+}
+
+type appBarData struct {
+	size        uint32
+	hwnd        uintptr
+	callbackMsg uint32
+	edge        uint32
+	rc          windowRect
+	lParam      uintptr
 }
 
 type flashInfo struct {
@@ -111,8 +132,7 @@ func installWindowFrame(window webview.WebView) error {
 	return window.Bind("lanremoteWindow", func(action string) bool {
 		switch action {
 		case "minimize":
-			const minimize = 6
-			_, _, _ = showNativeWindow.Call(hwnd, minimize)
+			_, _, _ = postWindowMessage.Call(hwnd, wmSysCommand, scMinimize, 0)
 		case "toggleMaximize":
 			const maximize, restore = 3, 9
 			if maximized(hwnd) {
@@ -153,18 +173,32 @@ func frameProc(hwnd, message, wParam, lParam, _, _ uintptr) uintptr {
 	switch message {
 	case wmNCCalcSize:
 		// Let the WebView fill the original window. A maximized window's outer
-		// rectangle includes an invisible resize margin, so use the work area.
+		// rectangle includes an invisible resize margin, so clamp to the target
+		// monitor's work area. IMPORTANT: query MonitorFromRect(&next) rather
+		// than MonitorFromWindow(hwnd) because during minimize -> restore the
+		// HWND still sits at its minimized coordinates (e.g. -32000,-32000) and
+		// MonitorFromWindow picks the primary monitor on multi-monitor setups,
+		// placing the client rect outside the restored window (black screen).
 		if wParam != 0 && lParam != 0 && !monitorFullscreen && maximized(hwnd) {
+			var next windowRect
+			_, _, _ = copyNativeRect.Call(uintptr(unsafe.Pointer(&next)), lParam, unsafe.Sizeof(next))
 			const nearestMonitor = 2
-			monitor, _, _ := monitorFromWindow.Call(hwnd, nearestMonitor)
+			monitor, _, _ := monitorFromRect.Call(uintptr(unsafe.Pointer(&next)), nearestMonitor)
+			if monitor == 0 {
+				monitor, _, _ = monitorFromWindow.Call(hwnd, nearestMonitor)
+			}
 			info := monitorInfo{}
 			info.size = uint32(unsafe.Sizeof(info))
 			if success, _, _ := getMonitorInfo.Call(monitor, uintptr(unsafe.Pointer(&info))); success != 0 {
-				var next windowRect
-				_, _, _ = copyNativeRect.Call(uintptr(unsafe.Pointer(&next)), lParam, unsafe.Sizeof(next))
-				// Windows can report the old maximized state during restoration.
-				if next.right-next.left >= info.work.right-info.work.left && next.bottom-next.top >= info.work.bottom-info.work.top {
-					_, _, _ = copyNativeRect.Call(lParam, uintptr(unsafe.Pointer(&info.work)), unsafe.Sizeof(info.work))
+				edge := autoHideTaskbarEdge()
+				if target, ok := maximizedClientRect(next, info.work, info.monitor, edge); ok {
+					_, _, _ = copyNativeRect.Call(lParam, uintptr(unsafe.Pointer(&target)), unsafe.Sizeof(target))
+					if w := getWinWebView(hwnd); w != nil && (w.minimized || !w.visible) {
+						log.Printf("[window] WM_NCCALCSIZE maximized proposed=(%d,%d,%d,%d) -> client=(%d,%d,%d,%d) monitor=(%d,%d,%d,%d)",
+							next.left, next.top, next.right, next.bottom,
+							target.left, target.top, target.right, target.bottom,
+							info.monitor.left, info.monitor.top, info.monitor.right, info.monitor.bottom)
+					}
 				}
 			}
 		}
@@ -191,6 +225,44 @@ func frameProc(hwnd, message, wParam, lParam, _, _ uintptr) uintptr {
 func maximized(hwnd uintptr) bool {
 	result, _, _ := isZoomedWindow.Call(hwnd)
 	return result != 0
+}
+
+func autoHideTaskbarEdge() int {
+	var abd appBarData
+	abd.size = uint32(unsafe.Sizeof(abd))
+	state, _, _ := shAppBarMessage.Call(abmGetState, uintptr(unsafe.Pointer(&abd)))
+	if (state & absAutoHide) == 0 {
+		return -1
+	}
+	if ok, _, _ := shAppBarMessage.Call(abmGetTaskbar, uintptr(unsafe.Pointer(&abd))); ok != 0 {
+		return int(abd.edge)
+	}
+	return abeBottom
+}
+
+// maximizedClientRect computes the client area for a maximized frameless window
+// on its target monitor. When work == monitor (auto-hide taskbar or secondary
+// monitor without a taskbar), insetting one edge by 1px prevents Win11 DWM from
+// classifying the maximized frameless window as an exclusive fullscreen app
+// (which can drop its DirectComposition swapchain across minimize -> restore).
+func maximizedClientRect(proposed, work, monitor windowRect, autoHideEdge int) (windowRect, bool) {
+	if proposed.right-proposed.left < work.right-work.left || proposed.bottom-proposed.top < work.bottom-work.top {
+		return proposed, false
+	}
+	target := work
+	if target == monitor && target.right-target.left > 2 && target.bottom-target.top > 2 {
+		switch autoHideEdge {
+		case abeLeft:
+			target.left++
+		case abeTop:
+			target.top++
+		case abeRight:
+			target.right--
+		default:
+			target.bottom--
+		}
+	}
+	return target, true
 }
 
 func resizeHit(hwnd, packedPoint uintptr) uintptr {

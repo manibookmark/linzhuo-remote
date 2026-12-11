@@ -41,6 +41,41 @@ func TestProcessFailedKindName(t *testing.T) {
 	}
 }
 
+func TestMaximizedClientRect(t *testing.T) {
+	// Secondary monitor to the right (1920..3840) with visible taskbar
+	monRight := windowRect{left: 1920, top: 0, right: 3840, bottom: 1080}
+	workRight := windowRect{left: 1920, top: 0, right: 3840, bottom: 1040}
+	proposedRight := windowRect{left: 1912, top: -8, right: 3848, bottom: 1048}
+	got, ok := maximizedClientRect(proposedRight, workRight, monRight, -1)
+	if !ok || got != workRight {
+		t.Fatalf("secondary monitor: got=(%+v, %v), want=(%+v, true)", got, ok, workRight)
+	}
+
+	// Secondary monitor to the left (negative coordinates) without taskbar (work == monitor)
+	monLeft := windowRect{left: -2560, top: 0, right: 0, bottom: 1440}
+	proposedLeft := windowRect{left: -2571, top: -11, right: 11, bottom: 1451}
+	got, ok = maximizedClientRect(proposedLeft, monLeft, monLeft, -1)
+	wantLeft := windowRect{left: -2560, top: 0, right: 0, bottom: 1439}
+	if !ok || got != wantLeft {
+		t.Fatalf("taskbar-less monitor: got=(%+v, %v), want=(%+v, true)", got, ok, wantLeft)
+	}
+
+	// Auto-hide taskbar on left edge -> inset left by 1px
+	monPrimary := windowRect{left: 0, top: 0, right: 1920, bottom: 1080}
+	proposedPrimary := windowRect{left: -8, top: -8, right: 1928, bottom: 1088}
+	got, ok = maximizedClientRect(proposedPrimary, monPrimary, monPrimary, abeLeft)
+	wantPrimary := windowRect{left: 1, top: 0, right: 1920, bottom: 1080}
+	if !ok || got != wantPrimary {
+		t.Fatalf("auto-hide left taskbar: got=(%+v, %v), want=(%+v, true)", got, ok, wantPrimary)
+	}
+
+	// Non-maximized restoration rect must not be clamped
+	restoredNormal := windowRect{left: 100, top: 100, right: 1000, bottom: 700}
+	if _, ok := maximizedClientRect(restoredNormal, workRight, monRight, -1); ok {
+		t.Fatal("normal restored rect should not be clamped as maximized")
+	}
+}
+
 func TestWinWebViewLifecycle(t *testing.T) {
 	if os.Getenv("LINZHUO_LIVE_WEBVIEW_TEST") != "1" {
 		t.Skip("set LINZHUO_LIVE_WEBVIEW_TEST=1 to run live Win11 WebView2 lifecycle smoke test")
@@ -71,6 +106,9 @@ func TestWinWebViewLifecycle(t *testing.T) {
 	if w.controller == nil || w.coreWebView == 0 || w.processFailedHandler == nil {
 		t.Fatalf("WebView2 COM hooks incomplete: controller=%v coreWebView=0x%x handler=%v",
 			w.controller != nil, w.coreWebView, w.processFailedHandler != nil)
+	}
+	if st, _, _ := getWindowStyle.Call(hwnd, windowStyleIndex); (st & wsClipChildren) == 0 {
+		t.Fatalf("expected WS_CLIPCHILDREN on main HWND style=0x%x", st)
 	}
 	if err := installWindowFrame(wv); err != nil {
 		t.Fatalf("installWindowFrame failed: %v", err)
@@ -145,11 +183,11 @@ func TestWinWebViewLifecycle(t *testing.T) {
 			}
 		})
 
-		// 3. Restore back from taskbar (should restore maximized + visible + full bounds)
+		// 3. Restore back from taskbar (wait for all 3 async DComp recovery passes to finish)
 		runOnUI(func() {
 			_, _, _ = showNativeWindow.Call(hwnd, swRestore)
 		})
-		time.Sleep(350 * time.Millisecond)
+		time.Sleep(500 * time.Millisecond)
 
 		runOnUI(func() {
 			if w.minimized || !w.visible {
