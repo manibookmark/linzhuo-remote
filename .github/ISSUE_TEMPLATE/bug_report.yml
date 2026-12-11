@@ -1,0 +1,102 @@
+name: 问题反馈（Bug Report）
+description: 反馈连接异常、黑屏、花屏、音视频/键鼠/剪贴板异常或崩溃问题（请附日志文件）
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### ⚠️ 提交前请务必附上日志文件（大幅加快定位与修复）
+
+        **最推荐方式（桌面端一键导出，已自动脱敏配对链接与令牌）：**
+        - **Windows / macOS**：打开邻桌 → 点击右上角齿轮 **「设置与更新」** → 切换到左侧 **「更新与诊断」** → 在 **「诊断与日志」** 点击 **「全网诊断日志」→「导出报告」**（建议在右上角下拉框选择 **「完整原始日志」** 后再导出；macOS 自动保存在 `~/Downloads/Linzhuo/`）。
+        - **Linux（浏览器模式）**：点击页面顶部 **「本机日志」** → 选择 **「完整原始日志」** → 点击 **「导出报告」**。
+
+        <details>
+        <summary>📂 点击展开：各平台日志文件真实路径与命令行获取方式（无法打开界面时使用）</summary>
+
+        - **Windows 桌面端（Win10 / Win11）**：`%LocalAppData%\Linzhuo\logs\linzhuo.log`（超过 2 MB 会轮转为 `linzhuo.log.old`；界面内也可点「打开本机日志」直接定位）
+        - **Windows 无人值守系统服务（LinzhuoService）**：
+          - 守护服务日志：`C:\ProgramData\Linzhuo\logs\service.log`（及 `service.log.old`）
+          - 交互代理 / 安装 / 自动更新日志：`C:\ProgramData\Linzhuo\logs\linzhuo.log`（及 `linzhuo.log.old`）
+        - **macOS 桌面端**：`~/Library/Caches/Linzhuo/logs/linzhuo.log`（超过 2 MB 会轮转为 `linzhuo.log.old`；界面点「打开本机日志」可在 Finder 中定位）
+        - **Linux 桌面端**：`~/.cache/Linzhuo/logs/linzhuo.log`（遵循 `$XDG_CACHE_HOME`，超过 2 MB 会轮转为 `linzhuo.log.old`）
+        - **Windows 7 兼容预览版**：默认不写磁盘日志文件，请在浏览器界面「全网诊断日志 → 导出报告」导出内存日志，或直接复制启动黑色控制台窗口的输出
+        - **CLI 命令行版**：运行 `linzhuo logs --mode raw --lines 1000 --save ./linzhuo-logs` 一键打包本机与局域网设备日志
+        - **Android 端**：当前不在手机本地生成日志文件；排查与电脑互连问题请优先在**对端电脑**导出「全网诊断日志」。如需手机端原生日志，请连接电脑开启 USB 调试后运行：
+          ```bash
+          adb logcat -d -s Linzhuo:V AndroidRuntime:E > linzhuo-android.log
+          ```
+        - **鸿蒙端（HarmonyOS）**：当前不在设备本地生成日志文件；排查与电脑互连问题请优先在**对端电脑**导出「全网诊断日志」。如需鸿蒙端原生日志，请通过 `hdc` 运行：
+          ```bash
+          hdc hilog -x > linzhuo-harmony.log
+          ```
+
+        </details>
+
+        > **隐私提示**：软件内「导出报告」与 `linzhuo logs` 已自动脱敏配对链接与访问令牌，但仍可能包含局域网 IP、设备名、显卡/显示器型号。若直接上传磁盘原始 `linzhuo.log` / `service.log` 或 `logcat` / `hilog`，**请先检查并抹除任何 `lanremote://` 链接、令牌或您不愿公开的本机用户名/路径信息**。
+
+  - type: input
+    id: version
+    attributes:
+      label: 邻桌版本号
+      description: 可在「设置与更新 → 更新与诊断」或安装包文件名中查看（主控端与被控端版本不一致时请分别注明）
+      placeholder: 例如：主控端 v1.0.6 / 被控端 v1.0.6
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 问题发生的平台（可多选）
+      multiple: true
+      options:
+        - Windows 11 / 10（桌面端）
+        - Windows（无人值守系统服务 LinzhuoService）
+        - Windows 7（兼容预览版）
+        - macOS（Apple Silicon / Intel）
+        - Linux（Ubuntu / Debian / 银河麒麟 / 统信 UOS 等）
+        - Android
+        - HarmonyOS（鸿蒙）
+        - CLI 命令行版
+    validations:
+      required: true
+
+  - type: input
+    id: os_detail
+    attributes:
+      label: 系统版本、网络环境与使用场景
+      description: 简述操作系统具体版本、主控/被控组合及网络类型（局域网 Wi-Fi/有线、Tailscale/WireGuard 私有组网等）
+      placeholder: 例如：Win11 24H2（有线）主控 → macOS 15.3（Wi-Fi）被控，双显示器
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤
+      description: 请描述具体现象、复现操作步骤、实际结果与预期结果（可附截图或录屏）
+      placeholder: |
+        1. 打开邻桌并连接被控端...
+        2. 执行某操作（如最大化窗口后再最小化恢复）...
+        3. 实际现象：...
+        4. 预期行为：...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志文件上传区（强烈建议上传）
+      description: 直接将导出的 `.txt` / `.log` / `.zip` 日志文件拖拽到此输入框即可上传；如遇多端互连问题，建议同时上传主控端与被控端日志（或使用「全网诊断日志」一键导出）。
+      placeholder: 请将日志文件拖拽到此处上传（若确实无法获取日志，请在此说明原因）
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已附上相关日志文件（或已在上方说明无法获取日志的原因），并已确认不包含不愿公开的隐私信息
+          required: true
