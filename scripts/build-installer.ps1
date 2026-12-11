@@ -3,6 +3,8 @@ param(
     [Parameter(Mandatory)]
     [ValidatePattern('^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')]
     [string]$Version,
+    [ValidateSet('amd64', '386')]
+    [string]$Arch = 'amd64',
     [Parameter(Mandatory)]
     [string]$PackageDir,
     [string]$OutputDirectory = 'dist',
@@ -49,35 +51,36 @@ if (!(Test-Path -LiteralPath $language -PathType Leaf)) {
     }
 }
 
+$archLabel = if ($Arch -eq '386') { 'x86' } else { 'x64' }
 $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
-$innerDir = Join-Path $output ".inno-inner-$Version"
+$innerDir = Join-Path $output ".inno-inner-$Version-$archLabel"
 New-Item -ItemType Directory -Path $innerDir -Force | Out-Null
 $script = Join-Path $PSScriptRoot 'linzhuo-setup.iss'
 $bootstrapDir = Join-Path $repo 'cmd/linzhuo-setup-bootstrap'
 $payloadDir = Join-Path $bootstrapDir 'payload'
 $payloadFile = Join-Path $payloadDir 'setup-inner.exe'
 $rsrcPrefix = Join-Path $bootstrapDir 'rsrc'
-$rsrcFile = $rsrcPrefix + '_windows_amd64.syso'
-$finalExe = Join-Path $output "Linzhuo-$Version-windows-x64-setup.exe"
+$rsrcFile = $rsrcPrefix + "_windows_$Arch.syso"
+$finalExe = Join-Path $output "Linzhuo-$Version-windows-$archLabel-setup.exe"
 $savedOS, $savedArch, $savedCGO = $env:GOOS, $env:GOARCH, $env:CGO_ENABLED
 try {
-    & $compiler "/O$innerDir" "/DAppVersion=$Version" "/DPackageDir=$package" "/DChineseMessages=$language" $script
+    & $compiler "/O$innerDir" "/DAppVersion=$Version" "/DAppArch=$archLabel" "/DPackageDir=$package" "/DChineseMessages=$language" $script
     if ($LASTEXITCODE -ne 0) { throw 'Building the Linzhuo Inno Setup payload failed.' }
-    $innerExe = Join-Path $innerDir "Linzhuo-$Version-windows-x64-setup.exe"
+    $innerExe = Join-Path $innerDir "Linzhuo-$Version-windows-$archLabel-setup.exe"
     New-Item -ItemType Directory -Path $payloadDir -Force | Out-Null
     Copy-Item -LiteralPath $innerExe -Destination $payloadFile -Force
 
     Push-Location $repo
     try {
         $env:GOOS = 'windows'
-        $env:GOARCH = 'amd64'
+        $env:GOARCH = $Arch
         $env:CGO_ENABLED = '0'
-        & go run github.com/tc-hib/go-winres@v0.3.3 simply --arch amd64 --out $rsrcPrefix --manifest gui `
+        & go run github.com/tc-hib/go-winres@v0.3.3 simply --arch $Arch --out $rsrcPrefix --manifest gui `
             --icon 'assets/brand/linzhuo.ico' --file-version "$Version.0" --product-version "$Version.0" `
-            --file-description '邻桌 Linzhuo 安装程序' --product-name 'Linzhuo' --original-filename "Linzhuo-$Version-windows-x64-setup.exe"
+            --file-description '邻桌 Linzhuo 安装程序' --product-name 'Linzhuo' --original-filename "Linzhuo-$Version-windows-$archLabel-setup.exe"
         if ($LASTEXITCODE -ne 0) { throw 'Could not build setup bootstrapper resources.' }
         & go build -tags linzhuo_bootstrap -trimpath -ldflags '-H=windowsgui -s -w' -o $finalExe ./cmd/linzhuo-setup-bootstrap
-        if ($LASTEXITCODE -ne 0) { throw 'Building 64-bit setup bootstrapper failed.' }
+        if ($LASTEXITCODE -ne 0) { throw "Building $archLabel setup bootstrapper failed." }
     } finally {
         Pop-Location
     }

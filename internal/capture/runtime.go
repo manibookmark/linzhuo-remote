@@ -48,6 +48,20 @@ var windowsFFmpeg = runtimeArchive{
 	memberDigest: "ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07",
 }
 
+var windows386FFmpeg = runtimeArchive{
+	url:    "https://yl.zj-ai.cn/linzhuo/runtime/ffmpeg-8.1.4-win32-slim.zip",
+	size:   48709082,
+	digest: "3be1358cd4b3ef050ea3176a556e825a0a679d9ffb1542b928198ee01f6df951",
+	fallback: &runtimeSource{
+		url:    "https://github.com/defisym/FFmpeg-Builds-Win32/releases/download/autobuild-2026-12-01-01-06/ffmpeg-n8.1.4-win32-gpl-8.1.zip",
+		size:   148435974,
+		digest: "e0a3483bfa9117568baf4805857bd2765f831dcc38b248777056a7bcce6873d1",
+	},
+	member:       "ffmpeg-n8.1.4-win32-gpl-8.1/bin/ffmpeg.exe",
+	memberSize:   115564046,
+	memberDigest: "a2667ce399080a51ada9eee041269c7244f076b31985295807ac07321dee5fd4",
+}
+
 var darwinArm64FFmpeg = runtimeArchive{
 	url:          "https://yl.zj-ai.cn/linzhuo/runtime/ffmpeg-macos-arm64.zip",
 	size:         28623086,
@@ -82,6 +96,9 @@ func InstallFFmpeg(ctx context.Context, onProgress func(RuntimeProgress)) (strin
 	case runtime.GOOS == "windows" && runtime.GOARCH == "amd64":
 		spec = windowsFFmpeg
 		subdir = "ffmpeg-9.1"
+	case runtime.GOOS == "windows" && runtime.GOARCH == "386":
+		spec = windows386FFmpeg
+		subdir = "ffmpeg-8.1.4-win32"
 	case runtime.GOOS == "darwin" && runtime.GOARCH == "arm64":
 		spec = darwinArm64FFmpeg
 		subdir = "ffmpeg-macos-arm64"
@@ -89,7 +106,7 @@ func InstallFFmpeg(ctx context.Context, onProgress func(RuntimeProgress)) (strin
 		spec = darwinAmd64FFmpeg
 		subdir = "ffmpeg-macos-amd64"
 	default:
-		return "", errors.New("automatic FFmpeg acquisition is available on Windows x64 and macOS")
+		return "", errors.New("automatic FFmpeg acquisition is available on Windows (x64/x86) and macOS")
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {

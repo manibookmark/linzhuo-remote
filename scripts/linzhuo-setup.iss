@@ -1,4 +1,7 @@
 ﻿#define AppName "邻桌 Linzhuo"
+#ifndef AppArch
+  #define AppArch "x64"
+#endif
 
 [Setup]
 AppId={{D829ABAA-9505-4431-ADBD-4009C03DC4BF}
@@ -15,14 +18,18 @@ DisableProgramGroupPage=yes
 AllowNoIcons=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=commandline
+#if AppArch == "x86"
+ArchitecturesAllowed=x86compatible
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 MinVersion=10.0
 CloseApplications=yes
 CloseApplicationsFilter=*.exe
 RestartApplications=yes
 OutputDir=..\dist
-OutputBaseFilename=Linzhuo-{#AppVersion}-windows-x64-setup
+OutputBaseFilename=Linzhuo-{#AppVersion}-windows-{#AppArch}-setup
 SetupIconFile=..\assets\brand\linzhuo.ico
 UninstallDisplayIcon={app}\Linzhuo.exe
 VersionInfoDescription={#AppName} 安装程序

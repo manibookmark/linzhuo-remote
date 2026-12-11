@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,6 +68,9 @@ type spDeviceInterfaceData struct {
 // VDDStatus reports whether the Microsoft WHQL-signed Parsec Virtual Display
 // Driver is installed and accessible on this Windows machine.
 func VDDStatus() (installed bool, detail string) {
+	if runtime.GOARCH == "386" {
+		return false, ""
+	}
 	handle, err := openVDDHandle()
 	if err != nil {
 		return false, ""
@@ -83,6 +87,9 @@ func VDDStatus() (installed bool, detail string) {
 // installer into destPath (preferring our fast domestic mirror on yl.zj-ai.cn,
 // falling back to Parsec's upstream host) and verifies its SHA-256 checksum.
 func DownloadVerifiedVDD(ctx context.Context, destPath string) error {
+	if runtime.GOARCH == "386" {
+		return errors.New("Parsec 虚拟显示器驱动仅支持 64 位 Windows，32 位系统不支持虚拟屏")
+	}
 	urls := []string{parsecVDDMirrorURL, parsecVDDDownloadURL}
 	var lastErr error
 	for i, rawURL := range urls {

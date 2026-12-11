@@ -93,12 +93,22 @@ func defaultManifestURL() string {
 	if runtime.GOOS == "darwin" {
 		return "https://yl.zj-ai.cn/linzhuo/updates/darwin-universal.json"
 	}
+	if runtime.GOOS == "windows" && runtime.GOARCH == "386" {
+		return "https://yl.zj-ai.cn/linzhuo/updates/windows-386.json"
+	}
 	return "https://yl.zj-ai.cn/linzhuo/updates/windows-amd64.json"
+}
+
+func defaultServiceManifestURL() string {
+	if runtime.GOOS == "windows" && runtime.GOARCH == "386" {
+		return "https://yl.zj-ai.cn/linzhuo/updates/windows-386-service.json"
+	}
+	return "https://yl.zj-ai.cn/linzhuo/updates/windows-amd64-service.json"
 }
 
 func NewClient() (*Client, error) {
 	u := ManifestURL
-	if u == "" || (runtime.GOOS == "darwin" && u == "https://yl.zj-ai.cn/linzhuo/updates/windows-amd64.json") {
+	if u == "" || ((runtime.GOOS == "darwin" || runtime.GOARCH == "386") && u == "https://yl.zj-ai.cn/linzhuo/updates/windows-amd64.json") {
 		u = defaultManifestURL()
 	}
 	return newClient(BuildVersion, u, PublicKey, nil)
@@ -108,7 +118,11 @@ func NewClient() (*Client, error) {
 // Linzhuo.exe binary manifest used by LinzhuoService for unattended upgrades
 // without invoking the interactive/Inno Setup wrapper.
 func NewServiceClient() (*Client, error) {
-	return newClient(BuildVersion, ServiceManifestURL, PublicKey, nil)
+	u := ServiceManifestURL
+	if u == "" || (runtime.GOARCH == "386" && u == "https://yl.zj-ai.cn/linzhuo/updates/windows-amd64-service.json") {
+		u = defaultServiceManifestURL()
+	}
+	return newClient(BuildVersion, u, PublicKey, nil)
 }
 
 // IsNewerVersion reports whether candidate is strictly newer than current (X.Y.Z).
