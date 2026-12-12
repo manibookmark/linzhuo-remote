@@ -50,6 +50,13 @@ func (d *Desktop) RequestConnection(ctx context.Context, id string) (string, err
 		defer stop()
 		invite, reqErr := requestConnection(ctx, peer, d.DeviceName())
 		if reqErr != nil {
+			var statusErr *requestStatusError
+			if errors.As(reqErr, &statusErr) && statusErr.canFallbackToOwnerInvite() {
+				if saved, ok := d.savedOwnerInvite(peer.Fingerprint, address); ok {
+					log.Printf("[viewer] 目标设备要求配对链接，已自动复用本机保存的配对链接 -> %s (%s)", device.Name, device.Address)
+					return saved, nil
+				}
+			}
 			log.Printf("[viewer] 请求连接 %s (%s) 失败: %v", device.Name, device.Address, reqErr)
 		} else {
 			log.Printf("[viewer] 已获得 %s (%s) 连接授权", device.Name, device.Address)
@@ -58,6 +65,33 @@ func (d *Desktop) RequestConnection(ctx context.Context, id string) (string, err
 	}
 	log.Printf("[viewer] 找不到待连接设备 id=%s（当前已发现 %d 台设备）", id, len(devices))
 	return "", errors.New("找不到该设备，请确认对方仍在同一局域网内开启应用")
+}
+
+func (d *Desktop) savedOwnerInvite(fingerprint [32]byte, address netip.AddrPort) (string, bool) {
+	d.mu.Lock()
+	saved, ok := d.ownerInvites[fingerprint]
+	d.mu.Unlock()
+	if !ok || saved.Token == "" {
+		return "", false
+	}
+	if address.IsValid() {
+		saved.Address = address
+	}
+	return saved.String(), true
+}
+
+type requestStatusError struct {
+	status        int
+	message       string
+	requireInvite bool
+}
+
+func (e *requestStatusError) Error() string {
+	return e.message
+}
+
+func (e *requestStatusError) canFallbackToOwnerInvite() bool {
+	return e.requireInvite || e.status == http.StatusNotFound
 }
 
 func requestConnection(ctx context.Context, peer pairing.Invite, name string) (string, error) {
@@ -98,8 +132,9 @@ func requestConnection(ctx context.Context, peer pairing.Invite, name string) (s
 		return "", errors.New("无法请求连接。请确认两台设备在同一局域网，并允许应用通过专用网络防火墙。")
 	}
 	defer response.Body.Close()
+	var rawBody []byte
 	if response.StatusCode != http.StatusOK {
-		rawBody, _ := io.ReadAll(io.LimitReader(response.Body, 512))
+		rawBody, _ = io.ReadAll(io.LimitReader(response.Body, 512))
 		log.Printf("[viewer] POST https://%s/request 返回 HTTP %d: %s", peer.Address, response.StatusCode, strings.TrimSpace(string(rawBody)))
 	}
 	switch response.StatusCode {
@@ -116,13 +151,29 @@ func requestConnection(ctx context.Context, peer pairing.Invite, name string) (s
 			return invite.String(), nil
 		}
 	case http.StatusForbidden:
-		return "", errors.New("对方未允许本次连接，可稍后从附近设备重新请求。")
+		var payload struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(rawBody, &payload) == nil && strings.Contains(payload.Error, "配对链接") {
+			return "", &requestStatusError{
+				status:        response.StatusCode,
+				message:       payload.Error,
+				requireInvite: true,
+			}
+		}
+		return "", &requestStatusError{
+			status:  response.StatusCode,
+			message: "对方未允许本次连接，可稍后从附近设备重新请求。",
+		}
 	case http.StatusConflict:
 		return "", errors.New("对方设备正在处理另一项连接，请稍后重试")
 	case http.StatusRequestTimeout:
 		return "", errors.New("对方未在规定时间内确认连接，请重试")
 	case http.StatusNotFound, http.StatusServiceUnavailable:
-		return "", errors.New("对方设备当前未接受连接，可以使用配对链接手动连接")
+		return "", &requestStatusError{
+			status:  response.StatusCode,
+			message: "对方设备当前未接受连接，可以使用配对链接手动连接",
+		}
 	}
 	return "", errors.New("对方设备返回了无效的连接响应")
 }

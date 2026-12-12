@@ -102,3 +102,21 @@ func TestDarwinHostPausedPreference(t *testing.T) {
 		t.Fatal("expected darwin host paused to persist false")
 	}
 }
+
+func TestWindowsHostPausedPreference(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("AppData", dir)
+	t.Setenv("HOME", dir)
+	if loadWindowsHostPaused() {
+		t.Fatal("windows host paused must default to false")
+	}
+	saveWindowsHostPaused(true)
+	if !loadWindowsHostPaused() {
+		t.Fatal("expected windows host paused to persist true")
+	}
+	saveWindowsHostPaused(false)
+	if loadWindowsHostPaused() {
+		t.Fatal("expected windows host paused to persist false")
+	}
+}

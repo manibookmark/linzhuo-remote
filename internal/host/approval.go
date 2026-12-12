@@ -131,7 +131,11 @@ func (h *host) requestApproval(w http.ResponseWriter, r *http.Request) {
 		local = h.invite.Address
 	}
 	if h.options.requireInvite {
-		signaling.Error(w, http.StatusForbidden, "此设备需要机主提供的配对链接")
+		msg := "此设备需要机主提供的配对链接"
+		if h.options.serviceMode {
+			msg = "该设备已开启无人值守服务，首次连接请粘贴配对链接，连接一次后即可直接点击连接"
+		}
+		signaling.Error(w, http.StatusForbidden, msg)
 		return
 	}
 	directLANCheck := h.options.isDirectLAN

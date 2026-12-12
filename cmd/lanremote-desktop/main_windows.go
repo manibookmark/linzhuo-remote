@@ -131,6 +131,8 @@ func run() error {
 	defer stopUpdate()
 	if serviceRunning {
 		startAutoSyncLocalService(ctx, desktopHost)
+	} else if desktopHost.StartWindowsHostIfReady() {
+		log.Printf("[host] Windows 启动时自动开启被控模式")
 	}
 	hwnd := uintptr(window.Window())
 	stopWatch := make(chan struct{})

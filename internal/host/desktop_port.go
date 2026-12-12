@@ -81,3 +81,16 @@ func loadDarwinHostPaused() bool {
 func saveDarwinHostPaused(paused bool) {
 	_ = saveDesktopPreference("darwin-host-paused", strconv.FormatBool(paused)+"\n")
 }
+
+func loadWindowsHostPaused() bool {
+	path, err := desktopPreferencePath("windows-host-paused")
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	return err == nil && strings.TrimSpace(string(data)) == "true"
+}
+
+func saveWindowsHostPaused(paused bool) {
+	_ = saveDesktopPreference("windows-host-paused", strconv.FormatBool(paused)+"\n")
+}

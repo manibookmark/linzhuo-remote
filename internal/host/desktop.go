@@ -394,9 +394,18 @@ func (d *Desktop) stopPassive() {
 	d.lastListen = time.Time{}
 }
 
+func (d *Desktop) isServiceMode() bool {
+	d.mu.Lock()
+	svcMode := d.serviceMode
+	d.mu.Unlock()
+	return svcMode
+}
+
 func (d *Desktop) Start() DesktopStatus {
 	if runtime.GOOS == "darwin" {
 		saveDarwinHostPaused(false)
+	} else if runtime.GOOS == "windows" && !d.isServiceMode() {
+		saveWindowsHostPaused(false)
 	}
 	status, _ := d.start(0)
 	return status
@@ -411,6 +420,23 @@ func (d *Desktop) StartDarwinHostIfReady() bool {
 	}
 	screenOK, accessOK := capture.PlatformPermissions()
 	if !screenOK || !accessOK || loadDarwinHostPaused() {
+		return false
+	}
+	d.Start()
+	return true
+}
+
+// StartWindowsHostIfReady automatically enables Windows desktop host mode on
+// startup when the LocalSystem unattended service is not running and the user
+// did not explicitly pause host sharing.
+func (d *Desktop) StartWindowsHostIfReady() bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	if _, running := d.serviceState(); running {
+		return false
+	}
+	if loadWindowsHostPaused() {
 		return false
 	}
 	d.Start()
@@ -484,8 +510,16 @@ func (d *Desktop) start(port uint16) (DesktopStatus, error) {
 }
 
 func (d *Desktop) Stop() DesktopStatus {
-	if runtime.GOOS == "darwin" {
-		saveDarwinHostPaused(true)
+	return d.stop(true)
+}
+
+func (d *Desktop) stop(persistPaused bool) DesktopStatus {
+	if persistPaused {
+		if runtime.GOOS == "darwin" {
+			saveDarwinHostPaused(true)
+		} else if runtime.GOOS == "windows" && !d.isServiceMode() {
+			saveWindowsHostPaused(true)
+		}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -596,8 +630,8 @@ func (d *Desktop) SetupHeadless(ctx context.Context, installVDD, installService 
 	ffmpegPath := locateExistingFFmpeg()
 	if installService {
 		// Stop the user-session host first so LinzhuoService can bind UDP 48732
-		// cleanly on startup without any race.
-		d.Stop()
+		// cleanly on startup without any race (do not mark user as paused).
+		d.stop(false)
 		d.waitRunStopped(4 * time.Second)
 	}
 	err := bridge.SetupHeadless(ctx, installVDD, installService, ffmpegPath)

@@ -219,7 +219,7 @@ func serve(ctx context.Context, options Options, device inputDevice, runCapture 
 		routes.HandleFunc("GET /update", h.getUpdate)
 		routes.HandleFunc("POST /update", h.postUpdate)
 	}
-	if !options.requireInvite && (options.confirmRequests || (options.approvals && !options.restrictedHost)) {
+	if (!options.requireInvite && options.confirmRequests) || (options.approvals && !options.restrictedHost) {
 		routes.HandleFunc("POST /request", h.requestApproval)
 	}
 	if options.approvals && !options.restrictedHost {
