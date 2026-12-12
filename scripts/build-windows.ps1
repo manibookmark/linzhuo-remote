@@ -1,6 +1,6 @@
-﻿param(
+param(
     [ValidatePattern('^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')]
-    [string]$Version = '1.0.7',
+    [string]$Version = '1.0.8',
     [ValidateSet('amd64', '386')]
     [string]$Arch = 'amd64',
     [string]$Output = 'dist/Linzhuo.exe',
