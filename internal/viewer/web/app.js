@@ -1,4 +1,5 @@
 import { timeoutSignal } from "./compat.js";
+import { AndroidTouch } from "./android-touch.js";
 import { connectionProblem, pairingEndpoint, pairingFingerprint, reconnectDevice, waitForIce } from "./connection-status.js";
 import { displayDeviceName, onAliasesChange } from "./aliases.js";
 import { connectDiscoveredDevice, desktopKey, initializeDesktop, rememberOwnerLink, setViewerActive } from "./host.js";
@@ -103,6 +104,7 @@ let lastTrackpadTapAt = 0;
 let cursorPulseTimer = 0;
 const activeTouches = new Map();
 let twoFinger = null;
+let androidTouch = null;
 const stickyModifiers = new Map(); // code -> "once" | "locked"
 const pressedKeys = new Set();
 const mappedKeys = new Map(); // physical DOM code -> sent remote code
@@ -350,6 +352,8 @@ function updateInputHint() {
   }
   if (active?.inputSupported === false) {
     inputHint.textContent = "仅观看";
+  } else if (active?.hostOS === "android" && isMobileTouchUi()) {
+    inputHint.textContent = "轻点、长按或滑动操作对方手机";
   } else if (captured) {
     const key = document.createElement("kbd");
     key.textContent = "F8";
@@ -438,7 +442,7 @@ function renderSessionTabs() {
     homeBtn.type = "button";
     homeBtn.className = "session-tab";
     homeBtn.setAttribute("aria-selected", String(active === null));
-    homeBtn.title = "返回设备列表（可同时连接更多电脑）";
+    homeBtn.title = "返回设备列表（可同时连接更多设备）";
     homeBtn.textContent = "设备";
     homeBtn.addEventListener("click", () => showHome());
     tabFrag.append(homeBtn);
@@ -678,10 +682,10 @@ function activateSession(session) {
     }
   }
   active = session;
-  renderCapabilityHints(session);
   workspace.hidden = true;
   remote.hidden = false;
   document.body.dataset.remote = "true";
+  renderCapabilityHints(session);
 
   loading.hidden = session.hasFrame;
   sessionBar.hidden = false;
@@ -1137,6 +1141,8 @@ function monitorSession(session) {
         endSession(session, message.message, true, false);
       } else if (message.type === "sas-result" && typeof message.message === "string" && active === session) {
         showSwitchToast(message.message, message.ok !== true);
+      } else if (message.type === "uipi-blocked" && active === session && session.hostOS === "windows") {
+        showSwitchToast("Windows 已拦截本次操作，请在被控电脑上确认权限。", true);
       } else if (message.type === "audio-error") {
         audioError(session, message.message);
       } else if (message.type === "mic-error") {
@@ -1161,7 +1167,7 @@ function monitorSession(session) {
         if (active === session) {
           renderQualityHud(session);
         }
-      } else if (message.type === "capabilities" || message.type === "clipboard-result") {
+      } else if (message.type === "capabilities" || message.type === "clipboard-result" || message.type === "clipboard-result-chunk") {
         if (message.type === "capabilities") {
           // Native mobile viewers lack desktop clipboard and file endpoints.
           if (mobileViewer()) {
@@ -1171,6 +1177,8 @@ function monitorSession(session) {
             message.clipboardFiles = false;
             message.mic = false;
           }
+          // Desktop hosts can omit input. A phone must explicitly grant control.
+          if ((message.hostOS ?? session.hostOS) === "android") message.input = message.input === true;
           if (typeof message.input === "boolean") {
             const wasViewOnly = session.inputSupported === false;
             session.inputSupported = message.input;
@@ -1191,6 +1199,16 @@ function monitorSession(session) {
           if (typeof message.hostOS === "string") {
             session.hostOS = message.hostOS;
           }
+          const android = session.hostOS === "android" && message.input === true;
+          const epoch = android && Number.isSafeInteger(message.androidGestureEpoch)
+            && message.androidGestureEpoch > 0 ? message.androidGestureEpoch : 0;
+          if (active === session && (session.androidGestureEpoch || 0) !== epoch) {
+            clearMobileTouches();
+          }
+          session.androidGestureEpoch = epoch;
+          session.androidLandscape = epoch ? message.androidLandscape : undefined;
+          session.androidRecents = android && message.androidRecents === true;
+          if (!epoch) session.remotePinch = false;
           session.liveQualitySupported = message.liveQuality === true;
           session.serviceMode = message.serviceMode === true;
           session.backgroundPauseSupported = message.backgroundPause === true;
@@ -1198,6 +1216,7 @@ function monitorSession(session) {
           session.filesSupported = message.files === true;
           session.fileReceiveSupported = message.fileReceive === true;
           session.clipboardSupported = message.clipboard === true;
+          session.clipboardWriteSupported = message.clipboardWrite === true;
           session.clipboardFilesSupported = message.clipboardFiles === true;
           session.micSupported = message.mic === true;
           syncSessionVisibility();
@@ -1279,9 +1298,9 @@ function deriveName(invite, fallback) {
     return fallback;
   }
   try {
-    return new URL(invite).hostname || "远程电脑";
+    return new URL(invite).hostname || "远程设备";
   } catch {
-    return "远程电脑";
+    return "远程设备";
   }
 }
 
@@ -1435,7 +1454,7 @@ async function connect(invite, preset, meta = {}) {
     }
     if (!response.ok) {
       logClient("connect", `/api/connect failed status=${response.status} err=${result?.error || ""}`, session.name, "error");
-      throw new Error(result.error || "被控电脑拒绝了连接");
+      throw new Error(result.error || "被控设备拒绝了连接");
     }
 
     session.id = result.session;
@@ -1474,11 +1493,11 @@ function send(channel, message) {
   }
 }
 
-function releaseInput() {
+function releaseInput(options) {
   if (captured) {
     releaseChannelInput(active?.control, pressedKeys.size > 0 || pressedButtons.size > 0);
   }
-  clearInputCapture();
+  clearInputCapture(options?.keepTouches === true);
 }
 
 function releaseChannelInput(channel, heldInput) {
@@ -1488,7 +1507,14 @@ function releaseChannelInput(channel, heldInput) {
   }
 }
 
-function clearInputCapture() {
+function clearMobileTouches() {
+  activeTouches.clear();
+  twoFinger = null;
+  androidTouch = null;
+}
+
+function clearInputCapture(keepTouches = false) {
+  if (!keepTouches) clearMobileTouches();
   discardMove();
   releasePointer();
   captured = false;
@@ -1510,7 +1536,10 @@ function canView() {
 }
 
 function canCapture() {
-  return canView() && active.inputSupported !== false;
+  if (!canView() || active.inputSupported === false) return false;
+  // A new orientation can arrive on the control channel before the video.
+  return typeof active.androidLandscape !== "boolean"
+    || active.androidLandscape === (active.video.videoWidth > active.video.videoHeight);
 }
 
 function getPosition(event, clamp = false) {
@@ -1617,12 +1646,24 @@ export function getActiveSessionInfo() {
   return {
     active: true,
     hostOS: active.hostOS || "",
+    androidRecents: active.androidRecents === true,
+    androidGestures: Boolean(active.androidGestureEpoch),
+    remotePinch: active.remotePinch === true,
     serviceMode: active.serviceMode === true,
     inputSupported: !viewOnly,
     clipboardSupported: !viewOnly && active.clipboardSupported === true,
+    clipboardWriteSupported: !viewOnly && active.clipboardWriteSupported === true,
     audioSupported: active.hasFrame === true,
     viewOnly,
   };
+}
+
+export function setRemotePinch(enabled) {
+  if (!active?.androidGestureEpoch || !canCapture()) return false;
+  releaseInput();
+  active.remotePinch = Boolean(enabled);
+  emitSessionChange();
+  return true;
 }
 
 function clampViewportPan(zoom, panX, panY) {
@@ -2060,7 +2101,7 @@ form.addEventListener("submit", async (event) => {
   showManualError();
   let invite = inviteField.value.trim();
   if (!invite.startsWith("lanremote://")) {
-    showManualError("请粘贴被控电脑显示的完整配对链接");
+    showManualError("请粘贴被控设备显示的完整配对链接");
     return;
   }
   const address = manualAddressOptions?.open ? document.querySelector("#pairing-address").value.trim() : "";
@@ -2084,7 +2125,11 @@ form.addEventListener("submit", async (event) => {
   }
 });
 
-new ResizeObserver(sizePicture).observe(screen);
+new ResizeObserver(() => {
+  // Never join samples taken before and after a local rotation or toolbar resize.
+  if (androidTouch) clearMobileTouches();
+  sizePicture();
+}).observe(screen);
 document.addEventListener("visibilitychange", syncSessionVisibility);
 stats?.addEventListener("click", () => {
   telemetryVisible = !telemetryVisible;
@@ -2143,9 +2188,10 @@ function twoFingerMetrics() {
 }
 
 function beginTwoFingerGesture() {
+  androidTouch = null;
   if (dragPointer !== null || trackpadGesture) {
     releaseHeldTouchStickyMods();
-    releaseInput();
+    releaseInput({ keepTouches: true });
   }
   const m = twoFingerMetrics();
   if (!m) return;
@@ -2164,14 +2210,30 @@ function beginTwoFingerGesture() {
   };
 }
 
-function finishMobileTouchPointer(pointerId, cancelled = false) {
+function finishMobileTouchPointer(event, cancelled = false) {
+  const { pointerId } = event;
   if (!activeTouches.has(pointerId)) return false;
   activeTouches.delete(pointerId);
+  if (androidTouch) {
+    if (cancelled) androidTouch.cancelled = true;
+    else androidTouch.move(event, getPosition(event, true));
+    if (!activeTouches.size) {
+      const gesture = androidTouch;
+      androidTouch = null;
+      if (canCapture()) {
+        const message = gesture.finish(active.androidGestureEpoch, event.timeStamp);
+        if (message) send(active.control, message);
+      }
+    }
+    return true;
+  }
   if (twoFinger) {
+    if (cancelled) twoFinger.moved = true;
     if (activeTouches.size === 0) {
       const gesture = twoFinger;
       twoFinger = null;
-      if (!cancelled && !gesture.pinched && !gesture.moved && (performance.now() - gesture.startTime) < 280 && canCapture()) {
+      if (active?.hostOS !== "android" && !cancelled && !gesture.pinched && !gesture.moved
+          && (performance.now() - gesture.startTime) < 280 && canCapture()) {
         const targetPos = pointerStyle === "trackpad" ? trackpadPos : gesture.position;
         if (sendTapButtonAt(2, targetPos) && pointerStyle === "trackpad") {
           pulseVirtualCursor("right");
@@ -2189,9 +2251,27 @@ screen.addEventListener("pointerdown", (event) => {
   }
   const mobileTouch = isMobileTouchUi() && event.pointerType === "touch";
   if (mobileTouch && canView()) {
-    const insideScreen = active?.picture && (active.picture.contains(event.target) || viewportZoom > 1.01 || pointerStyle === "trackpad");
+    const insideScreen = active?.picture && (active.picture.contains(event.target) || viewportZoom > 1.01
+      || pointerStyle === "trackpad" || activeTouches.size > 0);
     if (insideScreen) {
       activeTouches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (active.androidGestureEpoch && !twoFinger) {
+        if (activeTouches.size === 1) {
+          event.preventDefault();
+          const position = getPosition(event);
+          if (event.isPrimary && canCapture() && position) {
+            captureInput();
+            androidTouch = new AndroidTouch(active.androidGestureEpoch, event.timeStamp);
+            androidTouch.down(event, position);
+          }
+          return;
+        }
+        if (androidTouch && active.remotePinch) {
+          event.preventDefault();
+          androidTouch.down(event, getPosition(event));
+          return;
+        }
+      }
       if (activeTouches.size >= 2) {
         event.preventDefault();
         if (!twoFinger) beginTwoFingerGesture();
@@ -2280,6 +2360,10 @@ screen.addEventListener("pointerdown", (event) => {
 window.addEventListener("pointermove", (event) => {
   if (isMobileTouchUi() && event.pointerType === "touch" && activeTouches.has(event.pointerId)) {
     activeTouches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (androidTouch) {
+      androidTouch.move(event, getPosition(event, true));
+      return;
+    }
     if (twoFinger && activeTouches.size >= 2) {
       const m = twoFingerMetrics();
       if (!m) return;
@@ -2300,7 +2384,7 @@ window.addEventListener("pointermove", (event) => {
         twoFinger.moved = true;
         if (viewportZoom > 1.05) {
           panViewportBy(dx, dy);
-        } else if (canCapture() && (dx || dy)) {
+        } else if (active?.hostOS !== "android" && canCapture() && (dx || dy)) {
           captureInput();
           sendWheel(twoFinger.position, -dx * 1.4, -dy * 1.4);
         }
@@ -2386,7 +2470,7 @@ window.addEventListener("pointermove", (event) => {
 
 window.addEventListener("pointerup", (event) => {
   if (isMobileTouchUi() && event.pointerType === "touch") {
-    if (finishMobileTouchPointer(event.pointerId, false)) {
+    if (finishMobileTouchPointer(event)) {
       event.preventDefault();
       return;
     }
@@ -2420,7 +2504,7 @@ window.addEventListener("pointerup", (event) => {
 
 function cancelPointer(event) {
   if (isMobileTouchUi() && event.pointerType === "touch") {
-    finishMobileTouchPointer(event.pointerId, true);
+    finishMobileTouchPointer(event, true);
   }
   if (event.pointerId === dragPointer) {
     releaseHeldTouchStickyMods();
@@ -2431,7 +2515,7 @@ function cancelPointer(event) {
 screen.addEventListener("pointercancel", cancelPointer);
 screen.addEventListener("lostpointercapture", (event) => {
   // A touch target can lose its implicit capture when the screen takes over.
-  if (event.target === screen) cancelPointer(event);
+  if (event.target === screen && !twoFinger) cancelPointer(event);
 });
 for (const type of ["contextmenu", "auxclick"]) {
   screen.addEventListener(type, (event) => {

@@ -34,6 +34,7 @@ def serve(route):
                 active.peer.close = () => {};
                 attachClipboard(active.control, active);
                 readyClipboard(active.control);
+                window.dispatchControl = msg => active.control.dispatchEvent(new MessageEvent("message", {data: JSON.stringify(msg)}));
             };
         """)
 
@@ -51,7 +52,16 @@ class MobileViewerTest(unittest.TestCase):
         self.addCleanup(self.page.close)
         self.page.add_init_script("""
             window.requests = [];
-            window.linzhuoPhoneHost = {nearby: location.search === "?nearby", request: (...args) => requests.push(args)};
+            window.uiCalls = [];
+            window.linzhuoPhoneHost = {
+                nearby: location.search === "?nearby",
+                request: (...args) => requests.push(args),
+                ui: {
+                    keepScreenOn: active => uiCalls.push(["keepScreenOn", active]),
+                    setOrientation: mode => uiCalls.push(["orientation", mode]),
+                    writeClipboard: text => { uiCalls.push(["writeClipboard", text]); return true; },
+                },
+            };
             window.phoneState = detail => dispatchEvent(new CustomEvent("linzhuo-phone-host", {detail}));
         """)
         self.page.route("**/*", serve)
@@ -151,6 +161,143 @@ class MobileViewerTest(unittest.TestCase):
         self.page.locator("#android-type").tap()
         self.assertTrue(self.page.evaluate("linzhuoAndroidBack()"))
         self.assertTrue(self.page.locator("#android-disconnect").is_visible())
+
+    def test_trackpad_virtual_cursor_hover_click_and_middle(self):
+        self.page.evaluate("prepareMobileSession(); announce({hostOS:'windows', input:true, positionedWheel:true})")
+        self.assertTrue(self.page.locator("#virtual-cursor").is_hidden())
+        self.page.locator("#mobile-pointer-style").tap()
+        self.assertEqual(self.page.locator("#mobile-pointer-style").inner_text(), "触控板")
+        self.assertTrue(self.page.locator("#virtual-cursor").is_visible())
+
+        self.page.evaluate("delivered.length = 0")
+        box = self.page.locator(".picture").bounding_box()
+        cx, cy = box["x"] + box["width"] * 0.5, box["y"] + box["height"] * 0.5
+        cdp = self.page.context.new_cdp_session(self.page)
+        # Single-finger slide moves cursor (hover) without clicking
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": cx, "y": cy, "id": 1}]})
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": cx + 36, "y": cy + 18, "id": 1}]})
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        self.page.wait_for_timeout(30)
+        moves = self.page.evaluate("delivered")
+        self.assertTrue(any(e["type"] == "move" for e in moves))
+        self.assertFalse(any(e["type"] == "button" for e in moves))
+
+        # Tap in trackpad mode clicks left button at virtual cursor
+        self.page.evaluate("delivered.length = 0")
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": cx, "y": cy, "id": 2}]})
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        buttons = self.page.evaluate("delivered.filter(e => e.type === 'button')")
+        self.assertEqual([(e["button"], e["down"]) for e in buttons], [(0, True), (0, False)])
+
+        # Middle button click works too
+        self.page.locator('[data-touch-mode="middle"]').tap()
+        self.page.evaluate("delivered.length = 0")
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": cx, "y": cy, "id": 3}]})
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        buttons = self.page.evaluate("delivered.filter(e => e.type === 'button')")
+        self.assertEqual([(e["button"], e["down"]) for e in buttons], [(1, True), (1, False)])
+
+    def test_pinch_zoom_two_finger_scroll_and_right_tap(self):
+        self.page.evaluate("prepareMobileSession(); announce({hostOS:'windows', input:true, positionedWheel:true})")
+        box = self.page.locator(".picture").bounding_box()
+        cx, cy = box["x"] + box["width"] * 0.5, box["y"] + box["height"] * 0.5
+        cdp = self.page.context.new_cdp_session(self.page)
+
+        # Two-finger quick tap sends right click even while in default left mode
+        self.page.evaluate("delivered.length = 0")
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": cx - 20, "y": cy, "id": 1}]})
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": cx - 20, "y": cy, "id": 1}, {"x": cx + 20, "y": cy, "id": 2}]})
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": [{"x": cx + 20, "y": cy, "id": 2}]})
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        buttons = self.page.evaluate("delivered.filter(e => e.type === 'button')")
+        self.assertEqual([(e["button"], e["down"]) for e in buttons[-2:]], [(2, True), (2, False)])
+
+        # Two-finger vertical drag at 1x sends remote wheel scroll
+        self.page.evaluate("delivered.length = 0")
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": cx - 20, "y": cy, "id": 1}, {"x": cx + 20, "y": cy, "id": 2}]})
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": cx - 20, "y": cy - 35, "id": 1}, {"x": cx + 20, "y": cy - 35, "id": 2}]})
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        self.assertTrue(any(e["type"] == "wheel" and e["deltaY"] > 0 for e in self.page.evaluate("delivered")))
+
+        # Pinch spread zooms viewport and shows zoom reset chip
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": cx - 25, "y": cy, "id": 1}, {"x": cx + 25, "y": cy, "id": 2}]})
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": cx - 60, "y": cy, "id": 1}, {"x": cx + 60, "y": cy, "id": 2}]})
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        self.assertTrue(self.page.locator("#mobile-zoom-reset").is_visible())
+        self.page.locator("#mobile-zoom-reset").tap()
+        self.assertTrue(self.page.locator("#mobile-zoom-reset").is_hidden())
+
+    def test_keyboard_drawer_linux_ascii_combos_sas_and_clipboard_pull(self):
+        # Linux host (clipboard=false): keyboard drawer still allows direct ASCII typing & keys
+        self.page.evaluate("prepareMobileSession(); announce({hostOS:'linux', input:true, clipboard:false})")
+        self.page.locator("#mobile-keyboard").tap()
+        self.assertTrue(self.page.locator("#mobile-kbd-drawer").is_visible())
+        self.assertTrue(self.page.locator("#mobile-combo-sas").is_hidden())
+        self.assertTrue(self.page.locator("#mobile-clip-pull").is_hidden())
+
+        self.page.evaluate("delivered.length = 0")
+        self.page.locator("#mobile-live-input").fill("Ab1!")
+        self.page.locator("#mobile-live-send").tap()
+        keys = [(e["code"], e["down"]) for e in self.page.evaluate("delivered") if e["type"] == "key"]
+        self.assertIn(("ShiftLeft", True), keys)
+        self.assertIn(("KeyA", True), keys)
+        self.assertIn(("KeyB", True), keys)
+        self.assertIn(("Digit1", True), keys)
+
+        # Sticky Ctrl + Escape + macOS Cmd label + Windows SAS + reverse clipboard pull
+        self.page.evaluate("delivered.length = 0")
+        self.page.locator('[data-mod="ControlLeft"]').tap()
+        self.page.locator('[data-key="KeyC"]').count()  # verify direct key buttons
+        self.page.locator('[data-key="Escape"]').tap()
+        keys = [(e["code"], e["down"]) for e in self.page.evaluate("delivered") if e["type"] == "key"]
+        self.assertEqual(keys, [("ControlLeft", True), ("Escape", True), ("Escape", False), ("ControlLeft", False)])
+
+        self.page.evaluate("announce({hostOS:'darwin', input:true, clipboard:true})")
+        self.assertEqual(self.page.locator("#mobile-meta-key").inner_text(), "Cmd")
+        self.page.evaluate("delivered.length = 0")
+        self.page.locator('[data-combo="copy"]').tap()
+        keys = [(e["code"], e["down"]) for e in self.page.evaluate("delivered") if e["type"] == "key"]
+        self.assertEqual(keys, [("MetaLeft", True), ("KeyC", True), ("KeyC", False), ("MetaLeft", False)])
+
+        # Windows unattended host: SAS button visible & reverse clipboard read copies to phone
+        self.page.evaluate("announce({hostOS:'windows', serviceMode:true, input:true, clipboard:true})")
+        self.assertTrue(self.page.locator("#mobile-combo-sas").is_visible())
+        self.assertTrue(self.page.locator("#mobile-clip-pull").is_visible())
+        self.page.evaluate("delivered.length = 0")
+        self.page.locator("#mobile-combo-sas").tap()
+        self.assertTrue(any(e["type"] == "sas" for e in self.page.evaluate("delivered")))
+
+        self.page.evaluate("delivered.length = 0; uiCalls.length = 0")
+        self.page.locator("#mobile-clip-pull").tap()
+        req = self.page.evaluate("delivered.find(e => e.type === 'clipboard-read')")
+        self.assertIsNotNone(req)
+        self.page.evaluate("id => window.dispatchControl({type:'clipboard-result', id, text:'验证码 839201'})", req["id"])
+        self.page.wait_for_function("uiCalls.some(c => c[0] === 'writeClipboard' && c[1] === '验证码 839201')")
+        self.assertEqual(self.page.locator("#mobile-live-input").input_value(), "验证码 839201")
+
+        # Back button closes drawer first before disconnecting
+        self.assertTrue(self.page.evaluate("linzhuoAndroidBack()"))
+        self.assertTrue(self.page.locator("#mobile-kbd-drawer").is_hidden())
+        self.assertTrue(self.page.locator("#android-disconnect").is_visible())
+
+    def test_rotate_collapse_and_keep_screen_on(self):
+        self.page.evaluate("uiCalls.length = 0; prepareMobileSession(); announce({hostOS:'windows', input:true})")
+        self.assertIn(["keepScreenOn", True], self.page.evaluate("uiCalls"))
+        self.page.locator("#mobile-rotate").tap()
+        self.assertIn(["orientation", "landscape"], self.page.evaluate("uiCalls"))
+        self.assertEqual(self.page.locator("#mobile-rotate").inner_text(), "竖屏")
+
+        self.page.locator("#mobile-collapse").tap()
+        self.assertTrue(self.page.locator("#mobile-expand").is_visible())
+        self.assertFalse(self.page.locator(".phone-tools").is_visible())
+        self.page.locator("#mobile-expand").tap()
+        self.assertTrue(self.page.locator(".phone-tools").is_visible())
+
+        self.page.locator("#android-disconnect").tap()
+        calls = self.page.evaluate("uiCalls")
+        self.assertEqual(calls[-1][0] in ("keepScreenOn", "orientation"), True)
+        self.assertIn(["keepScreenOn", False], calls)
+        self.assertIn(["orientation", "auto"], calls)
 
 
 if __name__ == "__main__":

@@ -628,7 +628,7 @@ function renderHostNetwork(phase) {
 function render() {
   if (nearbyOnly) {
     const title = status.state === "starting" ? "正在查找附近设备…" : "暂未发现附近设备";
-    renderNearby(title, "请在同一局域网的电脑上打开邻桌并开启被控。也可以粘贴配对链接连接。");
+    renderNearby(title, "请在同一局域网的 Android 手机上开启共享，或在电脑上开启被控。也可以粘贴配对链接连接。");
     return;
   }
   setPairedPeerCount(status.pairedPeerCount);

@@ -317,6 +317,17 @@ body[data-mobile-ui="true"] #remote:not([data-text-input="true"]) #android-type 
   display: none;
 }
 
+body[data-mobile-ui="true"] #remote[data-android-host="true"] .hud-quality-slot,
+body[data-mobile-ui="true"] #remote[data-android-host="true"] #audio-toggle {
+  display: none;
+}
+
+body[data-mobile-ui="true"] #remote[data-android-host="true"] .phone-tools .hud-btn {
+  min-height: 38px;
+  padding-inline: 8px;
+  flex-grow: 1;
+}
+
 /* Keyboard & Hotkey Drawer */
 .mobile-kbd-drawer {
   grid-area: drawer;
