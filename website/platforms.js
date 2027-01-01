@@ -11,7 +11,7 @@ const WINDOWS_VERSION = "2.0.0";
 const MACOS_VERSION = "2.0.0";
 const ANDROID_VERSION = "0.4.1";
 const IOS_VERSION = "0.1.1";
-const ANDROID_APK_URL = "https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.4.1/Linzhuo-android-0.4.1.apk";
+const ANDROID_APK_URL = DOWNLOAD_BASE + "Linzhuo-android-0.4.1.apk";
 const IS_EN = (document.documentElement.lang || "").toLowerCase().startsWith("en");
 
 function syncHeaderScroll() {

@@ -65,7 +65,7 @@ sudo bash ./linzhuo-linux-install.sh
 
 适用于 Android 10（API 29）及以上手机，通用 APK 包含 ARM64 / ARMv7 / x86-64 / x86。系统 WebView 需支持 WebRTC 与 H.264，无需账号或 USB 调试。
 
-- [GitHub 下载 APK（v0.4.1）](https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.4.1/Linzhuo-android-0.4.1.apk) · [SHA-256 校验文件](https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.4.1/Linzhuo-android-0.4.1.apk.sha256)
+- [国内高速下载 APK（v0.4.1）](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-android-0.4.1.apk) · [GitHub 备用下载](https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.4.1/Linzhuo-android-0.4.1.apk) · [SHA-256 校验文件](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-android-0.4.1.apk.sha256)
 - **手机控手机**。两台 Android 手机都升级至 v0.4.1，连入同一 Wi-Fi。被控手机默认仅观看。如需操作，先勾选「允许对方操作这台手机」，按应用内指引启用「邻桌远程操作」无障碍服务，再点「开启共享」并共享整个屏幕。主控手机从「附近设备」发起连接，机主核对设备后确认。
 - **触控与导航**。点按、长按或单指滑动，抬手后执行。底栏的「返回」「桌面」「最近任务」控制对方手机。双指默认缩放本机画面，打开「双指控对方」后即可在对方手机上缩放。
 - **共享权限**。电脑也能从「附近设备」请求观看或操作手机（需手机先开启共享后才会广播）。机主可点「改为仅观看」收回操作权限。持有配对链接的设备可直接连接，请只将链接发给信任的人。停止共享或熄屏后链接失效。

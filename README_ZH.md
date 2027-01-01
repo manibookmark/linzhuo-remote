@@ -45,7 +45,7 @@
 | **Windows 10 / 11** | [联网安装器](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-2.0.0-windows-online-setup.exe) · [x64 绿色版](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-2.0.0-windows-x64.exe) · [x86](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-2.0.0-windows-x86.exe) | 支持 | 支持（锁屏登录、UAC 与虚拟屏） |
 | **macOS 12 及以上** | [通用 DMG](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-2.0.0-macos-universal.dmg) | 支持 | 支持（Apple 芯片与 Intel，内置免驱虚拟屏） |
 | **Linux 与国产系统** | [Ubuntu / Debian 脚本](https://yl.zj-ai.cn/linzhuo/downloads/linzhuo-linux-install.sh) · [DEB / RPM / 便携包](https://yl.zj-ai.cn/linzhuo/) | 浏览器 | 支持 X11 / Wayland，5 种处理器架构 |
-| **Android 10 及以上** | [通用 APK v0.4.1](https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.4.1/Linzhuo-android-0.4.1.apk) | 支持 | 默认仅观看，可授权手机控手机/电脑 |
+| **Android 10 及以上** | [通用 APK v0.4.1](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-android-0.4.1.apk)（[GitHub](https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.4.1/Linzhuo-android-0.4.1.apk)） | 支持 | 默认仅观看，可授权手机控手机/电脑 |
 | **iOS / iPadOS 15+** | [预览版 IPA](https://lz.zj-ai.cn/#ios) | 支持 | 仅主控（亦可 Safari 扫码免装副屏） |
 | **鸿蒙手机** | [华为应用市场邀请测](https://lz.zj-ai.cn/#harmony) | 支持 | 支持授权只读共享画面 |
 
