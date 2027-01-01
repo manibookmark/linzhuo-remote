@@ -29,9 +29,17 @@ public final class NearbyDiscoveryTest {
                 d.id.equals(PIN.toLowerCase(Locale.ROOT)) && d.mac.equals("12:34:56:78:9a:bc"), "desktop announcement");
         check(d.address.equals(IP + ":48731"), "signaling address must come from the datagram source");
         JSONObject wire = new JSONObject(new String(NearbyDiscovery.encode(d), StandardCharsets.UTF_8));
-        check(wire.length() == 5 && wire.getString("protocol").equals("lanremote") && wire.getInt("version") == 1 &&
+        check(wire.length() == 6 && wire.getString("protocol").equals("lanremote") && wire.getInt("version") == 1 &&
                 wire.getString("name").equals(d.name) && wire.getString("fingerprint").equals(d.id) &&
-                wire.getInt("port") == d.port, "only public discovery fields may be advertised");
+                wire.getInt("port") == d.port && wire.getString("os").equals("android"),
+                "only public discovery fields including os may be advertised");
+        NearbyDiscovery.Device versioned = new NearbyDiscovery.Device(d.id, d.name, d.ip, d.port, "", 0, "android", "0.4.1");
+        JSONObject versionedWire = new JSONObject(new String(NearbyDiscovery.encode(versioned), StandardCharsets.UTF_8));
+        check(versionedWire.length() == 7 && versionedWire.getString("os").equals("android") &&
+                versionedWire.getString("appVersion").equals("0.4.1"), "android versioned announcement");
+        NearbyDiscovery.Device decodedAndroid = read(versionedWire.toString(), IP);
+        check(decodedAndroid != null && decodedAndroid.os.equals("android") && decodedAndroid.appVersion.equals("0.4.1"),
+                "android os/version roundtrip");
         check(!d.json().has("fingerprint") && d.json().getString("id").equals(d.id), "UI shape");
         if (args.length == 1 && args[0].equals("emit")) {
             System.out.write(NearbyDiscovery.encode(d));

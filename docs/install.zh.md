@@ -65,13 +65,13 @@ sudo bash ./linzhuo-linux-install.sh
 
 适用于 Android 10（API 29）及以上手机，通用 APK 包含 ARM64 / ARMv7 / x86-64 / x86。系统 WebView 需支持 WebRTC 与 H.264，无需账号或 USB 调试。
 
-- [GitHub 下载 APK（v0.4.0）](https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.4.0/Linzhuo-android-0.4.0.apk) · [SHA-256 校验文件](https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.4.0/Linzhuo-android-0.4.0.apk.sha256)
-- **手机控手机**。两台 Android 手机都升级至 v0.4.0，连入同一 Wi-Fi。被控手机默认仅观看。如需操作，先勾选「允许对方操作这台手机」，启用「邻桌远程操作」无障碍服务，再点「开启共享」并共享整个屏幕。主控手机从「附近设备」发起连接，机主核对设备后确认。
+- [GitHub 下载 APK（v0.4.1）](https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.4.1/Linzhuo-android-0.4.1.apk) · [SHA-256 校验文件](https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.4.1/Linzhuo-android-0.4.1.apk.sha256)
+- **手机控手机**。两台 Android 手机都升级至 v0.4.1，连入同一 Wi-Fi。被控手机默认仅观看。如需操作，先勾选「允许对方操作这台手机」，按应用内指引启用「邻桌远程操作」无障碍服务，再点「开启共享」并共享整个屏幕。主控手机从「附近设备」发起连接，机主核对设备后确认。
 - **触控与导航**。点按、长按或单指滑动，抬手后执行。底栏的「返回」「桌面」「最近任务」控制对方手机。双指默认缩放本机画面，打开「双指控对方」后即可在对方手机上缩放。
-- **共享权限**。电脑也能从「附近设备」请求观看或操作手机。机主可点「改为仅观看」收回操作权限。持有配对链接的设备可直接连接，请只将链接发给信任的人。停止共享或熄屏后链接失效。
-- **手机控电脑**。从「附近设备」选择电脑或粘贴配对链接。支持直触与虚拟触控板模式、双指缩放、扩展快捷按键条、文字输入以及画中画（PiP）悬浮窗；通过附近设备连接后，意外断线时最多自动重试 3 次。
+- **共享权限**。电脑也能从「附近设备」请求观看或操作手机（需手机先开启共享后才会广播）。机主可点「改为仅观看」收回操作权限。持有配对链接的设备可直接连接，请只将链接发给信任的人。停止共享或熄屏后链接失效。
+- **手机控电脑**。从「附近设备」选择电脑或粘贴配对链接。支持直触与虚拟触控板模式、双指缩放与底栏「缩放 / 撑满 / 拖动画面」条、扩展快捷按键条、文字输入、画中画（PiP）悬浮窗及应用内自动检查更新；通过附近设备连接后，意外断线时最多自动重试 3 次。
 - **零安装浏览器直连**。同一局域网内任何手机、平板或笔记本浏览器，亦可直接扫描电脑端二维码或输入 6 位访问码，免安装进入镜像远控或无线扩展副屏。
-- 详细使用说明、权限提示与构建方法见 [Android 使用说明](https://github.com/manibookmark/linzhuo-remote/blob/android-v0.4.0/android/README.md)。
+- 详细使用说明、权限提示与构建方法见 [Android 使用说明](https://github.com/manibookmark/linzhuo-remote/blob/android-v0.4.1/android/README.md)。
 
 ## iOS / iPadOS 与鸿蒙
 

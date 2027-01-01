@@ -2,6 +2,7 @@ package net.linzhuo.android;
 
 import android.app.*;
 import android.content.*;
+import android.content.pm.PackageInfo;
 import android.content.pm.ServiceInfo;
 import android.net.*;
 import android.os.*;
@@ -68,7 +69,11 @@ public final class PhoneShareService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         instance = this;
-        registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF));
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF));
+        }
         getSystemService(NotificationManager.class).createNotificationChannel(
             new NotificationChannel(CHANNEL, "手机屏幕共享", NotificationManager.IMPORTANCE_LOW));
     }
@@ -86,6 +91,8 @@ public final class PhoneShareService extends Service {
             startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
             String ip = localAddress();
             lifecycle.execute(() -> startSharing(grant, ip));
+        } catch (SecurityException denied) {
+            finishShare("系统拦截了屏幕共享前台服务，请在应用信息中确认通知、后台运行或受限设置已放行后重试。");
         } catch (RuntimeException e) { finishShare(e.getMessage()); }
         return START_NOT_STICKY;
     }
@@ -138,7 +145,12 @@ public final class PhoneShareService extends Service {
             int port = Integer.parseInt(host.address().substring(host.address().lastIndexOf(':') + 1));
             main.post(() -> {
                 if (stopped) return;
-                NearbyDiscovery.get(this).advertise(MainActivity.deviceName(this), address, port, host.fingerprint(),
+                String appVersion = "";
+                try {
+                    PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+                    if (info.versionName != null) appVersion = info.versionName;
+                } catch (Exception ignored) { }
+                NearbyDiscovery.get(this).advertise(MainActivity.deviceName(this), address, port, host.fingerprint(), appVersion,
                     () -> finishShare("手机局域网地址已改变，请重新开启共享。"));
                 starting = false;
                 link = invite;

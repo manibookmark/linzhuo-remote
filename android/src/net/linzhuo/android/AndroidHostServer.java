@@ -6,6 +6,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.EOFException;
@@ -20,14 +21,18 @@ import java.net.NetworkInterface;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.Principal;
 import java.security.PrivateKey;
 import java.security.SecureRandom;
+import java.security.Signature;
+import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
+import java.text.SimpleDateFormat;
 import java.util.Base64;
 import java.util.Date;
 import java.util.Enumeration;
@@ -36,6 +41,7 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
@@ -89,38 +95,151 @@ public final class AndroidHostServer implements Closeable {
 
     public static synchronized AndroidHostServer start(String ipv4, Handler handler) throws Exception {
         if (!PeerSignaling.localIPv4(ipv4)) throw new IOException("请选择可用的局域网 IPv4 地址");
-        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
-        store.load(null);
-        if (!clearedPreviousProcess) {
-            // A killed process cannot run close(). Only discard old screen-sharing keys.
-            Enumeration<String> entries = store.aliases();
-            while (entries.hasMoreElements()) {
-                String entry = entries.nextElement();
-                if (entry.startsWith(KEY_PREFIX)) store.deleteEntry(entry);
-            }
-            clearedPreviousProcess = true;
-        }
-        String alias = KEY_PREFIX + UUID.randomUUID();
         try {
-            long now = System.currentTimeMillis();
-            KeyPairGenerator keys = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore");
-            keys.initialize(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN | KeyProperties.PURPOSE_VERIFY)
-                    .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
-                    // Conscrypt signs its already-hashed TLS transcript with NONEwithECDSA.
-                    // SHA-256 is also needed to create the self-signed leaf certificate.
-                    .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
-                    .setCertificateSubject(new X500Principal("CN=Linzhuo"))
-                    .setCertificateSerialNumber(new BigInteger(128, RANDOM).add(BigInteger.ONE))
-                    .setCertificateNotBefore(new Date(now - TimeUnit.HOURS.toMillis(1)))
-                    .setCertificateNotAfter(new Date(now + TimeUnit.DAYS.toMillis(365)))
-                    .build());
-            PrivateKey privateKey = keys.generateKeyPair().getPrivate();
-            X509Certificate certificate = (X509Certificate) store.getCertificate(alias);
-            return new AndroidHostServer(ipv4, handler, privateKey, certificate, alias);
-        } catch (Exception failure) {
-            store.deleteEntry(alias);
-            throw failure;
+            KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+            store.load(null);
+            if (!clearedPreviousProcess) {
+                // A killed process cannot run close(). Only discard old screen-sharing keys.
+                Enumeration<String> entries = store.aliases();
+                while (entries.hasMoreElements()) {
+                    String entry = entries.nextElement();
+                    if (entry.startsWith(KEY_PREFIX)) store.deleteEntry(entry);
+                }
+                clearedPreviousProcess = true;
+            }
+            String alias = KEY_PREFIX + UUID.randomUUID();
+            try {
+                long now = System.currentTimeMillis();
+                KeyPairGenerator keys = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore");
+                keys.initialize(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN | KeyProperties.PURPOSE_VERIFY)
+                        .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
+                        // Conscrypt signs its already-hashed TLS transcript with NONEwithECDSA.
+                        // SHA-256 is also needed to create the self-signed leaf certificate.
+                        .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
+                        .setCertificateSubject(new X500Principal("CN=Linzhuo"))
+                        .setCertificateSerialNumber(new BigInteger(128, RANDOM).add(BigInteger.ONE))
+                        .setCertificateNotBefore(new Date(now - TimeUnit.HOURS.toMillis(1)))
+                        .setCertificateNotAfter(new Date(now + TimeUnit.DAYS.toMillis(365)))
+                        .build());
+                PrivateKey privateKey = keys.generateKeyPair().getPrivate();
+                X509Certificate certificate = (X509Certificate) store.getCertificate(alias);
+                if (privateKey != null && certificate != null) {
+                    return new AndroidHostServer(ipv4, handler, privateKey, certificate, alias);
+                }
+                store.deleteEntry(alias);
+            } catch (Exception failure) {
+                try { store.deleteEntry(alias); } catch (Exception ignored) { }
+            }
+        } catch (Exception ignored) {
+            // Some budget OEM Keymaster/TEE implementations reject DIGEST_NONE EC keys.
+            // Fall back to an ephemeral in-memory EC P-256 keypair for this single share session.
         }
+        EphemeralIdentity fallback = generateInMemoryIdentity();
+        return new AndroidHostServer(ipv4, handler, fallback.privateKey, fallback.certificate, null);
+    }
+
+    static final class EphemeralIdentity {
+        final PrivateKey privateKey;
+        final X509Certificate certificate;
+        EphemeralIdentity(PrivateKey privateKey, X509Certificate certificate) {
+            this.privateKey = privateKey;
+            this.certificate = certificate;
+        }
+    }
+
+    /** Generates an ephemeral in-memory EC P-256 keypair and DER X.509 v3 self-signed certificate. */
+    static EphemeralIdentity generateInMemoryIdentity() throws Exception {
+        KeyPairGenerator gen = KeyPairGenerator.getInstance("EC");
+        gen.initialize(new ECGenParameterSpec("secp256r1"), RANDOM);
+        KeyPair pair = gen.generateKeyPair();
+        long now = System.currentTimeMillis();
+        Date notBefore = new Date(now - TimeUnit.HOURS.toMillis(1));
+        Date notAfter = new Date(now + TimeUnit.DAYS.toMillis(365));
+        BigInteger serial = new BigInteger(127, RANDOM).add(BigInteger.ONE);
+
+        byte[] ecdsaSha256Alg = derSeq(derOid(new int[]{1, 2, 840, 10045, 4, 3, 2}));
+        byte[] cnLinzhuo = derSeq(derSet(derSeq(
+                derOid(new int[]{2, 5, 4, 3}),
+                derUtf8("Linzhuo"))));
+        byte[] validity = derSeq(derTime(notBefore), derTime(notAfter));
+        byte[] version = derExplicit(0, derInteger(BigInteger.valueOf(2)));
+        byte[] tbs = derSeq(
+                version,
+                derInteger(serial),
+                ecdsaSha256Alg,
+                cnLinzhuo,
+                validity,
+                cnLinzhuo,
+                pair.getPublic().getEncoded());
+
+        Signature signer = Signature.getInstance("SHA256withECDSA");
+        signer.initSign(pair.getPrivate(), RANDOM);
+        signer.update(tbs);
+        byte[] sigBytes = signer.sign();
+
+        byte[] certDer = derSeq(tbs, ecdsaSha256Alg, derBitString(sigBytes));
+        X509Certificate cert = (X509Certificate) CertificateFactory.getInstance("X.509")
+                .generateCertificate(new ByteArrayInputStream(certDer));
+        return new EphemeralIdentity(pair.getPrivate(), cert);
+    }
+
+    private static byte[] derTag(int tag, byte[] content) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(content.length + 6);
+        out.write(tag);
+        int len = content.length;
+        if (len < 128) {
+            out.write(len);
+        } else if (len < 256) {
+            out.write(0x81);
+            out.write(len);
+        } else {
+            out.write(0x82);
+            out.write((len >> 8) & 0xff);
+            out.write(len & 0xff);
+        }
+        out.write(content, 0, len);
+        return out.toByteArray();
+    }
+
+    private static byte[] derConcat(byte[]... parts) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (byte[] p : parts) out.write(p, 0, p.length);
+        return out.toByteArray();
+    }
+
+    private static byte[] derSeq(byte[]... parts) { return derTag(0x30, derConcat(parts)); }
+    private static byte[] derSet(byte[]... parts) { return derTag(0x31, derConcat(parts)); }
+    private static byte[] derExplicit(int tagNo, byte[] inner) { return derTag(0xa0 | tagNo, inner); }
+    private static byte[] derInteger(BigInteger value) { return derTag(0x02, value.toByteArray()); }
+    private static byte[] derUtf8(String value) { return derTag(0x0c, value.getBytes(StandardCharsets.UTF_8)); }
+
+    private static byte[] derBitString(byte[] data) {
+        byte[] content = new byte[data.length + 1];
+        content[0] = 0;
+        System.arraycopy(data, 0, content, 1, data.length);
+        return derTag(0x03, content);
+    }
+
+    private static byte[] derOid(int[] arcs) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(arcs[0] * 40 + arcs[1]);
+        for (int i = 2; i < arcs.length; i++) {
+            int v = arcs[i];
+            byte[] buf = new byte[5];
+            int pos = 4;
+            buf[pos] = (byte) (v & 0x7f);
+            while ((v >>>= 7) != 0) {
+                buf[--pos] = (byte) ((v & 0x7f) | 0x80);
+            }
+            out.write(buf, pos, 5 - pos);
+        }
+        return derTag(0x06, out.toByteArray());
+    }
+
+    private static byte[] derTime(Date date) {
+        SimpleDateFormat fmt = new SimpleDateFormat("yyMMddHHmmss'Z'", Locale.US);
+        fmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return derTag(0x17, fmt.format(date).getBytes(StandardCharsets.US_ASCII));
     }
 
     AndroidHostServer(String ip, Handler handler, PrivateKey privateKey, X509Certificate certificate, String alias) throws Exception {

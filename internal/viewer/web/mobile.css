@@ -271,6 +271,7 @@ body[data-mobile-ui="true"] .mobile-disconnect-btn {
 body[data-mobile-ui="true"] #remote[data-collapsed="true"] #remote-hud,
 body[data-mobile-ui="true"] #remote[data-collapsed="true"] .phone-tools,
 body[data-mobile-ui="true"] #remote[data-collapsed="true"] .phone-quick-keys,
+body[data-mobile-ui="true"] #remote[data-collapsed="true"] .phone-zoom-bar,
 body[data-mobile-ui="true"] #remote[data-collapsed="true"] .mobile-kbd-drawer {
   display: none;
 }
@@ -382,7 +383,7 @@ body[data-mobile-ui="true"] .phone-view-only {
   padding: 6px 10px;
 }
 
-body[data-mobile-ui="true"] #remote[data-view-only="true"] .phone-tools button,
+body[data-mobile-ui="true"] #remote[data-view-only="true"] .phone-tools button:not(.phone-zoom-toggle),
 body[data-mobile-ui="true"] #remote[data-view-only="true"] .phone-mode-switch,
 body[data-mobile-ui="true"] #remote[data-view-only="true"] .phone-direct-modes,
 body[data-mobile-ui="true"] #remote[data-view-only="true"] .phone-quick-keys,

@@ -171,6 +171,9 @@ export function initMobileRemoteControls(options = {}) {
   if (touchpad?.quickKeysBar) {
     remote.append(touchpad.quickKeysBar);
   }
+  if (touchpad?.zoomBar) {
+    remote.append(touchpad.zoomBar);
+  }
   remote.append(drawer);
 
   // Bottom Control Toolbar
@@ -224,6 +227,7 @@ export function initMobileRemoteControls(options = {}) {
   let pointerBtn = null;
   if (touchpad) {
     toolbar.append(touchpad.modeSwitch, touchpad.directGroup, touchpad.quickKeysToggle);
+    if (touchpad.zoomToggle) toolbar.append(touchpad.zoomToggle);
   } else {
     const modes = [
       ["left", "左键"],
@@ -526,6 +530,9 @@ export function initMobileRemoteControls(options = {}) {
     if (drawerOpen && touchpad?.getQuickKeysOpen?.()) {
       touchpad.setQuickKeysOpen(false);
     }
+    if (drawerOpen && touchpad?.getZoomBarOpen?.()) {
+      touchpad.setZoomBarOpen(false);
+    }
     drawer.hidden = !drawerOpen;
     kbdBtn.setAttribute("aria-expanded", String(drawerOpen));
     kbdBtn.setAttribute("aria-pressed", String(drawerOpen));
@@ -543,6 +550,7 @@ export function initMobileRemoteControls(options = {}) {
     if (collapsed) {
       if (drawerOpen) setDrawerOpen(false);
       if (touchpad?.getQuickKeysOpen?.()) touchpad.setQuickKeysOpen(false);
+      if (touchpad?.getZoomBarOpen?.()) touchpad.setZoomBarOpen(false);
     }
     notifyBackState();
   }
@@ -625,6 +633,7 @@ export function initMobileRemoteControls(options = {}) {
     if (!active) {
       if (drawerOpen) setDrawerOpen(false);
       if (touchpad?.getQuickKeysOpen?.()) touchpad.setQuickKeysOpen(false);
+      if (touchpad?.getZoomBarOpen?.()) touchpad.setZoomBarOpen(false);
       if (collapsed) setCollapsed(false);
       if (dialog.open) closeTextDialog();
       if (orientationOverridden && typeof onSetOrientation === "function") {
@@ -656,6 +665,7 @@ export function initMobileRemoteControls(options = {}) {
       dialog.open ||
       drawerOpen ||
       touchpad?.getQuickKeysOpen?.() ||
+      touchpad?.getZoomBarOpen?.() ||
       (qualityPopover && !qualityPopover.hidden) ||
       !remote.hidden
     );
@@ -669,6 +679,7 @@ export function initMobileRemoteControls(options = {}) {
 
   function handleBack() {
     const quickKeysOpen = Boolean(touchpad?.getQuickKeysOpen?.());
+    const zoomBarOpen = Boolean(touchpad?.getZoomBarOpen?.());
     const qualityPopoverOpen = Boolean(qualityPopover && !qualityPopover.hidden);
     const zoom = touchpad ? touchpad.getZoom() : 1;
     const action = touchpad?.resolveBackAction
@@ -676,6 +687,7 @@ export function initMobileRemoteControls(options = {}) {
           dialogOpen: dialog.open,
           drawerOpen,
           quickKeysOpen,
+          zoomBarOpen,
           qualityPopoverOpen,
           collapsed: collapsed && !remote.hidden,
           zoom,
@@ -696,6 +708,11 @@ export function initMobileRemoteControls(options = {}) {
     }
     if (action === "close-quick-keys") {
       touchpad?.setQuickKeysOpen?.(false);
+      notifyBackState();
+      return true;
+    }
+    if (action === "close-zoom-bar") {
+      touchpad?.setZoomBarOpen?.(false);
       notifyBackState();
       return true;
     }
@@ -721,6 +738,7 @@ export function initMobileRemoteControls(options = {}) {
       if (dialog.open) closeTextDialog();
       if (drawerOpen) setDrawerOpen(false);
       if (touchpad?.getQuickKeysOpen?.()) touchpad.setQuickKeysOpen(false);
+      if (touchpad?.getZoomBarOpen?.()) touchpad.setZoomBarOpen(false);
     }
     touchpad?.setPipActive?.(pipActive);
   }

@@ -34,6 +34,135 @@ body[data-platform="android"][data-remote="true"] {
 #phone-state { margin-top: 10px; overflow-wrap: anywhere; color: var(--muted); }
 #phone-link-warning { margin-top: 8px; }
 
+/* Built-in permission & compatibility guidance */
+.phone-guide {
+  margin: 6px 0 12px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  font-size: 13px;
+  line-height: 1.55;
+}
+.phone-guide-title {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+.phone-guide-lead {
+  margin: 0 0 6px;
+  color: var(--muted);
+}
+.phone-guide-steps {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  color: var(--ink);
+}
+
+.phone-help-tips {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.phone-help-tips summary {
+  padding: 6px 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+}
+.phone-help-body {
+  padding: 4px 0 2px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.phone-help-body ul {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  display: grid;
+  gap: 5px;
+}
+.phone-help-body strong {
+  color: var(--ink);
+}
+
+/* In-app update banner & version footer */
+.phone-update-banner {
+  width: 100%;
+  max-width: 540px;
+  margin: 0 auto 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: color-mix(in srgb, var(--accent) 9%, var(--panel));
+  display: grid;
+  gap: 6px;
+}
+.phone-update-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.phone-update-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent-text);
+}
+.phone-update-message {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+.phone-update-notes {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  white-space: pre-line;
+  max-height: 120px;
+  overflow-y: auto;
+}
+.phone-update-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.phone-update-progress-wrap progress {
+  flex: 1;
+  height: 8px;
+}
+.phone-update-progress-wrap span {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.phone-app-footer {
+  margin-top: 14px;
+  padding: 8px 4px 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.phone-update-foot-status {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 #screen-stage {
   transform-origin: center center;
   will-change: transform;
@@ -95,8 +224,9 @@ body[data-platform="android"][data-remote="true"] {
   color: #fff;
 }
 
-/* Collapsible horizontally scrollable quick-key strip */
-.phone-quick-keys {
+/* Collapsible horizontally scrollable quick-key strip & zoom bar */
+.phone-quick-keys,
+.phone-zoom-bar {
   grid-area: quickkeys;
   display: flex;
   align-items: center;
@@ -111,7 +241,27 @@ body[data-platform="android"][data-remote="true"] {
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
 }
-.phone-quick-keys::-webkit-scrollbar { display: none; }
+.phone-quick-keys::-webkit-scrollbar,
+.phone-zoom-bar::-webkit-scrollbar { display: none; }
+.phone-zoom-level {
+  min-width: 52px;
+  font-variant-numeric: tabular-nums;
+}
+.phone-zoom-hint {
+  font-size: 12px;
+  color: #9fb0c9;
+  white-space: nowrap;
+  padding-inline: 4px;
+}
+.phone-qkey[aria-pressed="true"] {
+  background: #0a84ff;
+  border-color: #0a84ff;
+  color: #fff;
+}
+.phone-qkey:disabled {
+  opacity: 0.42;
+  pointer-events: none;
+}
 .phone-qkey {
   min-height: 34px;
   min-width: 40px;
@@ -156,7 +306,8 @@ body[data-platform="android"][data-remote="true"] {
 }
 
 @media (min-width: 560px) and (orientation: landscape) {
-  .phone-quick-keys {
+  .phone-quick-keys,
+  .phone-zoom-bar {
     padding-bottom: max(6px, env(safe-area-inset-bottom));
   }
 }
@@ -171,6 +322,7 @@ body[data-platform="android"][data-pip="true"] #remote {
 body[data-platform="android"][data-pip="true"] #remote-hud,
 body[data-platform="android"][data-pip="true"] .phone-tools,
 body[data-platform="android"][data-pip="true"] .phone-quick-keys,
+body[data-platform="android"][data-pip="true"] .phone-zoom-bar,
 body[data-platform="android"][data-pip="true"] .mobile-kbd-drawer,
 body[data-platform="android"][data-pip="true"] .phone-zoom-chip,
 body[data-platform="android"][data-pip="true"] .mobile-expand-btn,

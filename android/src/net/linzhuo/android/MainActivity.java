@@ -30,6 +30,8 @@ public final class MainActivity extends Activity {
     private boolean checkingProxy;
     private final Map<Integer, NearbyClient> nearbyRequests = new HashMap<>();
     private NearbyDiscovery nearby;
+    private AndroidUpdater updater;
+    private boolean autoUpdateChecked;
     private FrameLayout rootLayout;
     private WebView view;
     private WebMessagePort port;
@@ -43,6 +45,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         nearby = NearbyDiscovery.get(this);
+        updater = new AndroidUpdater(this, MainActivity.class);
         if (saved != null) {
             requesting = saved.getBoolean("requesting");
             allowInput = saved.getBoolean("allowInput");
@@ -93,7 +96,12 @@ public final class MainActivity extends Activity {
                 });
                 v.postWebMessage(new WebMessage("linzhuo-native", new WebMessagePort[]{pair[1]}), Uri.parse(ORIGIN));
                 sendHostState();
+                sendUpdateState(updater.snapshot());
                 sendPipMode(isInPictureInPictureMode());
+                if (!autoUpdateChecked) {
+                    autoUpdateChecked = true;
+                    updater.check(false);
+                }
             }
         });
         view.loadUrl(PAGE);
@@ -152,6 +160,10 @@ public final class MainActivity extends Activity {
             }
             if (req.has("action")) {
                 hostAction(req.getString("action"), req.optBoolean("allowInput"), req.optString("requestId"));
+                return;
+            }
+            if (req.has("update")) {
+                updateAction(req.getString("update"), req.optString("url"));
                 return;
             }
             if (req.has("ui")) {
@@ -320,6 +332,10 @@ public final class MainActivity extends Activity {
                 case "accessibility":
                     startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
                     break;
+                case "appSettings":
+                    startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", getPackageName(), null)));
+                    break;
                 case "copy":
                     String invite = PhoneShareService.invite();
                     if (!invite.isEmpty()) {
@@ -340,12 +356,75 @@ public final class MainActivity extends Activity {
         sendHostState();
     }
 
+    private void updateAction(String action, String url) {
+        try {
+            switch (action) {
+                case "status":
+                    sendUpdateState(updater.snapshot());
+                    break;
+                case "check":
+                    updater.check(true);
+                    break;
+                case "download":
+                case "install":
+                    updater.startDownloadAndInstall();
+                    break;
+                case "cancel":
+                    updater.cancel();
+                    break;
+                case "installPermission":
+                    startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.fromParts("package", getPackageName(), null)));
+                    break;
+                case "openPage": {
+                    String target = (url != null && (url.startsWith("https://lz.zj-ai.cn/")
+                            || url.startsWith("https://github.com/manibookmark/linzhuo-remote/")))
+                            ? url : AndroidUpdater.OFFICIAL_PAGE_URL;
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(target)));
+                    break;
+                }
+            }
+        } catch (RuntimeException err) {
+            updater.onInstallLaunchFailed(err);
+        }
+    }
+
     private void requestCapture() {
         MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
-        Intent prompt = Build.VERSION.SDK_INT >= 34
-            ? manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-            : manager.createScreenCaptureIntent();
+        if (manager == null) {
+            requesting = false;
+            syncPipParams();
+            notice = "当前系统不支持屏幕录制共享接口。";
+            sendHostState();
+            return;
+        }
+        Intent prompt = null;
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                prompt = manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay());
+            } catch (RuntimeException ignored) {
+                // Fall back to the standard prompt on OEM ROMs that reject MediaProjectionConfig.
+            }
+        }
+        if (prompt == null) {
+            prompt = manager.createScreenCaptureIntent();
+        }
         startActivityForResult(prompt, CAPTURE);
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (updater != null) {
+            Intent confirm = updater.handleInstallIntent(intent);
+            if (confirm != null) {
+                try {
+                    startActivity(confirm);
+                } catch (RuntimeException err) {
+                    updater.onInstallLaunchFailed(err);
+                }
+            }
+        }
     }
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
@@ -431,8 +510,22 @@ public final class MainActivity extends Activity {
     private void sendHostState() {
         if (port == null) return;
         JSONObject state = PhoneShareService.state(requesting, notice);
+        try {
+            state.put("sdkInt", Build.VERSION.SDK_INT);
+            state.put("androidRelease", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
+            state.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
+            state.put("brand", Build.BRAND == null ? "" : Build.BRAND);
+            state.put("model", Build.MODEL == null ? "" : Build.MODEL);
+            state.put("appVersion", updater == null ? "" : updater.currentVersion());
+            state.put("appVersionCode", updater == null ? 0 : updater.currentVersionCode());
+        } catch (JSONException ignored) { }
         port.postMessage(new WebMessage(json("host", state).toString()));
         notice = "";
+    }
+
+    private void sendUpdateState(JSONObject state) {
+        if (port == null || state == null) return;
+        port.postMessage(new WebMessage(json("update", state).toString()));
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
@@ -448,6 +541,10 @@ public final class MainActivity extends Activity {
         enteringPip = false;
         nearby.setListener(refresh);
         PhoneShareService.listener = refresh;
+        if (updater != null) {
+            updater.setListener(this::sendUpdateState);
+            updater.retryInstallIfReady();
+        }
         view.onResume();
         sendHostState();
         sendPipMode(isInPictureInPictureMode());
@@ -456,6 +553,7 @@ public final class MainActivity extends Activity {
     @Override protected void onPause() {
         nearby.setListener(null);
         if (PhoneShareService.listener == refresh) PhoneShareService.listener = null;
+        if (updater != null) updater.setListener(null);
         // Keep WebView rendering active while visible in Picture-in-Picture;
         // playback pauses in onStop() once the PiP window is dismissed or hidden.
         if (!isInPictureInPictureMode() && !enteringPip) {
@@ -475,6 +573,10 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         cancelNearbyRequests();
         if (PhoneShareService.listener == refresh) PhoneShareService.listener = null;
+        if (updater != null) {
+            updater.setListener(null);
+            updater.shutdown();
+        }
         if (port != null) port.close();
         port = null;
         signals.shutdown();

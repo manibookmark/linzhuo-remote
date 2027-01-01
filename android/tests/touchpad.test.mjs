@@ -9,12 +9,14 @@ import {
   applyPinchZoom,
   clampViewportTransform,
   classifyTwoFingerGesture,
+  computeFillZoom,
   computeTouchpadGain,
   createTouchGestureController,
   cursorToScreenPoint,
   followCursorInViewport,
   formatZoomChipLabel,
   getQuickKeys,
+  nextZoomStep,
   panViewport,
   resolveAndroidBackAction,
   stepTouchpadCursor,
@@ -531,4 +533,69 @@ test("Android host mode passes 1-finger and remote-pinch through, while local 2-
   // When remotePinch is ON, 2-finger touch passes straight through to AndroidTouch.
   remotePinch = true;
   assert.equal(controller.handleTouchStart([{ clientX: 140, clientY: 320 }, { clientX: 220, clientY: 320 }]), false);
+});
+
+test("asymmetric pinch escalates out of scroll lock, and explicit zoom/fill/pan controls work", () => {
+  // Even if initial movement tripped scroll first, strong finger spread switches to pinch.
+  assert.equal(
+    classifyTwoFingerGesture({
+      twoMode: "scroll",
+      distDelta: 28,
+      totalRatio: 1.32,
+      midMove: 20,
+      canControl: true,
+      inputMode: "touchpad",
+      zoom: 1,
+    }),
+    "pinch",
+  );
+  // Pure parallel scroll stays scroll.
+  assert.equal(
+    classifyTwoFingerGesture({
+      twoMode: "scroll",
+      distDelta: 4,
+      totalRatio: 1.03,
+      midMove: 40,
+      canControl: true,
+      inputMode: "touchpad",
+      zoom: 1,
+    }),
+    "scroll",
+  );
+
+  // Fill zoom and zoom steps.
+  const landscapeBounds = { stageWidth: 800, stageHeight: 360, contentWidth: 640, contentHeight: 360 };
+  assert.equal(computeFillZoom(landscapeBounds), 1.25);
+  assert.equal(nextZoomStep(1, 1), 1.5);
+  assert.equal(nextZoomStep(1.5, 1), 2);
+  assert.equal(nextZoomStep(2, -1), 1.5);
+  assert.equal(nextZoomStep(1.05, -1), 1);
+
+  const f = makeControllerFixture({ bounds: landscapeBounds });
+  // Programmatic toggleFillZoom fills the 20:9 screen cleanly, then toggles back to 1x.
+  f.controller.toggleFillZoom();
+  assert.ok(Math.abs(f.controller.getState().viewport.zoom - 1.25) < 1e-6);
+  f.controller.toggleFillZoom();
+  assert.equal(f.controller.getState().viewport.zoom, 1);
+
+  // Explicit zoom + 1-finger panMode pans zoomed viewport without sending remote mouse input.
+  f.controller.setZoom(2);
+  assert.equal(f.controller.getState().viewport.zoom, 2);
+  assert.equal(f.controller.setPanMode(true), true);
+  f.events.length = 0;
+  assert.equal(f.controller.handleTouchStart([{ clientX: 400, clientY: 180 }]), true);
+  f.controller.handleTouchMove([{ clientX: 460, clientY: 210 }]);
+  f.controller.handleTouchEnd([]);
+  assert.equal(f.events.length, 0);
+  assert.ok(f.controller.getState().viewport.panX > 0);
+
+  // Resetting zoom clears panMode automatically.
+  f.controller.resetZoom();
+  assert.equal(f.controller.getState().panMode, false);
+
+  // Back hierarchy closes zoom bar before resetting zoom.
+  assert.equal(
+    resolveAndroidBackAction({ dialogOpen: false, quickKeysOpen: false, zoomBarOpen: true, zoom: 2 }),
+    "close-zoom-bar",
+  );
 });

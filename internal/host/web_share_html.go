@@ -1529,11 +1529,13 @@ html,body{margin:0;padding:0;width:100vw;width:100dvw;height:100vh;height:100dvh
       touchState.maxDistDelta = Math.max(touchState.maxDistDelta, distDelta);
 
       if (touchState.twoMode === "undecided") {
-        if (distDelta > 16 || Math.abs(totalRatio - 1) > 0.14) {
+        if (distDelta > 12 || Math.abs(totalRatio - 1) > 0.08) {
           touchState.twoMode = "pinch";
-        } else if (midMove > 12) {
+        } else if (midMove > 14) {
           touchState.twoMode = inputActive() ? "scroll" : "pinch";
         }
+      } else if (touchState.twoMode === "scroll" && distDelta >= 24 && (distDelta >= midMove * 0.85 || Math.abs(totalRatio - 1) >= 0.16)) {
+        touchState.twoMode = "pinch";
       }
 
       if (touchState.twoMode === "pinch") {

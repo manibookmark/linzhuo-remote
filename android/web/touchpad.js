@@ -1,6 +1,7 @@
 export const MIN_ZOOM = 1;
 export const MAX_ZOOM = 4;
 export const ZOOM_ACTIVE_THRESHOLD = 1.05;
+export const ZOOM_STEPS = Object.freeze([1, 1.5, 2, 2.5, 3, 4]);
 
 export const TOUCHPAD_TAP_MAX_MS = 280;
 export const TOUCHPAD_MOVE_SLOP_PX = 6;
@@ -8,9 +9,11 @@ export const TOUCHPAD_DOUBLE_TAP_WINDOW_MS = 210;
 export const TOUCHPAD_DOUBLE_TAP_HOLD_MS = 180;
 
 export const TWO_FINGER_TAP_MAX_MS = 280;
-export const TWO_FINGER_PINCH_DIST_PX = 16;
-export const TWO_FINGER_PINCH_RATIO_DELTA = 0.14;
-export const TWO_FINGER_SCROLL_MOVE_PX = 12;
+export const TWO_FINGER_PINCH_DIST_PX = 12;
+export const TWO_FINGER_PINCH_RATIO_DELTA = 0.08;
+export const TWO_FINGER_SCROLL_MOVE_PX = 14;
+export const TWO_FINGER_PINCH_OVERRIDE_DIST_PX = 24;
+export const TWO_FINGER_PINCH_OVERRIDE_RATIO_DELTA = 0.16;
 export const TWO_FINGER_SCROLL_GAIN = 2.0;
 
 export const QUICK_KEYS = Object.freeze([
@@ -172,6 +175,28 @@ export function cursorToScreenPoint(cursor, state, bounds = {}) {
   };
 }
 
+export function computeFillZoom(bounds = {}) {
+  const stageW = Number.isFinite(bounds.stageWidth) && bounds.stageWidth > 0 ? bounds.stageWidth : 1;
+  const stageH = Number.isFinite(bounds.stageHeight) && bounds.stageHeight > 0 ? bounds.stageHeight : 1;
+  const contentW = Number.isFinite(bounds.contentWidth) && bounds.contentWidth > 0 ? bounds.contentWidth : stageW;
+  const contentH = Number.isFinite(bounds.contentHeight) && bounds.contentHeight > 0 ? bounds.contentHeight : stageH;
+  return clamp(Math.max(stageW / contentW, stageH / contentH), MIN_ZOOM, MAX_ZOOM);
+}
+
+export function nextZoomStep(currentZoom, direction = 1) {
+  const cur = clamp(Number.isFinite(currentZoom) ? currentZoom : MIN_ZOOM, MIN_ZOOM, MAX_ZOOM);
+  if (direction > 0) {
+    for (const step of ZOOM_STEPS) {
+      if (step > cur + 0.08) return step;
+    }
+    return MAX_ZOOM;
+  }
+  for (let i = ZOOM_STEPS.length - 1; i >= 0; i--) {
+    if (ZOOM_STEPS[i] < cur - 0.08) return ZOOM_STEPS[i];
+  }
+  return MIN_ZOOM;
+}
+
 export function classifyTwoFingerGesture({
   twoMode = "undecided",
   distDelta = 0,
@@ -182,10 +207,18 @@ export function classifyTwoFingerGesture({
   zoom = 1,
   androidHost = false,
 } = {}) {
-  if (twoMode === "pinch" || twoMode === "scroll") {
-    return twoMode;
+  if (twoMode === "pinch") {
+    return "pinch";
   }
-  if (distDelta > TWO_FINGER_PINCH_DIST_PX || Math.abs(totalRatio - 1) > TWO_FINGER_PINCH_RATIO_DELTA) {
+  const ratioDelta = Math.abs(totalRatio - 1);
+  if (twoMode === "scroll") {
+    if (distDelta >= TWO_FINGER_PINCH_OVERRIDE_DIST_PX
+        && (distDelta >= midMove * 0.85 || ratioDelta >= TWO_FINGER_PINCH_OVERRIDE_RATIO_DELTA)) {
+      return "pinch";
+    }
+    return "scroll";
+  }
+  if (distDelta > TWO_FINGER_PINCH_DIST_PX || ratioDelta > TWO_FINGER_PINCH_RATIO_DELTA) {
     return "pinch";
   }
   if (midMove > TWO_FINGER_SCROLL_MOVE_PX) {
@@ -204,6 +237,7 @@ export function resolveAndroidBackAction({
   dialogOpen = false,
   drawerOpen = false,
   quickKeysOpen = false,
+  zoomBarOpen = false,
   qualityPopoverOpen = false,
   collapsed = false,
   zoom = 1,
@@ -211,6 +245,7 @@ export function resolveAndroidBackAction({
   if (dialogOpen) return "close-dialog";
   if (drawerOpen) return "close-drawer";
   if (quickKeysOpen) return "close-quick-keys";
+  if (zoomBarOpen) return "close-zoom-bar";
   if (qualityPopoverOpen) return "close-quality";
   if (collapsed) return "expand-toolbar";
   if (Number.isFinite(zoom) && zoom > ZOOM_ACTIVE_THRESHOLD) return "reset-zoom";
@@ -242,6 +277,7 @@ export function createTouchGestureController({
   let gesture = null;
   let pendingTapTimer = 0;
   let dragging = false;
+  let panMode = false;
 
   const now = () => (typeof clock.now === "function" ? clock.now() : Date.now());
 
@@ -307,8 +343,9 @@ export function createTouchGestureController({
   }
 
   function resetZoom() {
-    const changed = viewport.zoom !== 1 || viewport.panX !== 0 || viewport.panY !== 0;
+    const changed = viewport.zoom !== 1 || viewport.panX !== 0 || viewport.panY !== 0 || panMode;
     viewport = { zoom: 1, panX: 0, panY: 0 };
+    panMode = false;
     if (changed) {
       emitViewport();
       emitCursor();
@@ -316,8 +353,57 @@ export function createTouchGestureController({
     return changed;
   }
 
+  function setZoom(targetZoom) {
+    const bounds = readBounds();
+    const nextZoom = clamp(Number.isFinite(targetZoom) ? targetZoom : MIN_ZOOM, MIN_ZOOM, MAX_ZOOM);
+    if (nextZoom <= 1.001) {
+      return resetZoom();
+    }
+    const ratio = nextZoom / Math.max(MIN_ZOOM, viewport.zoom);
+    viewport = applyPinchZoom(
+      viewport,
+      {
+        prevMidX: bounds.centerX,
+        prevMidY: bounds.centerY,
+        midX: bounds.centerX,
+        midY: bounds.centerY,
+        scaleRatio: ratio,
+      },
+      bounds,
+    );
+    emitViewport();
+    emitCursor();
+    return true;
+  }
+
+  function toggleFillZoom() {
+    const bounds = readBounds();
+    const fillZoom = computeFillZoom(bounds);
+    const target = fillZoom > ZOOM_ACTIVE_THRESHOLD ? fillZoom : 1.5;
+    if (viewport.zoom > ZOOM_ACTIVE_THRESHOLD && Math.abs(viewport.zoom - target) < 0.08) {
+      return resetZoom();
+    }
+    return setZoom(target);
+  }
+
+  function setPanMode(active) {
+    const next = Boolean(active) && viewport.zoom > ZOOM_ACTIVE_THRESHOLD;
+    if (next === panMode) return panMode;
+    if (next) {
+      cancelGestures();
+      onReleaseDirect();
+    }
+    panMode = next;
+    emitViewport();
+    emitCursor();
+    return panMode;
+  }
+
   function syncBounds() {
     viewport = clampViewportTransform(viewport, readBounds());
+    if (viewport.zoom <= ZOOM_ACTIVE_THRESHOLD) {
+      panMode = false;
+    }
     emitViewport();
     emitCursor();
   }
@@ -325,6 +411,7 @@ export function createTouchGestureController({
   function resetAll({ resetCursor = true } = {}) {
     cancelGestures();
     viewport = { zoom: 1, panX: 0, panY: 0 };
+    panMode = false;
     if (resetCursor) {
       cursor = { x: 0.5, y: 0.5 };
     }
@@ -381,7 +468,7 @@ export function createTouchGestureController({
     const control = canControl();
     const inputMode = getInputMode();
 
-    if (!control) {
+    if (!control || (panMode && viewport.zoom > ZOOM_ACTIVE_THRESHOLD)) {
       if (viewport.zoom > ZOOM_ACTIVE_THRESHOLD) {
         gesture = { mode: "view-pan", prevX: t.clientX, prevY: t.clientY };
         return true;
@@ -474,6 +561,9 @@ export function createTouchGestureController({
           },
           readBounds(),
         );
+        if (viewport.zoom <= ZOOM_ACTIVE_THRESHOLD) {
+          panMode = false;
+        }
         emitViewport();
         emitCursor();
       } else if (gesture.twoMode === "scroll" && canControl()) {
@@ -619,6 +709,9 @@ export function createTouchGestureController({
     handleTouchEnd,
     cancelGestures,
     resetZoom,
+    setZoom,
+    toggleFillZoom,
+    setPanMode,
     resetAll,
     syncBounds,
     getState() {
@@ -626,7 +719,9 @@ export function createTouchGestureController({
         viewport: { ...viewport },
         cursor: { ...cursor },
         dragging,
+        panMode,
         zoomed: viewport.zoom > ZOOM_ACTIVE_THRESHOLD,
+        fillZoom: computeFillZoom(readBounds()),
       };
     },
   };
@@ -707,7 +802,7 @@ export function attachAndroidTouchpad({
     if (zoomed) {
       zoomChip.textContent = formatZoomChipLabel(vp.zoom);
     }
-    onZoomChange(vp.zoom);
+    onZoomChange(vp.zoom, engine.getState());
   }
 
   function applyCursor(cur) {
@@ -825,6 +920,24 @@ export function attachAndroidTouchpad({
     },
     resetZoom() {
       return engine.resetZoom();
+    },
+    setZoom(zoom) {
+      return engine.setZoom(zoom);
+    },
+    stepZoom(direction) {
+      return engine.setZoom(nextZoomStep(engine.getState().viewport.zoom, direction));
+    },
+    toggleFillZoom() {
+      return engine.toggleFillZoom();
+    },
+    setPanMode(active) {
+      return engine.setPanMode(active);
+    },
+    isPanMode() {
+      return engine.getState().panMode;
+    },
+    getFillZoom() {
+      return engine.getState().fillZoom;
     },
     resetSession() {
       engine.resetAll({ resetCursor: true });

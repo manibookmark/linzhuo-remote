@@ -45,7 +45,7 @@
 | **Windows 10 / 11** | [Installer](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-2.0.0-windows-online-setup.exe) · [Portable x64](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-2.0.0-windows-x64.exe) · [x86](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-2.0.0-windows-x86.exe) | Yes | Yes (lock screen, UAC & virtual display) |
 | **macOS 12+** | [Universal DMG](https://yl.zj-ai.cn/linzhuo/downloads/Linzhuo-2.0.0-macos-universal.dmg) | Yes | Yes (Apple Silicon & Intel, driverless virtual display) |
 | **Linux** | [Ubuntu / Debian script](https://yl.zj-ai.cn/linzhuo/downloads/linzhuo-linux-install.sh) · [DEB / RPM / tar.gz](https://yl.zj-ai.cn/linzhuo/) | Browser | Yes (X11 & Wayland, 5 CPU architectures) |
-| **Android 10+** | [Universal APK v0.4.0](https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.4.0/Linzhuo-android-0.4.0.apk) | Yes | View-only by default (touch optional) |
+| **Android 10+** | [Universal APK v0.4.1](https://github.com/manibookmark/linzhuo-remote/releases/download/android-v0.4.1/Linzhuo-android-0.4.1.apk) | Yes | View-only by default (touch optional) |
 | **iOS / iPadOS 15+** | [Preview IPA](https://manibookmark.github.io/linzhuo-remote/#ios) | Yes | Controller only (or zero-install Safari display) |
 | **HarmonyOS** | [AppGallery Invite Test](https://manibookmark.github.io/linzhuo-remote/#harmony) | Yes | View-only screen share |
 

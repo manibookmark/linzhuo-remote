@@ -39,6 +39,7 @@ public final class NearbyDiscovery {
     static final int PORT = 48732, MAX_PACKET = 768;
     static final long INTERVAL = 2000, TTL = 14000;
     private static final Pattern PIN = Pattern.compile("[0-9a-fA-F]{64}");
+    private static final Pattern APP_VERSION = Pattern.compile("^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$");
     private static NearbyDiscovery instance;
 
     public static synchronized NearbyDiscovery get(Context context) {
@@ -47,14 +48,18 @@ public final class NearbyDiscovery {
     }
 
     public static final class Device {
-        public final String id, name, ip, address, mac;
+        public final String id, name, ip, address, mac, os, appVersion;
         public final int port, proxyPort;
 
         Device(String id, String name, String ip, int port, String mac) {
-            this(id, name, ip, port, mac, 0);
+            this(id, name, ip, port, mac, 0, "", "");
         }
 
         Device(String id, String name, String ip, int port, String mac, int proxyPort) {
+            this(id, name, ip, port, mac, proxyPort, "", "");
+        }
+
+        Device(String id, String name, String ip, int port, String mac, int proxyPort, String os, String appVersion) {
             this.id = id;
             this.name = name;
             this.ip = ip;
@@ -62,12 +67,16 @@ public final class NearbyDiscovery {
             this.proxyPort = proxyPort;
             this.address = ip + ":" + port;
             this.mac = mac;
+            this.os = os == null ? "" : os;
+            this.appVersion = appVersion == null ? "" : appVersion;
         }
 
         JSONObject json() throws JSONException {
             JSONObject result = new JSONObject().put("id", id).put("name", name).put("address", address);
             if (!mac.isEmpty()) result.put("mac", mac);
             if (proxyPort > 0) result.put("proxyPort", proxyPort);
+            if (!os.isEmpty()) result.put("os", os);
+            if (!appVersion.isEmpty()) result.put("appVersion", appVersion);
             return result;
         }
     }
@@ -88,7 +97,8 @@ public final class NearbyDiscovery {
             entries.put(peer.id, new Seen(peer, now));
             return changed || old == null || !old.device.name.equals(peer.name) ||
                     !old.device.address.equals(peer.address) || !old.device.mac.equals(peer.mac) ||
-                    old.device.proxyPort != peer.proxyPort;
+                    old.device.proxyPort != peer.proxyPort || !old.device.os.equals(peer.os) ||
+                    !old.device.appVersion.equals(peer.appVersion);
         }
     }
 
@@ -115,12 +125,16 @@ public final class NearbyDiscovery {
     }
 
     public synchronized void advertise(String name, String ipv4, int port, String fingerprint, Runnable networkLost) {
+        advertise(name, ipv4, port, fingerprint, "", networkLost);
+    }
+
+    public synchronized void advertise(String name, String ipv4, int port, String fingerprint, String appVersion, Runnable networkLost) {
         String validName = cleanName(name);
         if (validName == null || !PeerSignaling.localIPv4(ipv4) || ipv4.startsWith("127.") ||
                 port < 1 || port > 65535 || fingerprint == null || !PIN.matcher(fingerprint).matches()) {
             throw new IllegalArgumentException("发现广播需要本机局域网 IPv4、端口、设备名称和证书指纹");
         }
-        Device device = new Device(fingerprint.toLowerCase(Locale.ROOT), validName, ipv4, port, "");
+        Device device = new Device(fingerprint.toLowerCase(Locale.ROOT), validName, ipv4, port, "", 0, "android", cleanAppVersion(appVersion));
         publication++;
         host = new Advertisement(device, networkLost);
         peers.entries.remove(device.id);
@@ -387,8 +401,12 @@ public final class NearbyDiscovery {
     }
 
     static byte[] encode(Device device) throws JSONException {
-        return new JSONObject().put("protocol", "lanremote").put("version", 1).put("name", device.name)
-                .put("fingerprint", device.id).put("port", device.port).toString().getBytes(StandardCharsets.UTF_8);
+        JSONObject out = new JSONObject().put("protocol", "lanremote").put("version", 1).put("name", device.name)
+                .put("fingerprint", device.id).put("port", device.port)
+                .put("os", device.os.isEmpty() ? "android" : device.os);
+        String ver = cleanAppVersion(device.appVersion);
+        if (!ver.isEmpty()) out.put("appVersion", ver);
+        return out.toString().getBytes(StandardCharsets.UTF_8);
     }
 
     static Device decode(byte[] packet, int count, InetAddress source) {
@@ -412,10 +430,34 @@ public final class NearbyDiscovery {
                     (Integer.parseInt(mac.substring(0, 2), 16) & 1) != 0) mac = "";
             int proxy = msg.opt("proxyPort") instanceof Integer ? msg.getInt("proxyPort") : 0;
             if (proxy == port || proxy < 1 || proxy > 65535 || (proxy >= 48731 && proxy <= 48735)) proxy = 0;
-            return new Device(pin.toLowerCase(Locale.ROOT), name, source.getHostAddress(), port, mac, proxy);
+            String os = cleanPlatform(msg.opt("os") instanceof String ? msg.getString("os") : "");
+            String appVersion = cleanAppVersion(msg.opt("appVersion") instanceof String ? msg.getString("appVersion") : "");
+            return new Device(pin.toLowerCase(Locale.ROOT), name, source.getHostAddress(), port, mac, proxy, os, appVersion);
         } catch (CharacterCodingException | JSONException invalid) {
             return null;
         }
+    }
+
+    static String cleanPlatform(String raw) {
+        if (raw == null) return "";
+        switch (raw) {
+            case "windows":
+            case "linux":
+            case "darwin":
+            case "android":
+            case "ios":
+            case "harmony":
+                return raw;
+            default:
+                return "";
+        }
+    }
+
+    static String cleanAppVersion(String raw) {
+        if (raw == null) return "";
+        String value = raw.startsWith("v") ? raw.substring(1) : raw;
+        if (value.length() > 24 || !APP_VERSION.matcher(value).matches()) return "";
+        return value;
     }
 
     static String cleanName(String raw) {

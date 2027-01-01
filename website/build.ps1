@@ -68,6 +68,12 @@ foreach ($file in 'index.html', 'offline.css', 'sources.html') {
 
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'platforms.js') -Destination $outputPath -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'robots.txt') -Destination $outputPath -Force
+$webUpdates = Join-Path $PSScriptRoot 'updates'
+if (Test-Path -LiteralPath $webUpdates) {
+    $updatesOut = Join-Path $outputPath 'updates'
+    New-Item -ItemType Directory -Path $updatesOut -Force | Out-Null
+    Copy-Item -Path (Join-Path $webUpdates '*') -Destination $updatesOut -Recurse -Force
+}
 Copy-Item -LiteralPath (Join-Path $brand 'OFL-Yongle.txt') -Destination $siteAssets -Force
 foreach ($oldAsset in 'Yongle-SCCommon.woff2', 'linzhuo-logo.png', 'connected-devices.webp') {
     [IO.File]::Delete((Join-Path $siteAssets $oldAsset))

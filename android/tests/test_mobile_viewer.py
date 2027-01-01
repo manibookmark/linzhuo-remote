@@ -52,11 +52,13 @@ class MobileViewerTest(unittest.TestCase):
         self.addCleanup(self.page.close)
         self.page.add_init_script("""
             window.requests = [];
+            window.updateCalls = [];
             window.pipStates = [];
             window.uiCalls = [];
             window.linzhuoPhoneHost = {
                 nearby: location.search === "?nearby",
                 request: (...args) => requests.push(args),
+                update: (...args) => updateCalls.push(args),
                 setRemotePipState: (active, width, height) => pipStates.push([active, width, height]),
                 ui: {
                     keepScreenOn: active => uiCalls.push(["keepScreenOn", active]),
@@ -65,6 +67,7 @@ class MobileViewerTest(unittest.TestCase):
                 },
             };
             window.phoneState = detail => dispatchEvent(new CustomEvent("linzhuo-phone-host", {detail}));
+            window.updateState = detail => dispatchEvent(new CustomEvent("linzhuo-phone-update", {detail}));
         """)
         self.page.route("**/*", serve)
         self.page.goto(ORIGIN)
@@ -463,6 +466,106 @@ class MobileViewerTest(unittest.TestCase):
         self.assertTrue(self.page.locator(".phone-vcursor").is_visible())
         self.assertTrue(self.page.locator("#android-quick-keys-toggle").is_visible())
         self.assertFalse(self.page.locator('[data-android-key="BrowserBack"]').is_visible())
+
+    def test_builtin_permission_guides_for_hyperos_14_and_below_14_plus_view_only_escape(self):
+        # Android 14 Xiaomi/Redmi (e.g. Redmi 14C): shows Restricted Settings guide + one-tap App Info + View-Only start.
+        self.page.evaluate("""phoneState({
+            sharing: false, pending: false, accessibility: false,
+            sdkInt: 34, androidRelease: '14', manufacturer: 'Xiaomi', brand: 'Redmi', appVersion: '0.4.1'
+        })""")
+        self.assertIn("0.4.1", self.page.locator("#phone-app-version").inner_text())
+        self.page.locator("#phone-allow-input").check()
+        guide = self.page.locator("#phone-access-guide")
+        self.assertTrue(guide.is_visible())
+        self.assertIn("受限设置", guide.inner_text())
+        self.assertIn("澎湃 OS", guide.inner_text())
+        self.assertTrue(self.page.locator("#phone-open-app-settings").is_visible())
+        self.assertTrue(self.page.locator("#phone-start-view-only").is_visible())
+
+        self.page.locator("#phone-open-app-settings").tap()
+        self.assertEqual(self.page.evaluate("requests.at(-1)"), ["appSettings", False])
+
+        # Android 12 (below Android 14): tailored below-14 guidance appears.
+        self.page.evaluate("""phoneState({
+            sharing: false, pending: false, accessibility: false,
+            sdkInt: 31, androidRelease: '12', manufacturer: 'Xiaomi', brand: 'Redmi', appVersion: '0.4.1'
+        })""")
+        self.assertIn("低于 Android 14", guide.inner_text())
+        self.assertIn("省电", guide.inner_text())
+
+        # Clicking "先仅观看共享" unchecks allow-input and starts view-only sharing cleanly.
+        self.page.locator("#phone-start-view-only").tap()
+        self.assertFalse(self.page.locator("#phone-allow-input").is_checked())
+        self.assertEqual(self.page.evaluate("requests.at(-1)"), ["start", False])
+
+    def test_in_app_update_banner_and_footer(self):
+        self.assertEqual(self.page.evaluate("updateCalls"), [["status"]])
+        self.page.evaluate("updateState({state:'upToDate', currentVersion:'0.4.1', message:'当前已是最新版本（v0.4.1）。'})")
+        self.assertTrue(self.page.locator("#phone-update-banner").is_hidden())
+        self.assertIn("最新版本", self.page.locator("#phone-update-foot-status").inner_text())
+
+        self.page.locator("#phone-check-update").tap()
+        self.assertEqual(self.page.evaluate("updateCalls.at(-1)"), ["check"])
+
+        # Available update shows banner, release notes, and download action.
+        self.page.evaluate("""updateState({
+            state: 'available', currentVersion: '0.4.1', version: '0.4.2', size: 58000000,
+            signed: true, notes: '修复红米兼容并优化缩放', message: '发现新版本 v0.4.2（已通过官方签名校验）',
+            pageUrl: 'https://lz.zj-ai.cn/#android'
+        })""")
+        self.assertTrue(self.page.locator("#phone-update-banner").is_visible())
+        self.assertIn("0.4.2", self.page.locator("#phone-update-title").inner_text())
+        self.assertIn("官方签名", self.page.locator("#phone-update-badge").inner_text())
+        self.page.locator("#phone-update-action").tap()
+        self.assertEqual(self.page.evaluate("updateCalls.at(-1)"), ["download"])
+
+        # Downloading shows progress bar and cancel button.
+        self.page.evaluate("""updateState({
+            state: 'downloading', currentVersion: '0.4.1', version: '0.4.2',
+            received: 29000000, total: 58000000, percent: 50, message: '正在下载…'
+        })""")
+        self.assertTrue(self.page.locator("#phone-update-progress-wrap").is_visible())
+        self.assertIn("50%", self.page.locator("#phone-update-progress-label").inner_text())
+        self.page.locator("#phone-update-cancel").tap()
+        self.assertEqual(self.page.evaluate("updateCalls.at(-1)"), ["cancel"])
+
+        # Permission-needed state shows one-tap install permission button.
+        self.page.evaluate("""updateState({
+            state: 'needPermission', currentVersion: '0.4.1', version: '0.4.2',
+            message: '请先允许邻桌「安装未知应用」'
+        })""")
+        self.assertTrue(self.page.locator("#phone-update-perm").is_visible())
+        self.page.locator("#phone-update-perm").tap()
+        self.assertEqual(self.page.evaluate("updateCalls.at(-1)"), ["installPermission"])
+
+    def test_mobile_zoom_bar_controls_and_view_only_zoom(self):
+        self.page.evaluate("prepareMobileSession(); announce({hostOS:'windows', input:true, positionedWheel:true})")
+        self.assertTrue(self.page.locator("#android-zoom-toggle").is_visible())
+        self.page.locator("#android-zoom-toggle").tap()
+        self.assertTrue(self.page.locator("#android-zoom-bar").is_visible())
+
+        # Step zoom in via "+" button and toggle 1-finger pan mode.
+        self.page.locator("#android-zoom-in").tap()
+        self.assertEqual(self.page.locator("#android-zoom-level").inner_text(), "1.5×")
+        self.assertTrue(self.page.locator("#android-zoom-pan").is_visible())
+        self.page.locator("#android-zoom-pan").tap()
+        self.assertEqual(self.page.locator("#android-zoom-pan").get_attribute("aria-pressed"), "true")
+
+        # Back closes zoom bar first, then resets zoom before disconnecting.
+        self.assertTrue(self.page.evaluate("linzhuoAndroidBack()"))
+        self.assertFalse(self.page.locator("#android-zoom-bar").is_visible())
+        self.assertTrue(self.page.locator("#android-zoom-reset").is_visible())
+        self.assertTrue(self.page.evaluate("linzhuoAndroidBack()"))
+        self.assertFalse(self.page.locator("#android-zoom-reset").is_visible())
+
+        # Fill toggle scales portrait/landscape video cleanly and remains accessible in view-only mode.
+        self.page.evaluate("announce({hostOS:'windows', input:false})")
+        self.assertTrue(self.page.locator("#android-zoom-toggle").is_visible())
+        self.page.locator("#android-zoom-toggle").tap()
+        self.page.locator("#android-zoom-fill").tap()
+        self.assertIn("scale(", self.page.locator("#screen-stage").evaluate("el => el.style.transform"))
+        self.page.locator("#android-zoom-level").tap()
+        self.assertEqual(self.page.locator("#screen-stage").evaluate("el => el.style.transform"), "")
 
 
 if __name__ == "__main__":

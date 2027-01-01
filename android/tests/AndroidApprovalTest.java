@@ -188,7 +188,15 @@ public final class AndroidApprovalTest {
             };
             try (AndroidHostServer server = new AndroidHostServer("127.0.0.1", handler, (PrivateKey)store.getKey("host",pass),
                     (X509Certificate)store.getCertificate("host"), null)) { check(server); }
-            System.out.println("Phone-to-phone TLS signaling, consent, cancellation, timeouts and one-use session credentials passed.");
+            // Also verify the pure-Java in-memory EC P-256 + DER X.509 fallback completes TLS 1.3 signaling.
+            AndroidHostServer.EphemeralIdentity fallback = AndroidHostServer.generateInMemoryIdentity();
+            fallback.certificate.verify(fallback.certificate.getPublicKey());
+            fallback.certificate.checkValidity();
+            try (AndroidHostServer server = new AndroidHostServer("127.0.0.1", handler,
+                    fallback.privateKey, fallback.certificate, null)) {
+                phoneToPhone(server);
+            }
+            System.out.println("Phone-to-phone TLS signaling, consent, cancellation, timeouts, in-memory X.509 fallback and one-use session credentials passed.");
         } finally {
             peer.shutdownNow();
             Files.deleteIfExists(key);
