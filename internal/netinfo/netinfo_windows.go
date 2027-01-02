@@ -1,9 +1,11 @@
 package netinfo
 
 import (
+	"errors"
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -23,6 +25,79 @@ const (
 	gaaFlagSkipMulticast   = 0x0004
 	gaaFlagSkipDNSServer   = 0x0008
 )
+
+var (
+	iphlpapiDLL          = windows.NewLazySystemDLL("iphlpapi.dll")
+	getIfEntry2ExProc    = iphlpapiDLL.NewProc("GetIfEntry2Ex")
+	getIfEntry2Proc      = iphlpapiDLL.NewProc("GetIfEntry2")
+	probeIfEntry2ExOnce  sync.Once
+	hasGetIfEntry2Ex     bool
+	probeIfEntry2Once    sync.Once
+	hasGetIfEntry2       bool
+	errIfEntry2ExMissing = errors.New("GetIfEntry2Ex procedure not found")
+	ifEntry2Query        = queryIfEntry2
+)
+
+// queryIfEntry2 populates row using GetIfEntry2Ex when available (Windows 10
+// 1607 / build 14393+) and falls back to GetIfEntry2 (Windows Vista+) on
+// earlier Windows 10 builds (1507/1511), Windows 8.1, and Windows 7.
+// Calling golang.org/x/sys/windows.GetIfEntry2Ex directly panics in
+// LazyProc.mustFind when iphlpapi.dll does not export GetIfEntry2Ex.
+func queryIfEntry2(row *windows.MibIfRow2) error {
+	return queryIfEntry2With(row, callGetIfEntry2Ex, callGetIfEntry2)
+}
+
+func queryIfEntry2With(row *windows.MibIfRow2, callEx, callBasic func(*windows.MibIfRow2) error) error {
+	if row == nil {
+		return windows.ERROR_INVALID_PARAMETER
+	}
+	luid, index := row.InterfaceLuid, row.InterfaceIndex
+	err := callEx(row)
+	if err == nil {
+		return nil
+	}
+	if !shouldFallbackToGetIfEntry2(err) {
+		return err
+	}
+	*row = windows.MibIfRow2{InterfaceLuid: luid, InterfaceIndex: index}
+	return callBasic(row)
+}
+
+func shouldFallbackToGetIfEntry2(err error) bool {
+	return errors.Is(err, errIfEntry2ExMissing) ||
+		errors.Is(err, windows.ERROR_PROC_NOT_FOUND) ||
+		errors.Is(err, windows.ERROR_CALL_NOT_IMPLEMENTED) ||
+		errors.Is(err, windows.ERROR_NOT_SUPPORTED) ||
+		errors.Is(err, windows.ERROR_INVALID_PARAMETER)
+}
+
+func callGetIfEntry2Ex(row *windows.MibIfRow2) error {
+	probeIfEntry2ExOnce.Do(func() {
+		hasGetIfEntry2Ex = getIfEntry2ExProc.Find() == nil
+	})
+	if !hasGetIfEntry2Ex {
+		return errIfEntry2ExMissing
+	}
+	r0, _, _ := syscall.SyscallN(getIfEntry2ExProc.Addr(), uintptr(windows.MibIfEntryNormalWithoutStatistics), uintptr(unsafe.Pointer(row)))
+	if code := uint32(r0); code != 0 {
+		return syscall.Errno(code)
+	}
+	return nil
+}
+
+func callGetIfEntry2(row *windows.MibIfRow2) error {
+	probeIfEntry2Once.Do(func() {
+		hasGetIfEntry2 = getIfEntry2Proc.Find() == nil
+	})
+	if !hasGetIfEntry2 {
+		return windows.ERROR_PROC_NOT_FOUND
+	}
+	r0, _, _ := syscall.SyscallN(getIfEntry2Proc.Addr(), uintptr(unsafe.Pointer(row)))
+	if code := uint32(r0); code != 0 {
+		return syscall.Errno(code)
+	}
+	return nil
+}
 
 func platformInterfaces() []Interface {
 	var result []Interface
@@ -77,7 +152,7 @@ func windowsInterfaces() []windowsInterface {
 		}
 		row := windows.MibIfRow2{InterfaceLuid: adapter.Luid}
 		if adapter.Luid != 0 && (adapter.IfType == ifTypeEthernet || adapter.IfType == ifTypeIEEE80211) {
-			if windows.GetIfEntry2Ex(windows.MibIfEntryNormalWithoutStatistics, &row) != nil {
+			if ifEntry2Query(&row) != nil {
 				row = windows.MibIfRow2{}
 			}
 		}
